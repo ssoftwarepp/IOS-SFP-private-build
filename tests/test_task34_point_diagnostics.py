@@ -123,7 +123,7 @@ class NativeContract(unittest.TestCase):
         self.assertLess(desktop, failure)
         self.assertIn('[foreground respondsToSelector:@selector(processState)]', capture)
         self.assertIn('[bundle isEqualToString:@"com.apple.springboard"]', capture)
-        self.assertIn('AXPOINT-20261128-03/task34/v4', source)
+        self.assertIn('AXPOINT-20261129-01/task34/v5', source)
 
     def test_deadline_and_ownership_paths(self):
         source = NATIVE.read_text(encoding='utf-8')
@@ -141,7 +141,7 @@ class NativeContract(unittest.TestCase):
 
     def test_invalid_application_root_has_bounded_native_fallback(self):
         source = NATIVE.read_text(encoding='utf-8')
-        self.assertIn('hitStatus == -25202 && r->hitWithParams', source)
+        self.assertIn('hitStatus == -25202 || hitStatus == -25204 || hitStatus == -25215', source)
         self.assertIn('r->hitWithParams(systemRoot,&element,1', source)
         self.assertIn('r->hitWithParams(app,&element,1', source)
         self.assertIn('applicationWithParamsStatus', source)

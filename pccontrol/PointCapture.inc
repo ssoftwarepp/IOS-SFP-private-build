@@ -7,7 +7,7 @@
 #import <stdio.h>
 
 // Task34-only implementation. It never assigns the legacy zx* function pointers.
-static NSString *const zxPointMarker = @"AXPOINT-20261128-03/task34/v4";
+static NSString *const zxPointMarker = @"AXPOINT-20261129-01/task34/v5";
 typedef int32_t (*ZXPointHit)(CFTypeRef, CFTypeRef *, float, float);
 typedef int32_t (*ZXPointHitWithParams)(CFTypeRef, CFTypeRef *, int32_t, float, float);
 typedef CFTypeRef (*ZXPointCreateSystemWide)(void);
@@ -342,7 +342,8 @@ static void zxPointCapture(ZXPointContext *c) {
         int32_t hitStatus=r->hit(app,&element,(float)c->point.x,(float)c->point.y);
         [c->lock lock]; c->appHitStatus=hitStatus; c->axStatus=hitStatus; [c->lock unlock];
         if (!zxPointStillLive(c)) return;
-        if (hitStatus == -25202 && r->hitWithParams) {
+        // Only transient/invalid-root hit errors enter the bounded alternate-root path.
+        if ((hitStatus == -25202 || hitStatus == -25204 || hitStatus == -25215) && r->hitWithParams) {
             if (element) { CFRelease(element); element=NULL; }
             if (r->createSystemWide) {
                 systemRoot = r->createSystemWide();

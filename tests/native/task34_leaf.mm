@@ -78,7 +78,10 @@ enum {
     fixtureNoParamsSymbol,
     fixtureNoSystemSymbol,
     fixtureNullSystemRoot,
-    fixtureSystemNullOutput
+    fixtureSystemNullOutput,
+    fixtureCannotComplete,
+    fixtureUnspecifiedFailure,
+    fixtureOtherFailure
 };
 
 static CFTypeRef fixtureCreateApp(pid_t pid) {
@@ -113,7 +116,10 @@ static int32_t fixtureHit(CFTypeRef root,CFTypeRef *out,float x,float y) {
     ++fixtureDirectHits;
     fixtureRecord('D');
     *out=CFRetain(fixtureAppElement);
-    return fixtureCaptureCase == fixtureAppSuccess ? 0 : -25202;
+    return fixtureCaptureCase == fixtureAppSuccess ? 0 :
+           fixtureCaptureCase == fixtureCannotComplete ? -25204 :
+           fixtureCaptureCase == fixtureUnspecifiedFailure ? -25215 :
+           fixtureCaptureCase == fixtureOtherFailure ? -25201 : -25202;
 }
 static int32_t fixtureHitWithParams(CFTypeRef root,CFTypeRef *out,int32_t flags,float x,float y) {
     assert(flags == 1);
@@ -160,19 +166,23 @@ static void fixtureTestCapture(int scenario) {
     fixtureVariant=0;
     zxPointCapture(context);
 
-    BOOL triedSystem=scenario == fixtureSystemSuccess || scenario == fixtureSystemFailAppSuccess ||
+    BOOL triedSystem=scenario == fixtureCannotComplete || scenario == fixtureUnspecifiedFailure || scenario == fixtureSystemSuccess || scenario == fixtureSystemFailAppSuccess ||
                      scenario == fixtureAllFail || scenario == fixtureSystemNullOutput;
     BOOL triedAppParams=scenario == fixtureSystemFailAppSuccess || scenario == fixtureAllFail ||
                         scenario == fixtureNoSystemSymbol || scenario == fixtureNullSystemRoot ||
                         scenario == fixtureSystemNullOutput;
     BOOL createdSystem=triedSystem || scenario == fixtureNullSystemRoot;
-    BOOL success=scenario != fixtureAllFail && scenario != fixtureNoParamsSymbol;
+    BOOL success=scenario != fixtureAllFail && scenario != fixtureNoParamsSymbol && scenario != fixtureOtherFailure;
     int32_t systemStatus=triedSystem ? (scenario == fixtureSystemFailAppSuccess ||
         scenario == fixtureAllFail ? -25212 : 0) : INT32_MIN;
     int32_t appParamsStatus=triedAppParams ? (scenario == fixtureAllFail ? -25212 : 0) : INT32_MIN;
-    int32_t finalStatus=success ? 0 : (scenario == fixtureNoParamsSymbol ? -25202 : -25212);
-    const char *expectedOrder=scenario == fixtureAppSuccess || scenario == fixtureNoParamsSymbol ? "D" :
-        scenario == fixtureSystemSuccess ? "DS" : triedSystem ? "DSA" : "DA";
+    int32_t finalStatus=success ? 0 : (scenario == fixtureNoParamsSymbol ? -25202 :
+        scenario == fixtureOtherFailure ? -25201 : -25212);
+    const char *expectedOrder=scenario == fixtureAppSuccess || scenario == fixtureNoParamsSymbol ||
+        scenario == fixtureOtherFailure ? "D" :
+        scenario == fixtureSystemSuccess || scenario == fixtureCannotComplete ||
+        scenario == fixtureUnspecifiedFailure ? "DS" :
+        triedSystem ? "DSA" : "DA";
     assert(strcmp(fixtureOrder,expectedOrder) == 0);
     assert(fixtureAppCreates == 1 && fixtureDirectHits == 1);
     assert(fixtureSystemCreates == (createdSystem ? 1U : 0U));
@@ -183,7 +193,10 @@ static void fixtureTestCapture(int scenario) {
     else assert(fixtureTimeouts == hitTimeouts);
     assert(context->pid == getpid());
     assert(context->running && context->inFlight);
-    assert(context->appHitStatus == (scenario == fixtureAppSuccess ? 0 : -25202));
+    assert(context->appHitStatus == (scenario == fixtureAppSuccess ? 0 :
+        scenario == fixtureCannotComplete ? -25204 :
+        scenario == fixtureUnspecifiedFailure ? -25215 :
+        scenario == fixtureOtherFailure ? -25201 : -25202));
     assert(context->systemHitStatus == INT32_MIN);
     assert(context->systemParamsStatus == systemStatus);
     assert(context->appParamsStatus == appParamsStatus);
@@ -224,7 +237,7 @@ static void fixtureTestCapture(int scenario) {
         NSData *bytes=[[description substringFromIndex:NSMaxRange(marker)] dataUsingEncoding:NSUTF8StringEncoding];
         NSDictionary *payload=[NSJSONSerialization JSONObjectWithData:bytes options:0 error:nil];
         assert([payload[@"axStatus"] intValue] == finalStatus);
-        assert([payload[@"applicationHitStatus"] intValue] == -25202);
+        assert([payload[@"applicationHitStatus"] intValue] == context->appHitStatus);
         assert([payload[@"applicationWithParamsTried"] boolValue] == triedAppParams);
         assert([payload[@"systemWithParamsTried"] boolValue] == triedSystem);
         assert([payload[@"hitMode"] isEqual:attempts[@"hitMode"]]);
@@ -279,6 +292,9 @@ int main(void) {
         fixtureTestCapture(fixtureNoSystemSymbol);
         fixtureTestCapture(fixtureNullSystemRoot);
         fixtureTestCapture(fixtureSystemNullOutput);
+        fixtureTestCapture(fixtureCannotComplete);
+        fixtureTestCapture(fixtureUnspecifiedFailure);
+        fixtureTestCapture(fixtureOtherFailure);
         for (int fault=1;fault<=3;++fault) {
             zxPointEncoderFault=fault; zxPointEncoderCalls=0;
             NSString *description=zxPointErrorDescription(3407,-25212,42,@"native-hit-test",YES,5000000ULL,&table);

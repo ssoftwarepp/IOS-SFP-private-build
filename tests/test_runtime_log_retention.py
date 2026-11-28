@@ -6,9 +6,11 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class RuntimeLogRetentionTests(unittest.TestCase):
-    def test_five_calendar_days_and_all_readers(self):
+    def test_rolling_48_hours_and_all_readers(self):
         logs = (ROOT / 'zxtouch/zxtouch/RuntimeLogs.h').read_text(encoding='utf-8')
-        self.assertIn('for (NSInteger offset = 4; offset >= 0; --offset)', logs)
+        self.assertIn('ZXReadableRuntimeLogPaths(cutoff)', logs)
+        self.assertIn('dateWithTimeIntervalSinceNow:-48 * 60 * 60', logs)
+        self.assertIn('ZXFilterRuntimeLogContent(content,cutoff,', logs)
         self.assertIn('output-%@.log', logs)
         self.assertIn('ZXPruneRuntimeLogs', logs)
         self.assertIn('ZXReadRuntimeLogs', logs)
@@ -24,7 +26,7 @@ class RuntimeLogRetentionTests(unittest.TestCase):
         shared = (ROOT / 'layout/usr/share/zxtouch/add_datetime.sh').read_text(encoding='utf-8')
         installed = (ROOT / 'layout/var/mobile/Library/ZXTouch/coreutils/ScriptRuntime/add_datetime.sh').read_text(encoding='utf-8')
         self.assertEqual(shared, installed)
-        self.assertIn('for offset in 0 1 2 3 4', shared)
+        self.assertIn('cutoff=$((now - 172800))', shared)
         self.assertIn('output-$today.log', shared)
         for name in ('postinst', 'postinst-roothide'):
             installer = (ROOT / 'layout/DEBIAN' / name).read_text(encoding='utf-8')
