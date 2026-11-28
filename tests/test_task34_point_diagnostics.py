@@ -25,10 +25,10 @@ class PointProtocol(unittest.TestCase):
         self.assertEqual(device._json_query(tasktypes.TASK_MASKED_TEMPLATE_MATCH, {}), {"after": True})
 
     def test_error_and_next_packet(self):
-        response = b'-1;;AXPOINT-20261127-01/task34/v1 diagnostics={"label":"a\\u003Bb"}\r\n'
+        response = b'-1;;AXPOINT-20261129-02/task34/v6 diagnostics={"label":"a\\u003Bb"}\r\n'
         next_packet = framed_response({"after": 2})
         device = make_device([response + next_packet])
-        with self.assertRaisesRegex(RuntimeError, 'AXPOINT-20261127-01'):
+        with self.assertRaisesRegex(RuntimeError, 'AXPOINT-20261129-02'):
             device.get_element_at_point(1, 2)
         self.assertEqual(device._recv_buffer, next_packet)
         self.assertIsNone(device.s.gettimeout())
@@ -123,7 +123,7 @@ class NativeContract(unittest.TestCase):
         self.assertLess(desktop, failure)
         self.assertIn('[foreground respondsToSelector:@selector(processState)]', capture)
         self.assertIn('[bundle isEqualToString:@"com.apple.springboard"]', capture)
-        self.assertIn('AXPOINT-20261129-01/task34/v5', source)
+        self.assertIn('AXPOINT-20261129-02/task34/v6', source)
 
     def test_deadline_and_ownership_paths(self):
         source = NATIVE.read_text(encoding='utf-8')
@@ -139,16 +139,24 @@ class NativeContract(unittest.TestCase):
         self.assertIn('if (hitStatus != 0)', source)
         self.assertIn('atomic_compare_exchange_strong_explicit', source)
 
-    def test_invalid_application_root_has_bounded_native_fallback(self):
+    def test_retry_preserves_application_direct_hit_semantics(self):
         source = NATIVE.read_text(encoding='utf-8')
-        self.assertIn('hitStatus == -25202 || hitStatus == -25204 || hitStatus == -25215', source)
-        self.assertIn('r->hitWithParams(systemRoot,&element,1', source)
-        self.assertIn('r->hitWithParams(app,&element,1', source)
+        capture = source.split('static void zxPointCapture(', 1)[1].split('// The fallback uses', 1)[0]
+        self.assertIn('hitStatus == -25202 || hitStatus == -25204 || hitStatus == -25215', capture)
+        self.assertEqual(capture.count('r->hit(app,&element,(float)c->point.x,(float)c->point.y)'), 2)
+        self.assertEqual(capture.count('r->create(c->pid)'), 2)
+        self.assertNotIn('r->hitWithParams(', capture)
+        self.assertNotIn('r->createSystemWide()', capture)
+        self.assertNotIn('r->hitWithParams(systemRoot,&element,1', source)
+        self.assertNotIn('r->hitWithParams(app,&element,1', source)
         self.assertIn('applicationWithParamsStatus', source)
         self.assertIn('systemWithParamsStatus', source)
-        self.assertIn('systemRoot = r->createSystemWide()', source)
+        self.assertNotIn('systemRoot = r->createSystemWide()', source)
+        self.assertIn('app=r->create(c->pid)', source)
+        self.assertIn('"directRetryStatus"', source)
+        self.assertIn('"directRetryTried"', source)
         self.assertNotIn('r->hit(systemRoot,&element,(float)c->point.x,(float)c->point.y)', source)
-        self.assertIn('if (systemRoot) { CFRelease(systemRoot); systemRoot=NULL; }', source)
+        self.assertEqual(source.count('r->hit(app,&element,(float)c->point.x,(float)c->point.y)'), 2)
         for field in ('applicationHitStatus', 'systemHitStatus', 'systemRootSymbol',
                       'systemRootAvailable', 'systemRootTried', 'hitRoot'):
             self.assertIn('@"' + field + '"', source)
@@ -157,6 +165,7 @@ class NativeContract(unittest.TestCase):
     def test_wire_only_task34_branch(self):
         source = TASK.read_text(encoding='utf-8')
         self.assertIn('if (taskType == TASK_ACCESSIBILITY_AT_POINT) {', source)
+        self.assertIn('AXPOINT-20261129-02/task34/v6 stage=protocol-size', source)
         self.assertIn('line.length <= 65536', source)
         self.assertIn('result.length > 65536', source)
         client = CLIENT.read_text(encoding='utf-8')

@@ -7,7 +7,7 @@
 #import <stdio.h>
 
 // Task34-only implementation. It never assigns the legacy zx* function pointers.
-static NSString *const zxPointMarker = @"AXPOINT-20261129-01/task34/v5";
+static NSString *const zxPointMarker = @"AXPOINT-20261129-02/task34/v6";
 typedef int32_t (*ZXPointHit)(CFTypeRef, CFTypeRef *, float, float);
 typedef int32_t (*ZXPointHitWithParams)(CFTypeRef, CFTypeRef *, int32_t, float, float);
 typedef CFTypeRef (*ZXPointCreateSystemWide)(void);
@@ -124,6 +124,16 @@ static void zxPointInit(void) {
     int code;
     int32_t axStatus;
     int32_t appHitStatus;
+    int32_t directRetryStatus;
+    BOOL directRetryTried;
+    uint64_t directElapsedMs;
+    uint64_t directRetryElapsedMs;
+    pid_t focusedAfterDirect;
+    pid_t focusedAfterRetry;
+    BOOL pidLiveAfterDirect;
+    BOOL pidLiveAfterRetry;
+    BOOL directContextChecked;
+    BOOL retryContextChecked;
     int32_t appParamsStatus;
     int32_t systemHitStatus;
     int32_t systemParamsStatus;
@@ -145,6 +155,7 @@ static void zxPointInit(void) {
     if (self) {
         lock = [NSLock new]; wake = dispatch_semaphore_create(0);
         axStatus = INT32_MIN; appHitStatus = INT32_MIN;
+        directRetryStatus = INT32_MIN;
         appParamsStatus = INT32_MIN; systemHitStatus = INT32_MIN;
         systemParamsStatus = INT32_MIN;
         hitMode = @"none"; lastStage = @"created";
@@ -302,7 +313,6 @@ static void zxPointCapture(ZXPointContext *c) {
     c->running = YES; c->inFlight = YES; c->lastStage = @"foreground-pid";
     [c->lock unlock];
     CFTypeRef app = NULL;
-    CFTypeRef systemRoot = NULL;
     CFTypeRef element = NULL;
     @try {
         const ZXPointRuntime *r = c->runtime;
@@ -339,38 +349,41 @@ static void zxPointCapture(ZXPointContext *c) {
         if (r->client) r->client(2);
         if (!zxPointStillLive(c)) return;
         [c->lock lock]; c->hitMode=@"application-direct"; [c->lock unlock];
+        uint64_t directStart=zxPointNow();
         int32_t hitStatus=r->hit(app,&element,(float)c->point.x,(float)c->point.y);
-        [c->lock lock]; c->appHitStatus=hitStatus; c->axStatus=hitStatus; [c->lock unlock];
+        [c->lock lock]; c->appHitStatus=hitStatus; c->axStatus=hitStatus;
+        c->directElapsedMs=(zxPointNow()-directStart)/1000000ULL; [c->lock unlock];
         if (!zxPointStillLive(c)) return;
-        // Only transient/invalid-root hit errors enter the bounded alternate-root path.
-        if ((hitStatus == -25202 || hitStatus == -25204 || hitStatus == -25215) && r->hitWithParams) {
+        pid_t focusedAfterDirect = r->focused ? r->focused() : 0;
+        BOOL pidLiveAfterDirect = zxIsLivePID(c->pid);
+        [c->lock lock]; c->focusedAfterDirect=focusedAfterDirect;
+        c->pidLiveAfterDirect=pidLiveAfterDirect; c->directContextChecked=YES; [c->lock unlock];
+        // Recreate the same PID root; only the original direct API can yield a result.
+        if (hitStatus == -25202 || hitStatus == -25204 || hitStatus == -25215) {
             if (element) { CFRelease(element); element=NULL; }
-            if (r->createSystemWide) {
-                systemRoot = r->createSystemWide();
-                [c->lock lock]; c->systemRootAvailable=systemRoot != NULL; [c->lock unlock];
+            if (!zxPointStillLive(c)) return;
+            CFRelease(app); app=NULL;
+            [c->lock lock]; c->lastStage=@"application-create"; [c->lock unlock];
+            app=r->create(c->pid);
+            if (!zxPointStillLive(c)) return;
+            if (!app) { zxPointClaim(c,3406,nil); return; }
+            if (r->elementTypeID && CFGetTypeID(app) != r->elementTypeID()) {
+                zxPointClaim(c,3409,nil); return;
             }
-            if (systemRoot) {
-                if (r->elementTypeID && CFGetTypeID(systemRoot) != r->elementTypeID()) {
-                    zxPointClaim(c,3409,nil); return;
-                }
-                if (!zxPointSetTimeout(c,systemRoot)) return;
-                if (r->client) r->client(2);
-                if (!zxPointStillLive(c)) return;
-                [c->lock lock]; c->systemRootTried=YES; c->hitMode=@"systemwide-with-params"; [c->lock unlock];
-                hitStatus=r->hitWithParams(systemRoot,&element,1,(float)c->point.x,(float)c->point.y);
-                [c->lock lock]; c->systemParamsStatus=hitStatus; c->axStatus=hitStatus; [c->lock unlock];
-                if (!zxPointStillLive(c)) return;
-            }
-            if (hitStatus != 0 || !element) {
-                if (element) { CFRelease(element); element=NULL; }
-                if (!zxPointSetTimeout(c,app)) return;
-                if (r->client) r->client(2);
-                if (!zxPointStillLive(c)) return;
-                [c->lock lock]; c->appParamsTried=YES; c->hitMode=@"application-with-params"; [c->lock unlock];
-                hitStatus=r->hitWithParams(app,&element,1,(float)c->point.x,(float)c->point.y);
-                [c->lock lock]; c->appParamsStatus=hitStatus; c->axStatus=hitStatus; [c->lock unlock];
-                if (!zxPointStillLive(c)) return;
-            }
+            if (!zxPointSetTimeout(c,app)) return;
+            if (r->client) r->client(2);
+            if (!zxPointStillLive(c)) return;
+            [c->lock lock]; c->lastStage=@"native-hit-test";
+            c->directRetryTried=YES; c->hitMode=@"application-direct-retry"; [c->lock unlock];
+            uint64_t retryStart=zxPointNow();
+            hitStatus=r->hit(app,&element,(float)c->point.x,(float)c->point.y);
+            [c->lock lock]; c->directRetryStatus=hitStatus; c->axStatus=hitStatus;
+            c->directRetryElapsedMs=(zxPointNow()-retryStart)/1000000ULL; [c->lock unlock];
+            if (!zxPointStillLive(c)) return;
+            pid_t focusedAfterRetry = r->focused ? r->focused() : 0;
+            BOOL pidLiveAfterRetry = zxIsLivePID(c->pid);
+            [c->lock lock]; c->focusedAfterRetry=focusedAfterRetry;
+            c->pidLiveAfterRetry=pidLiveAfterRetry; c->retryContextChecked=YES; [c->lock unlock];
         }
         if (hitStatus != 0) { zxPointClaim(c,3407,nil); return; }
         if (!element) { zxPointClaim(c,3408,nil); return; }
@@ -384,7 +397,6 @@ static void zxPointCapture(ZXPointContext *c) {
         zxPointClaim(c,3416,nil);
     } @finally {
         if (element) { CFRelease(element); element=NULL; }
-        if (systemRoot) { CFRelease(systemRoot); systemRoot=NULL; }
         if (app) { CFRelease(app); app=NULL; }
     }
 }
@@ -392,7 +404,7 @@ static void zxPointCapture(ZXPointContext *c) {
 // The fallback uses only fixed ASCII enum tokens and bounded decimal integers.
 // It does not invoke JSON serialization after an encoder fault.
 static NSString *zxPointASCIIErrorJSON(int code, int32_t status, pid_t pid,
-                                       NSString *lastStage) {
+                                       NSString *lastStage, NSDictionary *attempts) {
     NSString *stage = zxPointStage(code);
     NSSet *allowed = [NSSet setWithArray:@[@"created",@"queued",@"unknown",@"point-validate",
         @"runtime-load",@"symbol-create",@"symbol-hit-test",@"symbol-copy",@"foreground-pid",
@@ -409,8 +421,15 @@ static NSString *zxPointASCIIErrorJSON(int code, int32_t status, pid_t pid,
     else
         count = snprintf(bytes, sizeof(bytes), "{\"schemaVersion\":1,\"task\":34,\"stage\":\"%s\",\"errorCode\":%d,\"pid\":%d,\"axStatus\":%d,\"lastStage\":\"%s\",\"truncated\":true}",
             stage.UTF8String,code,(int)pid,(int)status,last.UTF8String);
-    // Fixed tokens <= 32 bytes and three int32 decimals keep count below 256.
-    return [[NSString alloc] initWithBytes:bytes length:(NSUInteger)count encoding:NSASCIIStringEncoding];
+    NSString *base = [[NSString alloc] initWithBytes:bytes length:(NSUInteger)count encoding:NSASCIIStringEncoding];
+    if (!attempts) return base;
+    id first = attempts[@"applicationHitStatus"];
+    id retry = attempts[@"directRetryStatus"];
+    NSString *firstText = [first isKindOfClass:[NSNumber class]] ? [first stringValue] : @"null";
+    NSString *retryText = [retry isKindOfClass:[NSNumber class]] ? [retry stringValue] : @"null";
+    NSString *suffix = [NSString stringWithFormat:@",\"applicationHitStatus\":%@,\"directRetryStatus\":%@,\"directRetryTried\":%@",
+        firstText, retryText, [attempts[@"directRetryTried"] boolValue] ? @"true" : @"false"];
+    return [[base substringToIndex:base.length-1] stringByAppendingFormat:@"%@}",suffix];
 }
 static NSData *zxPointEncodeDiagnostics(NSDictionary *details) {
 #if defined(ZX_POINT_TEST)
@@ -441,14 +460,14 @@ static NSString *zxPointErrorDescriptionDetails(int code, int32_t status, pid_t 
     @try { encoded = zxPointEncodeDiagnostics(details); }
     @catch (NSException *exception) { encoded = nil; }
     NSString *json = encoded.length && encoded.length <= 32768 ? [[NSString alloc] initWithData:encoded encoding:NSUTF8StringEncoding] : nil;
-    if (!json) json = zxPointASCIIErrorJSON(code,status,pid,lastStage);
+    if (!json) json = zxPointASCIIErrorJSON(code,status,pid,lastStage,attempts);
     json = [[[[json stringByReplacingOccurrencesOfString:@";" withString:@"\\u003B"]
              stringByReplacingOccurrencesOfString:@"\r" withString:@"\\r"]
              stringByReplacingOccurrencesOfString:@"\n" withString:@"\\n"]
              stringByReplacingOccurrencesOfString:@"\u2028" withString:@"\\u2028"];
     json = [json stringByReplacingOccurrencesOfString:@"\u2029" withString:@"\\u2029"];
     if ([json lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 32768)
-        json = zxPointASCIIErrorJSON(code,status,pid,lastStage);
+        json = zxPointASCIIErrorJSON(code,status,pid,lastStage,attempts);
     return [NSString stringWithFormat:@"%@ stage=%@ code=%d axStatus=%@ diagnostics=%@",
             zxPointMarker,stage,code,statusText,json];
 }
@@ -458,6 +477,17 @@ static NSString *zxPointErrorDescription(int code, int32_t status, pid_t pid,
 }
 static NSDictionary *zxPointAttemptsLocked(ZXPointContext *c) {
     return @{@"applicationHitStatus": c->appHitStatus == INT32_MIN ? (id)[NSNull null] : @(c->appHitStatus),
+        @"directRetryStatus": c->directRetryStatus == INT32_MIN ? (id)[NSNull null] : @(c->directRetryStatus),
+        @"directRetryTried": @(c->directRetryTried),
+        @"directElapsedMs": c->appHitStatus == INT32_MIN ? (id)[NSNull null] : @(c->directElapsedMs),
+        @"directRetryElapsedMs": c->directRetryTried && c->directRetryStatus != INT32_MIN ?
+            @(c->directRetryElapsedMs) : (id)[NSNull null],
+        @"focusedAfterDirect": c->appHitStatus == INT32_MIN || !c->focusedAfterDirect ?
+            (id)[NSNull null] : @(c->focusedAfterDirect),
+        @"focusedAfterRetry": c->directRetryStatus == INT32_MIN || !c->focusedAfterRetry ?
+            (id)[NSNull null] : @(c->focusedAfterRetry),
+        @"pidLiveAfterDirect": c->directContextChecked ? (id)@(c->pidLiveAfterDirect) : (id)[NSNull null],
+        @"pidLiveAfterRetry": c->retryContextChecked ? (id)@(c->pidLiveAfterRetry) : (id)[NSNull null],
         @"applicationWithParamsStatus": c->appParamsStatus == INT32_MIN ? (id)[NSNull null] : @(c->appParamsStatus),
         @"systemHitStatus": c->systemHitStatus == INT32_MIN ? (id)[NSNull null] : @(c->systemHitStatus),
         @"systemWithParamsStatus": c->systemParamsStatus == INT32_MIN ? (id)[NSNull null] : @(c->systemParamsStatus),

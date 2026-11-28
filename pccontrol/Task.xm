@@ -408,7 +408,7 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                                                                       [request[@"y"] doubleValue]), &error);
             }
             if (taskType == TASK_ACCESSIBILITY_AT_POINT) {
-                static const UInt8 fallback[] = "-1;;AXPOINT-20261127-01/task34/v1 stage=protocol-size code=3417 diagnostics={}\r\n";
+                static const UInt8 fallback[] = "-1;;AXPOINT-20261129-02/task34/v6 stage=protocol-size code=3417 diagnostics={}\r\n";
                 if (!result) {
                     NSString *description = error.localizedDescription ?: @"Invalid AX position";
                     NSString *message = [NSString stringWithFormat:@"-1;;%@\r\n", description];
