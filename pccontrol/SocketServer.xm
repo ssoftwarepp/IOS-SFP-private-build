@@ -10,10 +10,35 @@ static NSMutableDictionary *socketClients = NULL;
 static NSMutableDictionary *socketClientBuffers = NULL;
 static NSMutableDictionary *socketClientQueues = NULL;
 static NSMutableDictionary *socketClientHandles = NULL;
-// Write streams of clients connected from this device. Read from task queues
-// and written from the run loop thread, so access goes through @synchronized.
+@interface ZXSocketClientState : NSObject
+@property (atomic) BOOL closed;
+@property (nonatomic) BOOL eof;
+@property (nonatomic) BOOL paused;
+@property (nonatomic) NSUInteger queued;
+@property (nonatomic) NSUInteger scanOffset;
+@property (nonatomic) CFReadStreamRef readStream;
+@property (nonatomic) CFWriteStreamRef writeStream;
+@property (nonatomic) CFRunLoopRef runLoop;
+@end
+@implementation ZXSocketClientState
+@end
+
+static NSMutableDictionary *socketClientStates = NULL;
+static NSMutableDictionary *socketWriteStates = NULL;
+static const NSUInteger zxMaxSocketClients = 32;
+static const NSUInteger zxMaxPendingCommandBytes = 16 * 1024 * 1024;
+static const NSUInteger zxMaxQueuedCommands = 8;
+static const NSUInteger zxResumeQueuedCommands = 4;
+static volatile int zxOpenSocketClients = 0;
 static NSMutableSet *socketLoopbackClients = NULL;
 void report_memory(void);
+static void zxProcessPendingCommands(CFReadStreamRef readStream);
+static void zxFinishSocketClient(CFReadStreamRef stream, ZXSocketClientState *state);
+static void zxSetReadEvents(CFReadStreamRef stream, CFOptionFlags events)
+{
+    CFStreamClientContext context = {0, NULL, NULL, NULL, NULL};
+    CFReadStreamSetClient(stream, events, readStream, &context);
+}
 
 // Reference: https://www.jianshu.com/p/9353105a9129
 
@@ -56,6 +81,8 @@ void socketServer()
         socketClientBuffers = [[NSMutableDictionary alloc] init];
         socketClientQueues = [[NSMutableDictionary alloc] init];
         socketClientHandles = [[NSMutableDictionary alloc] init];
+        socketClientStates = [[NSMutableDictionary alloc] init];
+        socketWriteStates = [[NSMutableDictionary alloc] init];
         socketLoopbackClients = [[NSMutableSet alloc] init];
 
         NSLog(@"### com.zjx.springboard: connection waiting");
@@ -72,75 +99,97 @@ void socketServer()
 
 }
 
-static void zxCloseSocketClient(CFReadStreamRef readStream)
+static void zxFinishSocketClient(CFReadStreamRef readStream, ZXSocketClientState *state)
 {
-    // Both stream callbacks and accepts run on the socket server's run loop.
     NSNumber *clientKey = @((long)readStream);
-    if (![socketClientHandles objectForKey:clientKey]) return;
-    id closingWriteStream = [socketClients objectForKey:clientKey];
-    CFWriteStreamRef writeStream = closingWriteStream ?
-        (CFWriteStreamRef)[closingWriteStream longValue] : NULL;
+    if ([socketClientStates objectForKey:clientKey] != state) return;
+    NSNumber *writeKey = @((long)state.writeStream);
+    CFWriteStreamRef writeStream = state.writeStream;
     dispatch_queue_t clientQueue = [socketClientQueues objectForKey:clientKey];
     NSNumber *socketHandle = [socketClientHandles objectForKey:clientKey];
-    if (writeStream) {
-        zxRunnerStreamClosed(writeStream);
-        @synchronized (socketLoopbackClients) {
-            [socketLoopbackClients removeObject:closingWriteStream];
-        }
-    }
-
     [socketClients removeObjectForKey:clientKey];
     [socketClientBuffers removeObjectForKey:clientKey];
     [socketClientQueues removeObjectForKey:clientKey];
     [socketClientHandles removeObjectForKey:clientKey];
-
-    CFReadStreamSetClient(readStream, kCFStreamEventNone, NULL, NULL);
-    CFReadStreamUnscheduleFromRunLoop(readStream, CFRunLoopGetCurrent(), kCFRunLoopCommonModes);
+    [socketClientStates removeObjectForKey:clientKey];
     CFReadStreamClose(readStream);
     CFRelease(readStream);
     dispatch_async(clientQueue, ^{
-        CFWriteStreamClose(writeStream);
-        CFRelease(writeStream);
+        @synchronized (state) {
+            state.closed = YES;
+            @synchronized (socketWriteStates) {
+                if (socketWriteStates[writeKey] == state)
+                    [socketWriteStates removeObjectForKey:writeKey];
+            }
+            CFWriteStreamClose(writeStream);
+            CFRelease(writeStream);
+        }
         close(socketHandle.intValue);
+        __sync_sub_and_fetch(&zxOpenSocketClients, 1);
     });
 }
 
-static void readStream(CFReadStreamRef readStream, CFStreamEventType eventype, void * clientCallBackInfo)
+static void zxCloseSocketClient(CFReadStreamRef readStream, BOOL cancel)
+{
+    NSNumber *clientKey = @((long)readStream);
+    ZXSocketClientState *state = [socketClientStates objectForKey:clientKey];
+    if (!state || state.closed || (state.eof && !cancel)) return;
+    NSNumber *socketHandle = [socketClientHandles objectForKey:clientKey];
+    BOOL wasEOF = state.eof;
+    state.eof = YES;
+    if (cancel) {
+        state.closed = YES;
+        shutdown(socketHandle.intValue, SHUT_RDWR);
+    }
+    if (!wasEOF) {
+        CFReadStreamSetClient(readStream, kCFStreamEventNone, NULL, NULL);
+        CFReadStreamUnscheduleFromRunLoop(readStream, state.runLoop, kCFRunLoopCommonModes);
+    }
+    if (!cancel) zxProcessPendingCommands(readStream);
+    if ([socketClientStates objectForKey:clientKey] != state) return;
+    if (cancel || state.queued == 0) {
+        zxRunnerStreamClosed(state.writeStream);
+        @synchronized (socketLoopbackClients) {
+            [socketLoopbackClients removeObject:@((long)state.writeStream)];
+        }
+        zxFinishSocketClient(readStream, state);
+    }
+}
+
+static void readStream(CFReadStreamRef stream, CFStreamEventType eventype, void * clientCallBackInfo)
 {
     if (eventype == kCFStreamEventEndEncountered || eventype == kCFStreamEventErrorOccurred) {
-        zxCloseSocketClient(readStream);
+        zxCloseSocketClient(stream, eventype == kCFStreamEventErrorOccurred);
         return;
     }
-    NSNumber *clientKey = @((long)readStream);
+    NSNumber *clientKey = @((long)stream);
     if (![socketClientHandles objectForKey:clientKey]) return;
     UInt8 readDataBuff[2048];
-    CFIndex hasRead = CFReadStreamRead(readStream, readDataBuff, sizeof(readDataBuff));
+    CFIndex hasRead = CFReadStreamRead(stream, readDataBuff, sizeof(readDataBuff));
     if (hasRead <= 0) {
-        if (hasRead < 0 || CFReadStreamGetStatus(readStream) == kCFStreamStatusAtEnd)
-            zxCloseSocketClient(readStream);
+        if (hasRead < 0 || CFReadStreamGetStatus(stream) == kCFStreamStatusAtEnd)
+            zxCloseSocketClient(stream, hasRead < 0);
         return;
     }
 
     NSMutableData *pendingData = [socketClientBuffers objectForKey:clientKey];
-    if (!pendingData) {
-        pendingData = [NSMutableData data];
-        [socketClientBuffers setObject:pendingData forKey:clientKey];
-    }
     [pendingData appendBytes:readDataBuff length:(NSUInteger)hasRead];
+    zxProcessPendingCommands(stream);
+}
 
-    // Each client gets its own serial queue. Commands from one client stay in
-    // order, but a slow task (a screenshot encode, OCR, or a sleep task) no
-    // longer blocks every other connection the way a single shared serial queue
-    // would.
+static void zxProcessPendingCommands(CFReadStreamRef readStream)
+{
+    NSNumber *clientKey = @((long)readStream);
+    ZXSocketClientState *state = [socketClientStates objectForKey:clientKey];
+    if (!state) return;
+    NSMutableData *pendingData = [socketClientBuffers objectForKey:clientKey];
     dispatch_queue_t clientQueue = [socketClientQueues objectForKey:clientKey];
-    id writeStreamValue = [socketClients objectForKey:clientKey];
-    CFWriteStreamRef clientWriteStream =
-        (writeStreamValue != nil) ? (CFWriteStreamRef)[writeStreamValue longValue] : NULL;
+    CFWriteStreamRef clientWriteStream = state.writeStream;
 
-    while ([pendingData length] >= 2) {
+    while ([pendingData length] >= 2 && state.queued < zxMaxQueuedCommands) {
         const UInt8 *bytes = (const UInt8 *)[pendingData bytes];
         NSUInteger commandLength = NSNotFound;
-        for (NSUInteger index = 0; index + 1 < [pendingData length]; index++) {
+        for (NSUInteger index = state.scanOffset; index + 1 < [pendingData length]; index++) {
             if (bytes[index] == '\r' && bytes[index + 1] == '\n') {
                 commandLength = index;
                 break;
@@ -148,9 +197,15 @@ static void readStream(CFReadStreamRef readStream, CFStreamEventType eventype, v
         }
 
         if (commandLength == NSNotFound) {
+            state.scanOffset = pendingData.length ? pendingData.length - 1 : 0;
             break;
         }
+        state.scanOffset = 0;
 
+        if (commandLength > zxMaxPendingCommandBytes) {
+            zxCloseSocketClient(readStream, YES);
+            return;
+        }
         NSData *commandData = [pendingData subdataWithRange:NSMakeRange(0, commandLength)];
         [pendingData replaceBytesInRange:NSMakeRange(0, commandLength + 2)
                                withBytes:NULL
@@ -164,26 +219,50 @@ static void readStream(CFReadStreamRef readStream, CFStreamEventType eventype, v
         const UInt8 terminator = 0;
         [nullTerminatedCommand appendBytes:&terminator length:1];
 
-        void (^runTask)(void) = ^{
+        ++state.queued;
+        dispatch_async(clientQueue, ^{
             @autoreleasepool {
-                if (clientWriteStream != NULL) {
-                    processTask((UInt8 *)[nullTerminatedCommand mutableBytes], clientWriteStream);
-                } else {
-                    processTask((UInt8 *)[nullTerminatedCommand mutableBytes]);
-                }
+                if (!state.closed) processTask((UInt8 *)[nullTerminatedCommand mutableBytes], clientWriteStream);
             }
-        };
-
-        dispatch_async(clientQueue, runTask);
+            CFRunLoopPerformBlock(state.runLoop, kCFRunLoopCommonModes, ^{
+                NSNumber *key = @((long)readStream);
+                if ([socketClientStates objectForKey:key] != state) return;
+                --state.queued;
+                if (state.eof) {
+                    if (!state.closed) zxProcessPendingCommands(readStream);
+                    if ([socketClientStates objectForKey:key] == state &&
+                        state.queued == 0) {
+                        zxRunnerStreamClosed(state.writeStream);
+                        @synchronized (socketLoopbackClients) {
+                            [socketLoopbackClients removeObject:@((long)state.writeStream)];
+                        }
+                        zxFinishSocketClient(readStream, state);
+                    }
+                } else if (state.paused && state.queued <= zxResumeQueuedCommands) {
+                    zxProcessPendingCommands(readStream);
+                    if ([socketClientStates objectForKey:key] == state &&
+                        state.queued < zxMaxQueuedCommands) {
+                        state.paused = NO;
+                        zxSetReadEvents(readStream, kCFStreamEventHasBytesAvailable |
+                            kCFStreamEventEndEncountered | kCFStreamEventErrorOccurred);
+                    }
+                }
+            });
+            CFRunLoopWakeUp(state.runLoop);
+        });
     }
+    if ([socketClientStates objectForKey:clientKey] != state) return;
+    if (state.queued == zxMaxQueuedCommands && !state.paused && !state.eof) {
+        state.paused = YES;
+        zxSetReadEvents(readStream, kCFStreamEventEndEncountered |
+            kCFStreamEventErrorOccurred);
+    }
+    if (pendingData.length > zxMaxPendingCommandBytes + 1)
+        zxCloseSocketClient(readStream, YES);
 }
 
-int notifyClientData(const UInt8 *data, CFIndex length, CFWriteStreamRef client)
+static int zxWriteClientData(const UInt8 *data, CFIndex length, CFWriteStreamRef client)
 {
-    if (client == NULL || data == NULL || length < 0) {
-        return -1;
-    }
-
     CFIndex totalWritten = 0;
     int stalledAttempts = 0;
     const int maxStalledAttempts = 2500;   // ~5 seconds at 2ms per attempt
@@ -227,6 +306,20 @@ int notifyClientData(const UInt8 *data, CFIndex length, CFWriteStreamRef client)
     return 0;
 }
 
+int notifyClientData(const UInt8 *data, CFIndex length, CFWriteStreamRef client)
+{
+    if (client == NULL || data == NULL || length < 0 || !socketWriteStates) return -1;
+    ZXSocketClientState *state;
+    @synchronized (socketWriteStates) {
+        state = [socketWriteStates objectForKey:@((long)client)];
+    }
+    if (!state) return -1;
+    @synchronized (state) {
+        if (state.closed || state.writeStream != client) return -1;
+        return zxWriteClientData(data, length, client);
+    }
+}
+
 int notifyClient(UInt8* msg, CFWriteStreamRef client)
 {
     if (msg == NULL) {
@@ -240,6 +333,10 @@ static void TCPServerAcceptCallBack(CFSocketRef socket, CFSocketCallBackType typ
     if (kCFSocketAcceptCallBack == type) {
         
         CFSocketNativeHandle nativeSocketHandle = *(CFSocketNativeHandle *)data;
+        if (zxOpenSocketClients >= zxMaxSocketClients) {
+            close(nativeSocketHandle);
+            return;
+        }
         int noSigPipe = 1;
         setsockopt(nativeSocketHandle, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
         
@@ -303,6 +400,15 @@ static void TCPServerAcceptCallBack(CFSocketRef socket, CFSocketCallBackType typ
             }
         }
         [socketClientBuffers setObject:[NSMutableData data] forKey:@((long)clientReadStream)];
+        ZXSocketClientState *state = [ZXSocketClientState new];
+        state.readStream = clientReadStream;
+        state.writeStream = clientWriteStream;
+        state.runLoop = CFRunLoopGetCurrent();
+        [socketClientStates setObject:state forKey:@((long)clientReadStream)];
+        @synchronized (socketWriteStates) {
+            [socketWriteStates setObject:state forKey:@((long)clientWriteStream)];
+        }
+        __sync_add_and_fetch(&zxOpenSocketClients, 1);
 
         dispatch_queue_t clientQueue =
             dispatch_queue_create("com.zjx.springboard.socket-client", DISPATCH_QUEUE_SERIAL);
@@ -310,6 +416,22 @@ static void TCPServerAcceptCallBack(CFSocketRef socket, CFSocketCallBackType typ
 		
     }
     
+}
+
+void zxSocketDisconnectClient(CFWriteStreamRef client)
+{
+    if (!client || !socketWriteStates) return;
+    ZXSocketClientState *state;
+    @synchronized (socketWriteStates) {
+        state = [socketWriteStates objectForKey:@((long)client)];
+    }
+    if (!state) return;
+    CFReadStreamRef read = state.readStream;
+    CFRunLoopPerformBlock(state.runLoop, kCFRunLoopCommonModes, ^{
+        if ([socketClientStates objectForKey:@((long)read)] == state)
+            zxCloseSocketClient(read, YES);
+    });
+    CFRunLoopWakeUp(state.runLoop);
 }
 
 BOOL zxSocketClientIsLoopback(CFWriteStreamRef client)

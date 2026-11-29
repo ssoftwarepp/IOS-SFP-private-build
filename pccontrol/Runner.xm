@@ -40,7 +40,10 @@ static BOOL zxRunnerSend(CFWriteStreamRef stream, NSString *line)
 {
     NSData *data = [[line stringByAppendingString:@"\r\n"] dataUsingEncoding:NSUTF8StringEncoding];
     [gRunnerWriteLock lock];
-    int rc = notifyClientData((const UInt8 *)data.bytes, (CFIndex)data.length, stream);
+    [gRunnerLock lock];
+    BOOL current = stream && stream == gRunnerStream;
+    [gRunnerLock unlock];
+    int rc = current ? notifyClientData((const UInt8 *)data.bytes, (CFIndex)data.length, stream) : -1;
     [gRunnerWriteLock unlock];
     return rc == 0;
 }
@@ -64,9 +67,29 @@ void zxRunnerRegister(const char *secret, CFWriteStreamRef stream)
         return;
     }
 
+    NSArray<ZXRunnerJob *> *orphaned = nil;
+    CFWriteStreamRef previousStream = NULL;
+    [gRunnerWriteLock lock];
     [gRunnerLock lock];
+    if (gRunnerStream && gRunnerStream != stream) {
+        previousStream = gRunnerStream;
+        CFRetain(previousStream);
+        orphaned = gRunnerJobs.allValues;
+        for (ZXRunnerJob *job in orphaned) {
+            if (!job.finished) {
+                job.status = -1;
+                job.finished = YES;
+            }
+        }
+    }
     gRunnerStream = stream;
     [gRunnerLock unlock];
+    [gRunnerWriteLock unlock];
+    for (ZXRunnerJob *job in orphaned) dispatch_semaphore_signal(job.signal);
+    if (previousStream) {
+        zxSocketDisconnectClient(previousStream);
+        CFRelease(previousStream);
+    }
     NSLog(@"com.zjx.springboard: zxtouch-runner connected.");
 }
 
@@ -113,6 +136,7 @@ void zxRunnerStreamClosed(CFWriteStreamRef stream)
     zxRunnerInit();
 
     NSArray<ZXRunnerJob *> *orphaned = nil;
+    [gRunnerWriteLock lock];
     [gRunnerLock lock];
     if (stream && stream == gRunnerStream) {
         gRunnerStream = NULL;
@@ -125,6 +149,7 @@ void zxRunnerStreamClosed(CFWriteStreamRef stream)
         }
     }
     [gRunnerLock unlock];
+    [gRunnerWriteLock unlock];
 
     // The runner kills its children when it loses us. Release anyone waiting
     // rather than leaving a script thread blocked forever.
@@ -157,6 +182,7 @@ int zxRunnerRunCommand(const char *command, pid_t *processGroup, volatile sig_at
 
     [gRunnerLock lock];
     CFWriteStreamRef stream = gRunnerStream;
+    if (stream) CFRetain(stream);
     long long jobId = ++gRunnerNextJob;
     if (stream) gRunnerJobs[@(jobId)] = job;
     [gRunnerLock unlock];
@@ -167,6 +193,7 @@ int zxRunnerRunCommand(const char *command, pid_t *processGroup, volatile sig_at
         [gRunnerLock lock];
         [gRunnerJobs removeObjectForKey:@(jobId)];
         [gRunnerLock unlock];
+        CFRelease(stream);
         return -1;
     }
 
@@ -182,7 +209,10 @@ int zxRunnerRunCommand(const char *command, pid_t *processGroup, volatile sig_at
         [gRunnerLock unlock];
 
         if (processGroup) *processGroup = finished ? 0 : pid;
-        if (finished) return status;
+        if (finished) {
+            CFRelease(stream);
+            return status;
+        }
 
         // ScriptPlayer's stop sets cancelRequested and also tries kill() itself,
         // which a sandboxed SpringBoard may not be allowed to do to a process

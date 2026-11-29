@@ -12,14 +12,19 @@ class SocketResourceCleanupTests(unittest.TestCase):
 
     def test_disconnect_drains_replies_before_closing_socket(self):
         source = self.server
-        self.assertIn('if (![socketClientHandles objectForKey:clientKey]) return;', source)
-        self.assertIn('CFReadStreamSetClient(readStream, kCFStreamEventNone, NULL, NULL);', source)
-        self.assertIn('CFReadStreamUnscheduleFromRunLoop(readStream, CFRunLoopGetCurrent(), kCFRunLoopCommonModes);', source)
+        self.assertIn('if (!state || state.closed || (state.eof && !cancel)) return;', source)
+        self.assertIn('if (!cancel) zxProcessPendingCommands(readStream);', source)
+        self.assertIn('if (state.eof)', source)
+        self.assertIn('state.queued == 0', source)
+        self.assertIn('CFReadStreamUnscheduleFromRunLoop(readStream, state.runLoop, kCFRunLoopCommonModes);', source)
         self.assertIn('CFReadStreamClose(readStream);', source)
         self.assertIn('CFRelease(readStream);', source)
-        self.assertIn('dispatch_async(clientQueue, ^{\n        CFWriteStreamClose(writeStream);\n        CFRelease(writeStream);\n        close(socketHandle.intValue);', source)
-        self.assertIn('dispatch_async(clientQueue, runTask);', source)
-        self.assertIn('if (hasRead < 0 || CFReadStreamGetStatus(readStream) == kCFStreamStatusAtEnd)', source)
+        self.assertIn('state.closed = YES;', source)
+        self.assertIn('dispatch_async(clientQueue, ^{\n        @synchronized (state) {', source)
+        self.assertIn('CFWriteStreamClose(writeStream);\n            CFRelease(writeStream);', source)
+        self.assertIn('close(socketHandle.intValue);', source)
+        self.assertIn('if (!state.closed) processTask(', source)
+        self.assertIn('if (hasRead < 0 || CFReadStreamGetStatus(stream) == kCFStreamStatusAtEnd)', source)
 
     def test_accepted_socket_is_closed_exactly_once(self):
         source = self.server
@@ -31,6 +36,30 @@ class SocketResourceCleanupTests(unittest.TestCase):
         self.assertIn('if (!CFReadStreamOpen(clientReadStream) || !CFWriteStreamOpen(clientWriteStream))', source)
         self.assertIn('if (!CFReadStreamSetClient(clientReadStream, streamEvents, readStream, &context))', source)
         self.assertIn('close(nativeSocketHandle);', source)
+
+    def test_bounded_queue_preserves_pending_commands_and_resumes(self):
+        source = self.server
+        self.assertIn('static const NSUInteger zxMaxQueuedCommands = 8;', source)
+        self.assertIn('static const NSUInteger zxMaxPendingCommandBytes = 16 * 1024 * 1024;', source)
+        self.assertIn('state.queued < zxMaxQueuedCommands', source)
+        self.assertIn('zxSetReadEvents(readStream, kCFStreamEventEndEncountered |', source)
+        self.assertIn('zxProcessPendingCommands(readStream);', source)
+        self.assertIn('zxSetReadEvents(readStream, kCFStreamEventHasBytesAvailable |', source)
+        self.assertIn('CFReadStreamSetClient(stream, events, readStream, &context);', source)
+        self.assertIn('if (pendingData.length > zxMaxPendingCommandBytes + 1)', source)
+        self.assertIn('if (pendingData.length > zxMaxPendingCommandBytes + 1)\n        zxCloseSocketClient(readStream, YES);', source)
+        self.assertIn('state.scanOffset = pendingData.length ? pendingData.length - 1 : 0;', source)
+        self.assertIn('if (zxOpenSocketClients >= zxMaxSocketClients)', source)
+
+    def test_runner_writes_and_disconnect_share_lock_order(self):
+        runner = (ROOT / 'pccontrol/Runner.xm').read_text(encoding='utf-8')
+        send = runner[runner.index('static BOOL zxRunnerSend('):runner.index('void zxRunnerRegister(')]
+        self.assertLess(send.index('[gRunnerWriteLock lock];'), send.index('[gRunnerLock lock];'))
+        self.assertIn('stream && stream == gRunnerStream', send)
+        closed = runner[runner.index('void zxRunnerStreamClosed('):runner.index('BOOL zxRunnerWaitAvailable(')]
+        self.assertLess(closed.index('[gRunnerWriteLock lock];'), closed.index('[gRunnerLock lock];'))
+        self.assertIn('@synchronized (state) {\n            state.closed = YES;', self.server)
+        self.assertIn('CFWriteStreamClose(writeStream);\n            CFRelease(writeStream);', self.server)
 
     def test_recording_reply_does_not_outlive_client_queue(self):
         recording = (ROOT / 'pccontrol/Record.xm').read_text(encoding='utf-8')

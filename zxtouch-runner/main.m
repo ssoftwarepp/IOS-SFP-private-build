@@ -157,7 +157,12 @@ static void runJob(unsigned long generation, NSString *jobId, NSString *command)
 
     char *argv[] = { (char *)"sh", (char *)"-c", (char *)command.UTF8String, NULL };
     pid_t pid = 0;
-    int err = posix_spawn(&pid, gShellPath, &actions, &attrs, argv, environ);
+    pthread_mutex_lock(&gLock);
+    int err = generation == gGeneration && gSock >= 0
+        ? posix_spawn(&pid, gShellPath, &actions, &attrs, argv, environ)
+        : ENOTCONN;
+    if (err == 0) [gGroups addObject:@(pid)];
+    pthread_mutex_unlock(&gLock);
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attrs);
 
@@ -165,10 +170,6 @@ static void runJob(unsigned long generation, NSString *jobId, NSString *command)
         sendLine(generation, [NSString stringWithFormat:@"41FAILED;;%@;;%d", jobId, err]);
         return;
     }
-
-    pthread_mutex_lock(&gLock);
-    [gGroups addObject:@(pid)];
-    pthread_mutex_unlock(&gLock);
 
     sendLine(generation, [NSString stringWithFormat:@"41STARTED;;%@;;%d", jobId, pid]);
 
@@ -179,7 +180,11 @@ static void runJob(unsigned long generation, NSString *jobId, NSString *command)
     } while (waited < 0 && errno == EINTR);
 
     pthread_mutex_lock(&gLock);
-    [gGroups removeObject:@(pid)];
+    // A shell can exit before its background children; retire its group together.
+    if ([gGroups containsObject:@(pid)]) {
+        kill(-pid, SIGKILL);
+        [gGroups removeObject:@(pid)];
+    }
     pthread_mutex_unlock(&gLock);
 
     int code = -1;
@@ -211,10 +216,9 @@ static void handleLine(unsigned long generation, NSString *line)
     else if (parts.count == 2 && [parts[0] isEqualToString:@"KILL"]) {
         pid_t pgid = (pid_t)[parts[1] intValue];
         pthread_mutex_lock(&gLock);
-        BOOL ours = pgid > 1 && [gGroups containsObject:@(pgid)];
-        pthread_mutex_unlock(&gLock);
         // Only groups this runner started, never an arbitrary pid it is handed.
-        if (ours) kill(-pgid, SIGKILL);
+        if (pgid > 1 && [gGroups containsObject:@(pgid)]) kill(-pgid, SIGKILL);
+        pthread_mutex_unlock(&gLock);
     }
 }
 
@@ -232,6 +236,8 @@ static int connectToTweak(void)
 
     int one = 1;
     setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    struct timeval sendTimeout = {5, 0};
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof(sendTimeout));
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -295,12 +301,11 @@ int main(void)
 
             pthread_mutex_lock(&gLock);
             gSock = -1;
+            ++gGeneration;
+            // Finish the generation before any queued runJob can spawn or register.
+            for (NSNumber *pgid in gGroups) kill(-pgid.intValue, SIGKILL);
             pthread_mutex_unlock(&gLock);
             close(s);
-
-            // SpringBoard is gone. Scripts talk to it constantly, so leaving
-            // them running with nothing on the other end helps no one.
-            killAllGroups();
         }
         sleep(1);
     }

@@ -11,10 +11,34 @@ from zxtouch import colorsearchtasktypes
 
 class zxtouch:
     def __init__(self, ip):
+        self._ip = str(ip)
         self.s = socket.socket()
         self._recv_buffer = bytearray()
-        self.s.connect((str(ip), 6000))
+        self.s.connect((self._ip, 6000))
         time.sleep(0.1)
+
+    def reconnect(self):
+        """Replace the connection without retaining bytes from the previous stream."""
+        self.s.close()
+        self._recv_buffer.clear()
+        connection = socket.socket()
+        try:
+            connection.connect((self._ip, 6000))
+        except OSError:
+            connection.close()
+            raise
+        self.s = connection
+
+    def _retry_ax_query(self, timeout, query):
+        try:
+            with self._ax_deadline(timeout):
+                return query()
+        except TimeoutError:
+            if not hasattr(self, "_ip") or self.s.fileno() != -1:
+                raise
+            self.reconnect()
+            with self._ax_deadline(timeout):
+                return query()
 
     @contextmanager
     def _ax_deadline(self, timeout):
@@ -30,6 +54,7 @@ class zxtouch:
         except (socket.timeout, TimeoutError):
             timed_out = True
             self.s.close()
+            self._recv_buffer.clear()
             raise TimeoutError("ZXTouch AX query exceeded {} seconds; reconnect the client".format(timeout)) from None
         finally:
             del self._ax_deadline_at
@@ -675,9 +700,9 @@ class zxtouch:
 
     def get_element_at_point(self, x, y, timeout=10):
         """Hit-test a logical screen point within timeout seconds."""
-        with self._ax_deadline(timeout):
-            return self._json_query(tasktypes.TASK_ACCESSIBILITY_AT_POINT, {"x": x, "y": y},
-                                    header_limit=65536, response_limit=65536)
+        return self._retry_ax_query(timeout, lambda: self._json_query(
+            tasktypes.TASK_ACCESSIBILITY_AT_POINT, {"x": x, "y": y},
+            header_limit=65536, response_limit=65536))
 
     def match_templates(self, templates, *, masks=None, region=None, threshold=0.85,
                         max_results=30, min_scale=1, max_scale=1, steps=1):
@@ -699,8 +724,7 @@ class zxtouch:
             raise ValueError("AX mode must be legacy or visible2095")
         if timeout is None:
             timeout = max(10, budget_ms / 1000.0 + 5)
-        with self._ax_deadline(timeout):
-            return self._get_element_tree(budget_ms, mode)
+        return self._retry_ax_query(timeout, lambda: self._get_element_tree(budget_ms, mode))
 
     def _get_element_tree(self, budget_ms, mode):
         import json

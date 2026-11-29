@@ -23,11 +23,17 @@ typedef void (*ZXSetRequestingClient)(uint32_t);
 static BOOL zxIsLivePID(pid_t pid);
 static pid_t zxPIDFromObject(id object);
 
+// Published once by zxInitializeLegacyRuntime; successful handles remain pinned.
 static ZXSetRequestingClient zxSetRequestingClient = NULL;
 static ZXCopyAttribute zxCopyAttribute = NULL;
 static ZXValueTypeID zxValueTypeID = NULL;
 static ZXValueType zxValueType = NULL;
 static ZXValueGet zxValueGet = NULL;
+static ZXCreateApplication zxCreateApplication = NULL;
+static ZXAssociatePID zxAssociatePID = NULL;
+static ZXSetTimeout zxSetMessagingTimeout = NULL;
+static ZXFocusedPID zxFocusedPID = NULL;
+static dispatch_once_t zxLegacyRuntimeOnce;
 static const NSUInteger zxMaxCandidates = 2000;
 static const NSUInteger zxMaxTreeNodes = 2002;
 static const NSUInteger zxMaxDepth = 16;
@@ -375,6 +381,38 @@ static pid_t zxPIDFromObject(id object)
     return 0;
 }
 
+static void zxInitializeLegacyRuntime(void)
+{
+    void *frontBoard = dlopen("/System/Library/PrivateFrameworks/AXFrontBoardUtils.framework/AXFrontBoardUtils", RTLD_LAZY);
+    if (frontBoard) zxFocusedPID = (ZXFocusedPID)dlsym(frontBoard, "AXFrontBoardFocusedAppPID");
+    // The successful FrontBoard handle stays open for the lifetime of its symbol.
+    const char *frameworks[] = {
+        "/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime",
+        "/System/Library/Frameworks/Accessibility.framework/Accessibility",
+        "/System/Library/PrivateFrameworks/Accessibility.framework/Accessibility"
+    };
+    for (NSUInteger i = 0; i < sizeof(frameworks) / sizeof(frameworks[0]); ++i) {
+        void *candidate = dlopen(frameworks[i], RTLD_LAZY | RTLD_GLOBAL);
+        if (!candidate) continue;
+        ZXCreateApplication nextCreate = (ZXCreateApplication)dlsym(candidate, "AXUIElementCreateApplication");
+        if (!nextCreate) nextCreate = (ZXCreateApplication)dlsym(candidate, "_AXUIElementCreateAppElementWithPid");
+        ZXCopyAttribute nextCopy = (ZXCopyAttribute)dlsym(candidate, "AXUIElementCopyAttributeValue");
+        if (nextCreate && nextCopy) {
+            zxCreateApplication = nextCreate;
+            zxCopyAttribute = nextCopy;
+            zxSetRequestingClient = (ZXSetRequestingClient)dlsym(candidate, "__AXSetRequestingClient");
+            zxValueTypeID = (ZXValueTypeID)dlsym(candidate, "AXValueGetTypeID");
+            zxValueType = (ZXValueType)dlsym(candidate, "AXValueGetType");
+            zxValueGet = (ZXValueGet)dlsym(candidate, "AXValueGetValue");
+            zxAssociatePID = (ZXAssociatePID)dlsym(candidate, "_AXAddAssociatedPid");
+            zxSetMessagingTimeout = (ZXSetTimeout)dlsym(candidate, "AXUIElementSetMessagingTimeout");
+            // Keep only the selected AX image pinned; every rejected load is balanced.
+            break;
+        }
+        dlclose(candidate);
+    }
+}
+
 NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error)
 {
     if (!isfinite(budget) || budget < 0.1 || budget > 30.0) {
@@ -382,12 +420,8 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
                                             userInfo:@{NSLocalizedDescriptionKey: @"AX budget must be 100 to 30000 milliseconds"}];
         return nil;
     }
-    static NSObject *captureLock;
-    static dispatch_once_t lockOnce;
-    dispatch_once(&lockOnce, ^{ captureLock = [NSObject new]; });
-    @synchronized(captureLock) {
-    void *frontBoard = dlopen("/System/Library/PrivateFrameworks/AXFrontBoardUtils.framework/AXFrontBoardUtils", RTLD_LAZY);
-    ZXFocusedPID focusedPID = frontBoard ? (ZXFocusedPID)dlsym(frontBoard, "AXFrontBoardFocusedAppPID") : NULL;
+    dispatch_once(&zxLegacyRuntimeOnce, ^{ zxInitializeLegacyRuntime(); });
+    ZXFocusedPID focusedPID = zxFocusedPID;
     __block pid_t pid = 0;
     void (^readForegroundPID)(void) = ^{
         pid = focusedPID ? focusedPID() : 0;
@@ -409,41 +443,14 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
     };
     if ([NSThread isMainThread]) readForegroundPID();
     else dispatch_sync(dispatch_get_main_queue(), readForegroundPID);
-    const char *frameworks[] = {
-        "/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime",
-        "/System/Library/Frameworks/Accessibility.framework/Accessibility",
-        "/System/Library/PrivateFrameworks/Accessibility.framework/Accessibility"
-    };
-    void *runtime = NULL;
-    ZXCreateApplication create = NULL;
-    zxCopyAttribute = NULL;
-    zxValueTypeID = NULL;
-    zxValueType = NULL;
-    zxValueGet = NULL;
-    for (NSUInteger i = 0; i < sizeof(frameworks) / sizeof(frameworks[0]); ++i) {
-        void *candidate = dlopen(frameworks[i], RTLD_LAZY | RTLD_GLOBAL);
-        if (!candidate) continue;
-        ZXCreateApplication nextCreate = (ZXCreateApplication)dlsym(candidate, "AXUIElementCreateApplication");
-        if (!nextCreate) nextCreate = (ZXCreateApplication)dlsym(candidate, "_AXUIElementCreateAppElementWithPid");
-        ZXCopyAttribute nextCopy = (ZXCopyAttribute)dlsym(candidate, "AXUIElementCopyAttributeValue");
-        if (nextCreate && nextCopy) {
-            runtime = candidate;
-            create = nextCreate;
-            zxCopyAttribute = nextCopy;
-            zxSetRequestingClient = (ZXSetRequestingClient)dlsym(candidate, "__AXSetRequestingClient");
-            zxValueTypeID = (ZXValueTypeID)dlsym(candidate, "AXValueGetTypeID");
-            zxValueType = (ZXValueType)dlsym(candidate, "AXValueGetType");
-            zxValueGet = (ZXValueGet)dlsym(candidate, "AXValueGetValue");
-            break;
-        }
-    }
+    ZXCreateApplication create = zxCreateApplication;
     if (pid <= 0 || !create || !zxCopyAttribute) {
         if (error) *error = [NSError errorWithDomain:@"ZXTouchAX" code:1
                                             userInfo:@{NSLocalizedDescriptionKey: @"AX runtime or foreground PID unavailable"}];
         return nil;
     }
-    ZXAssociatePID associate = (ZXAssociatePID)dlsym(runtime, "_AXAddAssociatedPid");
-    ZXSetTimeout setTimeout = (ZXSetTimeout)dlsym(runtime, "AXUIElementSetMessagingTimeout");
+    ZXAssociatePID associate = zxAssociatePID;
+    ZXSetTimeout setTimeout = zxSetMessagingTimeout;
     __block NSUInteger count = 0;
     __block NSUInteger candidateCount = 0;
     __block NSMutableDictionary *sourceCounts = nil;
@@ -511,7 +518,6 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
                                                      @"budgetMs": @(budget * 1000),
                                                      @"limitReached": @(limitReached),
                                                      @"root": tree} options:0 error:error];
-    }
 }
 
 // Task34 has its own pinned runtime, request context and absolute deadline.
