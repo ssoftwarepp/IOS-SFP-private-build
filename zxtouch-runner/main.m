@@ -222,13 +222,6 @@ static void handleLine(unsigned long generation, NSString *line)
     }
 }
 
-static void killAllGroups(void)
-{
-    pthread_mutex_lock(&gLock);
-    for (NSNumber *pgid in gGroups) kill(-pgid.intValue, SIGKILL);
-    pthread_mutex_unlock(&gLock);
-}
-
 static int connectToTweak(void)
 {
     int s = socket(AF_INET, SOCK_STREAM, 0);
