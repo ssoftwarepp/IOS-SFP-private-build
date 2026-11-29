@@ -16,6 +16,20 @@ class ChunkedSocket:
     def __init__(self, chunks):
         self.chunks = [bytes(chunk) for chunk in chunks]
         self.sent = []
+        self.timeout = None
+        self.closed = False
+
+    def gettimeout(self):
+        return self.timeout
+
+    def settimeout(self, value):
+        self.timeout = value
+
+    def fileno(self):
+        return -1 if self.closed else 1
+
+    def close(self):
+        self.closed = True
 
     def sendall(self, data):
         self.sent.append(bytes(data))

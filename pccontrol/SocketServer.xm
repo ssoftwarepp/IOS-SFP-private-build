@@ -4,6 +4,8 @@
 #include "SocketServer.h"
 #include "Task.h"
 #include "Runner.h"
+#include <errno.h>
+#include <time.h>
 
 
 static NSMutableDictionary *socketClients = NULL;
@@ -18,6 +20,7 @@ static NSMutableDictionary *socketClientHandles = NULL;
 @property (nonatomic) NSUInteger scanOffset;
 @property (nonatomic) CFReadStreamRef readStream;
 @property (nonatomic) CFWriteStreamRef writeStream;
+@property (nonatomic) int nativeSocketHandle;
 @property (nonatomic) CFRunLoopRef runLoop;
 @end
 @implementation ZXSocketClientState
@@ -133,7 +136,9 @@ static void zxCloseSocketClient(CFReadStreamRef readStream, BOOL cancel)
 {
     NSNumber *clientKey = @((long)readStream);
     ZXSocketClientState *state = [socketClientStates objectForKey:clientKey];
-    if (!state || state.closed || (state.eof && !cancel)) return;
+    if (!state) return;
+    if (state.closed && !cancel) cancel = YES;
+    if (state.eof && !cancel) return;
     NSNumber *socketHandle = [socketClientHandles objectForKey:clientKey];
     BOOL wasEOF = state.eof;
     state.eof = YES;
@@ -264,15 +269,26 @@ static void zxProcessPendingCommands(CFReadStreamRef readStream)
 static int zxWriteClientData(const UInt8 *data, CFIndex length, CFWriteStreamRef client)
 {
     CFIndex totalWritten = 0;
-    int stalledAttempts = 0;
-    const int maxStalledAttempts = 2500;   // ~5 seconds at 2ms per attempt
+    struct timespec started;
+    clock_gettime(CLOCK_MONOTONIC, &started);
+    const double maxWriteSeconds = 15.0;
 
     while (totalWritten < length) {
-        CFIndex written = CFWriteStreamWrite(client, data + totalWritten, length - totalWritten);
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        double elapsed = (double)(now.tv_sec - started.tv_sec) +
+                         (double)(now.tv_nsec - started.tv_nsec) / 1000000000.0;
+        if (elapsed >= maxWriteSeconds) {
+            NSLog(@"com.zjx.springboard: socket write deadline after %ld/%ld bytes",
+                  (long)totalWritten, (long)length);
+            return -1;
+        }
+        CFIndex remaining = length - totalWritten;
+        CFIndex written = CFWriteStreamWrite(client, data + totalWritten,
+                                              remaining > 65536 ? 65536 : remaining);
 
         if (written > 0) {
             totalWritten += written;
-            stalledAttempts = 0;
             continue;
         }
 
@@ -286,11 +302,6 @@ static int zxWriteClientData(const UInt8 *data, CFIndex length, CFWriteStreamRef
                 status == kCFStreamStatusNotOpen) {
                 NSLog(@"com.zjx.springboard: socket closed after %ld/%ld bytes (status %ld)",
                       (long)totalWritten, (long)length, (long)status);
-                return -1;
-            }
-            if (++stalledAttempts > maxStalledAttempts) {
-                NSLog(@"com.zjx.springboard: socket write timed out after %ld/%ld bytes",
-                      (long)totalWritten, (long)length);
                 return -1;
             }
             usleep(2000);
@@ -314,10 +325,17 @@ int notifyClientData(const UInt8 *data, CFIndex length, CFWriteStreamRef client)
         state = [socketWriteStates objectForKey:@((long)client)];
     }
     if (!state) return -1;
+    int result;
     @synchronized (state) {
         if (state.closed || state.writeStream != client) return -1;
-        return zxWriteClientData(data, length, client);
+        result = zxWriteClientData(data, length, client);
+        if (result != 0) {
+            state.closed = YES;
+            shutdown(state.nativeSocketHandle, SHUT_RDWR);
+        }
     }
+    if (result != 0) zxSocketDisconnectClient(client);
+    return result;
 }
 
 int notifyClient(UInt8* msg, CFWriteStreamRef client)
@@ -339,6 +357,8 @@ static void TCPServerAcceptCallBack(CFSocketRef socket, CFSocketCallBackType typ
         }
         int noSigPipe = 1;
         setsockopt(nativeSocketHandle, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
+        struct timeval sendTimeout = {2, 0};
+        setsockopt(nativeSocketHandle, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof(sendTimeout));
         
         uint8_t name[SOCK_MAXADDRLEN];
         socklen_t namelen = sizeof(name);
@@ -403,6 +423,7 @@ static void TCPServerAcceptCallBack(CFSocketRef socket, CFSocketCallBackType typ
         ZXSocketClientState *state = [ZXSocketClientState new];
         state.readStream = clientReadStream;
         state.writeStream = clientWriteStream;
+        state.nativeSocketHandle = nativeSocketHandle;
         state.runLoop = CFRunLoopGetCurrent();
         [socketClientStates setObject:state forKey:@((long)clientReadStream)];
         @synchronized (socketWriteStates) {

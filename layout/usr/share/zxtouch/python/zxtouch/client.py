@@ -41,7 +41,7 @@ class zxtouch:
                 return query()
 
     @contextmanager
-    def _ax_deadline(self, timeout):
+    def _ax_deadline(self, timeout, operation="AX query"):
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("AX timeout must be a finite number of seconds greater than zero")
         previous = self.s.gettimeout()
@@ -55,7 +55,7 @@ class zxtouch:
             timed_out = True
             self.s.close()
             self._recv_buffer.clear()
-            raise TimeoutError("ZXTouch AX query exceeded {} seconds; reconnect the client".format(timeout)) from None
+            raise TimeoutError("ZXTouch {} exceeded {} seconds; reconnect the client".format(operation, timeout)) from None
         finally:
             del self._ax_deadline_at
             if not timed_out and getattr(self.s, "fileno", lambda: 0)() != -1:
@@ -119,8 +119,12 @@ class zxtouch:
     def _recv_response(self):
         return datahandler.decode_socket_data(self._recv_line())
 
-    def screenshot(self) -> bytes:
-        """Capture the current screen and return its raw PNG bytes over TCP."""
+    def screenshot(self, timeout=15) -> bytes:
+        """Capture PNG bytes within one total deadline; never replay a timed-out capture."""
+        with self._ax_deadline(timeout, operation="screenshot"):
+            return self._screenshot()
+
+    def _screenshot(self):
         self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT))
 
         header = self._recv_line()[:-2]
@@ -705,7 +709,7 @@ class zxtouch:
             header_limit=65536, response_limit=65536))
 
     def match_templates(self, templates, *, masks=None, region=None, threshold=0.85,
-                        max_results=30, min_scale=1, max_scale=1, steps=1):
+                        max_results=30, min_scale=1, max_scale=1, steps=1, timeout=15):
         """Match images on-device; mask PNG alpha 255 participates and 0 is skipped."""
         payload = {"templates": [str(path) for path in templates], "threshold": threshold,
                    "maxResults": max_results, "minScale": min_scale,
@@ -714,7 +718,8 @@ class zxtouch:
             payload["masks"] = [str(path) if path is not None else None for path in masks]
         if region is not None:
             payload["region"] = list(region)
-        return self._json_query(tasktypes.TASK_MASKED_TEMPLATE_MATCH, payload)
+        with self._ax_deadline(timeout, operation="template match"):
+            return self._json_query(tasktypes.TASK_MASKED_TEMPLATE_MATCH, payload)
 
     def get_element_tree(self, timeout=None, budget_ms=3000, mode="legacy"):
         """Return the frontmost application's AX hierarchy within timeout seconds."""

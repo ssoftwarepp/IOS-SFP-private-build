@@ -12,7 +12,7 @@ class SocketResourceCleanupTests(unittest.TestCase):
 
     def test_disconnect_drains_replies_before_closing_socket(self):
         source = self.server
-        self.assertIn('if (!state || state.closed || (state.eof && !cancel)) return;', source)
+        self.assertIn('if (state.closed && !cancel) cancel = YES;', source)
         self.assertIn('if (!cancel) zxProcessPendingCommands(readStream);', source)
         self.assertIn('if (state.eof)', source)
         self.assertIn('state.queued == 0', source)
