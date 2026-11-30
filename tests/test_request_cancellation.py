@@ -20,6 +20,9 @@ class RequestCancellationTests(unittest.TestCase):
         self.assertIn('dispatch_sync(dispatch_get_main_queue(), ^{', method)
         self.assertIn('mainQueue screenOrientation wait=', method)
 
+    def test_objcpp_calloc_has_explicit_pointer_cast(self):
+        self.assertIn('volatile int32_t *requestState = (volatile int32_t *)calloc(3, sizeof(*requestState));', self.task)
+
     def test_queued_operation_is_cancelled_before_entry(self):
         self.assertIn('ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();', self.task)
         self.assertIn('__sync_bool_compare_and_swap(&requestState[0], 0, 1) && !clientClosed()', self.task)

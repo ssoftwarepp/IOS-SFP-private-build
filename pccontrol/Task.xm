@@ -63,7 +63,7 @@ static ZXPasteboardResult zxAccessPasteboard(void (^operation)(void)) {
         static dispatch_once_t once;
         dispatch_once(&once, ^{ queue = dispatch_queue_create("com.zjx.zxtouch.pasteboard", DISPATCH_QUEUE_SERIAL); });
         dispatch_semaphore_t finished = dispatch_semaphore_create(0);
-        volatile int32_t *requestState = calloc(3, sizeof(*requestState));
+        volatile int32_t *requestState = (volatile int32_t *)calloc(3, sizeof(*requestState));
         if (!requestState) return ZXPasteboardResultCancelled;
         requestState[1] = 2;
         dispatch_async(queue, ^{
