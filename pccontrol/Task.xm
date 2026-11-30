@@ -26,6 +26,7 @@
 #include "AccessibilityTree.h"
 #include "MaskedTemplateMatch.h"
 #import "ScriptSettings.h"
+#import <time.h>
 
 extern CFRunLoopRef recordRunLoop;
 
@@ -41,18 +42,79 @@ static void zxReplyJSON(id object, CFWriteStreamRef stream) {
         notifyClientData((const UInt8 *)body.bytes, (CFIndex)body.length, stream);
 }
 
-static BOOL zxAccessPasteboard(void (^operation)(void)) {
+static double zxTaskMonotonicSeconds(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec / 1000000000.0;
+}
+
+typedef NS_ENUM(NSInteger, ZXPasteboardResult) {
+    ZXPasteboardResultCancelled,
+    ZXPasteboardResultCompleted,
+    ZXPasteboardResultStartedUnknown,
+    ZXPasteboardResultFailed
+};
+
+static ZXPasteboardResult zxAccessPasteboard(void (^operation)(void)) {
+    ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();
+    if (clientClosed()) return ZXPasteboardResultCancelled;
     if ([NSProcessInfo processInfo].operatingSystemVersion.majorVersion >= 16) {
         static dispatch_queue_t queue;
         static dispatch_once_t once;
         dispatch_once(&once, ^{ queue = dispatch_queue_create("com.zjx.zxtouch.pasteboard", DISPATCH_QUEUE_SERIAL); });
         dispatch_semaphore_t finished = dispatch_semaphore_create(0);
-        dispatch_async(queue, ^{ operation(); dispatch_semaphore_signal(finished); });
-        return dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0;
+        volatile int32_t *requestState = calloc(3, sizeof(*requestState));
+        if (!requestState) return ZXPasteboardResultCancelled;
+        requestState[1] = 2;
+        dispatch_async(queue, ^{
+            @try {
+                if (__sync_bool_compare_and_swap(&requestState[0], 0, 1) && !clientClosed()) {
+                    operation();
+                    requestState[2] = 1;
+                }
+            } @catch (NSException *exception) {
+                requestState[2] = -1;
+                NSLog(@"IOS-SFP pasteboard operation failed: %@", exception.reason);
+            } @finally {
+                dispatch_semaphore_signal(finished);
+                if (__sync_sub_and_fetch(&requestState[1], 1) == 0) free((void *)requestState);
+            }
+        });
+        BOOL completed = dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0;
+        if (!completed && !__sync_bool_compare_and_swap(&requestState[0], 0, 2))
+            completed = dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0;
+        ZXPasteboardResult result = completed ?
+            (requestState[2] == 1 ? ZXPasteboardResultCompleted :
+             requestState[2] == -1 ? ZXPasteboardResultFailed : ZXPasteboardResultCancelled) :
+            (__sync_add_and_fetch(&requestState[0], 0) == 2 ? ZXPasteboardResultCancelled : ZXPasteboardResultStartedUnknown);
+        if (__sync_sub_and_fetch(&requestState[1], 1) == 0) free((void *)requestState);
+        return result;
     }
-    if ([NSThread isMainThread]) operation();
-    else dispatch_sync(dispatch_get_main_queue(), operation);
-    return YES;
+    __block ZXPasteboardResult result = ZXPasteboardResultCancelled;
+    void (^run)(void) = ^{
+        if (clientClosed()) return;
+        @try {
+            operation();
+            result = ZXPasteboardResultCompleted;
+        } @catch (NSException *exception) {
+            result = ZXPasteboardResultFailed;
+            NSLog(@"IOS-SFP pasteboard operation failed: %@", exception.reason);
+        }
+    };
+    if ([NSThread isMainThread]) {
+        run();
+    } else {
+        double submittedAt = zxTaskMonotonicSeconds();
+        __block double enteredAt = 0;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            enteredAt = zxTaskMonotonicSeconds();
+            run();
+        });
+        double waitSeconds = enteredAt - submittedAt;
+        if (waitSeconds > 1.0)
+            zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue pasteboard wait=%.3fs", waitSeconds]);
+    }
+    return result;
 }
 
 static NSString *zxBundleIDFromRequest(UInt8 *data) {
@@ -314,6 +376,12 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
     else if (taskType == TASK_GET_DEVICE_INFO)
     {
         @autoreleasepool {
+            if (strcmp((const char *)eventData, "33") == 0) {
+                NSDictionary *snapshot = zxDeviceDashboardSnapshot();
+                if (snapshot) zxReplyJSON(snapshot, writeStreamRef);
+                else notifyClient((UInt8 *)"-1;;Dashboard snapshot cancelled or unavailable\r\n", writeStreamRef);
+                return;
+            }
             NSError *err = nil;
             NSString *deviceInfo = getDeviceInfoFromRawData(eventData,  &err);
             if (err)
@@ -665,9 +733,13 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
     {
         __block NSString *text = nil;
         void (^readClipboard)(void) = ^{ text = UIPasteboard.generalPasteboard.string ?: @""; };
-        if (!zxAccessPasteboard(readClipboard))
-            notifyClient((UInt8 *)"-1;;Clipboard read timed out\r\n", writeStreamRef);
-        else zxReplyJSON(@{@"text": text}, writeStreamRef);
+        ZXPasteboardResult result = zxAccessPasteboard(readClipboard);
+        if (result == ZXPasteboardResultCompleted) zxReplyJSON(@{@"text": text}, writeStreamRef);
+        else if (result == ZXPasteboardResultStartedUnknown)
+            notifyClient((UInt8 *)"-1;;Clipboard operation started; completion unknown\r\n", writeStreamRef);
+        else if (result == ZXPasteboardResultFailed)
+            notifyClient((UInt8 *)"-1;;Clipboard operation failed\r\n", writeStreamRef);
+        else notifyClient((UInt8 *)"-1;;Clipboard read timed out\r\n", writeStreamRef);
     }
     else if (taskType == TASK_SET_CLIPBOARD_TEXT)
     {
@@ -679,9 +751,13 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
             return;
         }
         void (^writeClipboard)(void) = ^{ UIPasteboard.generalPasteboard.string = text; };
-        if (!zxAccessPasteboard(writeClipboard))
-            notifyClient((UInt8 *)"-1;;Clipboard write timed out\r\n", writeStreamRef);
-        else notifyClient((UInt8 *)"0\r\n", writeStreamRef);
+        ZXPasteboardResult result = zxAccessPasteboard(writeClipboard);
+        if (result == ZXPasteboardResultCompleted) notifyClient((UInt8 *)"0\r\n", writeStreamRef);
+        else if (result == ZXPasteboardResultStartedUnknown)
+            notifyClient((UInt8 *)"-1;;Clipboard operation started; completion unknown\r\n", writeStreamRef);
+        else if (result == ZXPasteboardResultFailed)
+            notifyClient((UInt8 *)"-1;;Clipboard operation failed\r\n", writeStreamRef);
+        else notifyClient((UInt8 *)"-1;;Clipboard write timed out\r\n", writeStreamRef);
     }
     else if (taskType == TASK_INPUT_TEXT)
     {

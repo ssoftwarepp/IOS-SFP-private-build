@@ -259,6 +259,8 @@ static BOOL zxVisibleSymbol(ZXVisibleCapture *capture, NSString *name, BOOL foun
 
 NSData *zxCopyAccessibilityVisible2095WithBudget(NSTimeInterval budget, NSError **error)
 {
+    ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();
+    if (clientClosed()) return nil;
     ZXVisibleCapture *capture = [ZXVisibleCapture new];
     capture.started = ZX_VISIBLE_NOW();
     capture.captureStarted = capture.started;
@@ -281,7 +283,10 @@ NSData *zxCopyAccessibilityVisible2095WithBudget(NSTimeInterval budget, NSError 
     capture.deadline = capture.captureStarted + budget;
     {
         __block NSDictionary *snapshot = nil;
+        __block double enteredAt = 0;
         void (^runCapture)(void) = ^{
+            if (clientClosed()) { enteredAt = zxAXQueueMonotonicSeconds(); return; }
+            enteredAt = zxAXQueueMonotonicSeconds();
             CFTypeRef application = NULL;
             CFTypeRef visible = NULL;
             void *frontboard = NULL;
@@ -458,7 +463,14 @@ NSData *zxCopyAccessibilityVisible2095WithBudget(NSTimeInterval budget, NSError 
             }
         };
         if ([NSThread isMainThread]) runCapture();
-        else dispatch_sync(dispatch_get_main_queue(), runCapture);
+        else {
+            double submittedAt = zxAXQueueMonotonicSeconds();
+            dispatch_sync(dispatch_get_main_queue(), runCapture);
+            double queueWait = enteredAt - submittedAt;
+            if (queueWait > 1.0)
+                zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue AX visible2095 wait=%.3fs", queueWait]);
+        }
+        if (clientClosed()) return nil;
         if (capture.failure) { if (error) *error = capture.failure; return nil; }
         @try {
             capture.stage = @"json-serialize";

@@ -1,5 +1,14 @@
 #include "Screen.h"
 #include "Common.h"
+#include "SocketServer.h"
+#include <time.h>
+
+static double zxScreenMonotonicSeconds(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec / 1000000000.0;
+}
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wavailability"
@@ -47,8 +56,10 @@ Get the size of the screen and set them.
 + (int)getScreenOrientation
 {
     __block int screenOrientation = -1;
+    ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();
 
     void (^readOrientation)(void) = ^{
+        if (clientClosed()) return;
         @try{
             SpringBoard *springboard = (SpringBoard*)[%c(SpringBoard) sharedApplication];
             screenOrientation = [springboard _frontMostAppOrientation];
@@ -62,7 +73,15 @@ Get the size of the screen and set them.
     if ([NSThread isMainThread]) {
         readOrientation();
     } else {
-        dispatch_sync(dispatch_get_main_queue(), readOrientation);
+        double submittedAt = zxScreenMonotonicSeconds();
+        __block double enteredAt = 0;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            enteredAt = zxScreenMonotonicSeconds();
+            readOrientation();
+        });
+        double queueSeconds = enteredAt - submittedAt;
+        if (queueSeconds > 1.0)
+            zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue screenOrientation wait=%.3fs", queueSeconds]);
     }
 
     return screenOrientation;

@@ -276,7 +276,7 @@
       <div class="view-heading"><div><h2>设备</h2><p>查看设备和服务的实时状态。</p></div></div>
       <div class="device-layout">
         <section class="panel"><div class="panel-head"><div class="panel-title"><h3>当前状态</h3></div></div><div class="data-grid"><div class="data-row"><div class="data-label">服务</div><div class="data-value" id="service">检查中</div></div><div class="data-row"><div class="data-label">活动状态</div><div class="data-value" id="deviceActivity">空闲</div></div><div class="data-row"><div class="data-label">屏幕</div><div class="data-value" id="screen">-</div></div><div class="data-row"><div class="data-label">屏幕方向</div><div class="data-value" id="orientation">-</div></div><div class="data-row"><div class="data-label">电量</div><div class="data-value" id="battery">-</div></div><div class="data-row"><div class="data-label">前台应用</div><div class="data-value" id="foreground">-</div></div></div></section>
-        <section class="panel"><div class="panel-head"><div class="panel-title"><h3>诊断信息</h3></div></div><div class="diagnostics"><div class="diagnostic"><span class="diagnostic-label">控制端口</span><span class="diagnostic-value" id="socketState">检查中</span></div><div class="diagnostic"><span class="diagnostic-label">网页端口</span><span class="diagnostic-value" id="port">8080</span></div><div class="diagnostic"><span class="diagnostic-label">脚本数量</span><span class="diagnostic-value" id="scriptCount">-</span></div><div class="diagnostic"><span class="diagnostic-label">访问方式</span><span class="diagnostic-value">私有令牌</span></div><div class="diagnostic"><span class="diagnostic-label">最近错误</span><span class="diagnostic-value" id="lastError">无</span></div></div></section>
+        <section class="panel"><div class="panel-head"><div class="panel-title"><h3>诊断信息</h3></div></div><div class="diagnostics"><div class="diagnostic"><span class="diagnostic-label">控制端口</span><span class="diagnostic-value" id="socketState">检查中</span></div><div class="diagnostic"><span class="diagnostic-label">网页端口</span><span class="diagnostic-value" id="port">8080</span></div><div class="diagnostic"><span class="diagnostic-label">脚本数量</span><span class="diagnostic-value" id="scriptCount">-</span></div><div class="diagnostic"><span class="diagnostic-label">访问方式</span><span class="diagnostic-value">私有令牌</span></div><div class="diagnostic"><span class="diagnostic-label">资源</span><span class="diagnostic-value" id="resourceMetrics">—</span></div><div class="diagnostic"><span class="diagnostic-label">队列与执行</span><span class="diagnostic-value" id="queueMetrics">—</span></div><div class="diagnostic"><span class="diagnostic-label">最近错误</span><span class="diagnostic-value" id="lastError">无</span></div></div></section>
       </div>
     </section>
     <section class="view" id="view-editor" role="tabpanel" hidden>
@@ -312,11 +312,14 @@
     const query = path => `${path}${path.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
     const elements = Object.fromEntries(Array.from(document.querySelectorAll('[id]')).map(element => [element.id, element]));
     const state = { scripts: [], scriptFilter: 'all', status: null, rawLogs: '', confirming: null };
+    const polls = { status: { busy: false, next: 0, failures: 0, interval: 7000 }, logs: { busy: false, next: 0, failures: 0, interval: 8000 } };
     const orientationNames = { '1': '竖屏', '2': '倒置竖屏', '3': '横屏（向右）', '4': '横屏（向左）' };
 
     function escapeHTML(value) { const span = document.createElement('span'); span.textContent = String(value || ''); return span.innerHTML; }
     function showToast(message, error = false) { elements.toast.textContent = message; elements.toast.className = `toast${error ? ' error' : ''}`; elements.toast.hidden = false; clearTimeout(showToast.timer); showToast.timer = setTimeout(() => { elements.toast.hidden = true; }, 4200); }
     async function api(path, options = {}) { const response = await fetch(query(path), options); let payload; try { payload = await response.json(); } catch (_) { throw new Error(`控制台返回 HTTP ${response.status}。`); } if (!response.ok || !payload.ok) throw new Error(payload.error || payload.result || '请求失败。'); return payload; }
+    function requestPoll(kind, path, render) { const task = polls[kind]; if (task.request) return task.request; const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 4000); task.request = api(path, { signal: controller.signal }).then(payload => { render(payload); task.failures = 0; task.next = Date.now() + task.interval; }, error => { task.failures += 1; task.next = Date.now() + Math.min(40000, task.interval * 2 ** task.failures); throw error; }).finally(() => { clearTimeout(timer); task.request = null; }); return task.request; }
+    function poll(kind, action) { const task = polls[kind]; if (task.request || Date.now() < task.next) return; action().catch(() => {}); }
 
     function ask(title, message, actionLabel = '继续', danger = false) { if (state.confirming) state.confirming(false); elements.confirmTitle.textContent = title; elements.confirmMessage.textContent = message; elements.confirmAccept.textContent = actionLabel; elements.confirmAccept.className = `button ${danger ? 'danger' : 'primary'}`; elements.confirmModal.hidden = false; return new Promise(resolve => { state.confirming = resolve; }); }
     function closeConfirmation(result) { elements.confirmModal.hidden = true; const resolve = state.confirming; state.confirming = null; if (resolve) resolve(result); }
@@ -328,6 +331,8 @@
       document.querySelectorAll('.view').forEach(view => { view.hidden = view.id !== `view-${valid}`; });
       document.querySelectorAll('.tab').forEach(tab => { const active = tab.dataset.view === valid; tab.classList.toggle('active', active); tab.setAttribute('aria-selected', String(active)); });
       if (location.hash !== `#${valid}`) history.replaceState(null, '', `${location.pathname}${location.search}#${valid}`);
+      if (valid === 'logs' && state.activeView !== 'logs') { polls.logs.next = 0; poll('logs', loadLogs); }
+      state.activeView = valid;
     }
 
     function renderScripts() {
@@ -345,21 +350,30 @@
 
     function renderStatus(status) {
       state.status = status;
-      const online = Boolean(status.serviceOnline);
+      const stale = status.stale === true;
+      const online = !stale && Boolean(status.serviceOnline);
+      const staleAge = status.staleAgeSeconds == null ? null : Number(status.staleAgeSeconds);
+      const connectionLabel = stale ? (status.cachedAt == null ? '等待首次状态' : `数据过期（${Number.isFinite(staleAge) ? Math.max(0, Math.floor(staleAge)) : 0}秒）`) : (online ? '已连接' : '离线');
       const orientation = String(status.orientation || '');
-      const battery = Number(status.battery);
+      const battery = status.battery == null ? NaN : Number(status.battery);
+      const screen = status.screen || {};
       const activity = status.recording ? '录制中' : (status.scriptPlaying ? '脚本运行中' : '空闲');
-      elements.service.textContent = online ? '在线' : '不可用'; elements.service.className = `data-value ${online ? 'good' : 'bad'}`;
-      elements.serviceDot.classList.toggle('online', online); elements.connectionText.textContent = online ? '已连接' : '离线'; elements.offlineBanner.hidden = online;
-      elements.activity.textContent = activity; elements.deviceActivity.textContent = activity; elements.screen.textContent = status.screen.width && status.screen.height ? `${Math.round(Number(status.screen.width))} x ${Math.round(Number(status.screen.height))}` : '-'; elements.orientation.textContent = orientation ? `${orientation} / ${orientationNames[orientation] || '未知'}` : '-'; elements.battery.textContent = Number.isFinite(battery) ? `${Math.round(battery)}%` : '-'; elements.foreground.textContent = status.foregroundApp || '-';
-      elements.lastAction.textContent = status.lastAction || '就绪'; elements.recordingState.textContent = status.recording ? '正在录制' : '未录制'; elements.socketState.textContent = online ? '已连接' : '离线'; elements.port.textContent = status.port || '8080'; elements.scriptCount.textContent = status.scriptCount ?? state.scripts.length; elements.lastError.textContent = status.lastError || '无';
+      elements.service.textContent = stale ? connectionLabel : (online ? '在线' : '不可用'); elements.service.className = `data-value ${online ? 'good' : 'bad'}`;
+      elements.serviceDot.classList.toggle('online', online); elements.connectionText.textContent = connectionLabel; elements.offlineBanner.hidden = online; if (!online) elements.offlineBanner.textContent = stale ? `${connectionLabel}，正在等待服务响应。` : 'IOS-SFP 服务未连接。本机服务恢复后可继续操作。';
+      elements.activity.textContent = activity; elements.deviceActivity.textContent = activity; elements.screen.textContent = screen.width && screen.height ? `${Math.round(Number(screen.width))} x ${Math.round(Number(screen.height))}` : '-'; elements.orientation.textContent = orientation ? `${orientation} / ${orientationNames[orientation] || '未知'}` : '-'; elements.battery.textContent = Number.isFinite(battery) ? `${Math.round(battery)}%` : '-'; elements.foreground.textContent = status.foregroundApp || '-';
+      elements.lastAction.textContent = status.lastAction || '就绪'; elements.recordingState.textContent = status.recording ? '正在录制' : '未录制'; elements.socketState.textContent = stale ? connectionLabel : (online ? '已连接' : '离线'); elements.port.textContent = status.port || '8080'; elements.scriptCount.textContent = status.scriptCount ?? state.scripts.length; elements.lastError.textContent = status.lastError || '无';
+      const metric = value => value == null || !Number.isFinite(Number(value)) ? '—' : String(Number(value));
+      const sampledAt = Number(status.diagnosticsSampledAt);
+      const sampled = stale && Number.isFinite(sampledAt) && sampledAt > 0 ? ` · 最近采样 ${new Date(sampledAt * 1000).toLocaleString()}` : '';
+      elements.resourceMetrics.textContent = `FD ${metric(status.springBoardFDs)} · 线程 ${metric(status.springBoardThreads)} · 连接 ${metric(status.socketClients)}/${metric(status.socketClientLimit)} · 拒绝 ${metric(status.socketRejectedTotal)}${sampled}`;
+      elements.queueMetrics.textContent = `排队 上次${metric(status.queueLastMs)}ms/峰值${metric(status.queueMaxMs)}ms · 执行 上次${metric(status.executionLastMs)}ms/峰值${metric(status.executionMaxMs)}ms · 慢队列 ${metric(status.slowQueuedTasks)} · 慢执行 ${metric(status.slowExecutingTasks)} · 任务 ${metric(status.queueTaskCount)}`;
       elements.stop.disabled = !online || !status.scriptPlaying; elements.recordStart.disabled = !online || status.recording; elements.recordStop.disabled = !online || !status.recording;
       elements.scripts.querySelectorAll('.run-script').forEach(button => { if (button.dataset.busy !== '1') button.disabled = !online; });
     }
 
-    async function loadStatus() { const payload = await api('/api/status'); renderStatus(payload.status); }
+    function loadStatus() { return requestPoll('status', '/api/status', payload => renderStatus(payload.status)); }
     function renderLogs() { const filter = elements.logFilter.value.trim().toLowerCase(); const lines = state.rawLogs ? state.rawLogs.split(/\r?\n/) : []; const visible = filter ? lines.filter(line => line.toLowerCase().includes(filter)) : lines; const stick = elements.autoFollow.checked || elements.logs.scrollTop + elements.logs.clientHeight >= elements.logs.scrollHeight - 16; elements.logs.textContent = visible.join('\n') || '暂无运行日志。'; elements.logSummary.textContent = `${visible.length} 行日志`; if (stick) elements.logs.scrollTop = elements.logs.scrollHeight; }
-    async function loadLogs() { const payload = await api('/api/logs'); state.rawLogs = payload.logs || ''; renderLogs(); }
+    function loadLogs() { return requestPoll('logs', '/api/logs', payload => { state.rawLogs = payload.logs || ''; renderLogs(); }); }
 
     async function confirmRun(button) { const name = decodeURIComponent(button.dataset.name); if (!await ask('运行脚本？', `${name} 将立即启动。`, '运行脚本')) return; setButtonBusy(button, true, '正在启动...'); try { await api('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: decodeURIComponent(button.dataset.path) }) }); showToast(`${name} 已启动。`); await loadStatus(); } catch (error) { showToast(error.message, true); } finally { setButtonBusy(button, false); } }
     async function stopScript() { if (!await ask('停止正在运行的脚本？', '当前脚本将立即停止。', '停止脚本', true)) return; setButtonBusy(elements.stop, true, '正在停止...'); try { await api('/api/stop', { method: 'POST' }); showToast('已请求停止。'); await loadStatus(); } catch (error) { showToast(error.message, true); } finally { setButtonBusy(elements.stop, false); if (state.status) renderStatus(state.status); } }
@@ -368,7 +382,7 @@
     async function uploadAsset(event) { event.preventDefault(); const file = elements.assetFile.files[0]; const scriptName = elements.assetScript.options[elements.assetScript.selectedIndex]?.textContent || '选中的脚本'; if (!file) { showToast('请先选择素材文件。', true); return; } if (file.size > 25 * 1024 * 1024) { showToast('素材文件不得超过 25 MB。', true); return; } if (file.name.toLowerCase() === 'info.plist') { showToast('不能覆盖 info.plist。', true); return; } if (!await ask('上传素材？', `${file.name} 将添加到 ${scriptName}。`, '上传素材')) return; setButtonBusy(elements.uploadButton, true, '正在上传...'); try { const payload = await api('/api/assets', { method: 'POST', body: new FormData(event.currentTarget) }); showToast(`${payload.file} 已上传。`); elements.assetFile.value = ''; elements.assetFileName.textContent = '选择素材文件'; await loadStatus(); } catch (error) { showToast(error.message, true); } finally { setButtonBusy(elements.uploadButton, false); } }
     function copyText(text) { if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text); const area = document.createElement('textarea'); area.value = text; area.style.position = 'fixed'; area.style.opacity = '0'; document.body.appendChild(area); area.select(); document.execCommand('copy'); area.remove(); return Promise.resolve(); }
     async function clearLogs() { if (!await ask('清空运行日志？', '将删除设备上的当前日志内容。', '清空日志', true)) return; try { await api('/api/logs/clear', { method: 'POST' }); state.rawLogs = ''; renderLogs(); showToast('运行日志已清空。'); await loadStatus(); } catch (error) { showToast(error.message, true); } }
-    async function refreshAll() { setButtonBusy(elements.refresh, true, '&#8230;'); try { await Promise.all([loadScripts(), loadStatus(), loadLogs()]); } catch (error) { showToast(error.message, true); } finally { setButtonBusy(elements.refresh, false); } }
+    async function refreshAll() { setButtonBusy(elements.refresh, true, '&#8230;'); try { await Promise.all([loadScripts(), loadStatus(), state.activeView === 'logs' ? loadLogs() : Promise.resolve()]); } catch (error) { showToast(error.message, true); } finally { setButtonBusy(elements.refresh, false); } }
 
     let editorPath = '', screenURL = '', snapshotName = '', currentRGB = null, axNodes = [];
     const postJSON = (path, data) => api(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
@@ -448,7 +462,7 @@
     elements.templateUpload.addEventListener('click', uploadStandalone); elements.ocrFind.addEventListener('click', findOCR);
 
     selectView(location.hash.slice(1) || 'scripts'); refreshAll();
-    setInterval(() => { if (document.visibilityState !== 'visible') return; loadStatus().catch(() => {}); loadLogs().catch(() => {}); }, 3000);
+    setInterval(() => { if (document.visibilityState !== 'visible') return; poll('status', loadStatus); if (state.activeView === 'logs') poll('logs', loadLogs); }, 1000);
   </script>
 </body>
 </html>

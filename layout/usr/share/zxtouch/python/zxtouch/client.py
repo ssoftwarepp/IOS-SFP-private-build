@@ -718,8 +718,18 @@ class zxtouch:
             payload["masks"] = [str(path) if path is not None else None for path in masks]
         if region is not None:
             payload["region"] = list(region)
-        with self._ax_deadline(timeout, operation="template match"):
-            return self._json_query(tasktypes.TASK_MASKED_TEMPLATE_MATCH, payload)
+        started = time.perf_counter()
+        try:
+            with self._ax_deadline(timeout, operation="template match"):
+                result = self._json_query(tasktypes.TASK_MASKED_TEMPLATE_MATCH, payload)
+        except Exception as error:
+            print("[hy_flow] find_image elapsedMs={:.1f} templates={} error={}".format(
+                (time.perf_counter() - started) * 1000, len(templates), type(error).__name__), flush=True)
+            raise
+        print("[hy_flow] find_image elapsedMs={:.1f} templates={} matches={}".format(
+            (time.perf_counter() - started) * 1000, len(templates),
+            len(result.get("matches") or [])), flush=True)
+        return result
 
     def get_element_tree(self, timeout=None, budget_ms=3000, mode="legacy"):
         """Return the frontmost application's AX hierarchy within timeout seconds."""
@@ -729,7 +739,17 @@ class zxtouch:
             raise ValueError("AX mode must be legacy or visible2095")
         if timeout is None:
             timeout = max(10, budget_ms / 1000.0 + 5)
-        return self._retry_ax_query(timeout, lambda: self._get_element_tree(budget_ms, mode))
+        started = time.perf_counter()
+        try:
+            tree = self._retry_ax_query(timeout, lambda: self._get_element_tree(budget_ms, mode))
+        except Exception as error:
+            print("[hy_flow] find_node elapsedMs={:.1f} mode={} count=None candidateCount=None limitReached=None budgetMs=None requestedBudgetMs={} error={}".format(
+                (time.perf_counter() - started) * 1000, mode, budget_ms, type(error).__name__), flush=True)
+            raise
+        print("[hy_flow] find_node elapsedMs={:.1f} mode={} count={} candidateCount={} limitReached={} budgetMs={} requestedBudgetMs={}".format(
+            (time.perf_counter() - started) * 1000, mode, tree.get("count"),
+            tree.get("candidateCount"), tree.get("limitReached"), tree.get("budgetMs"), budget_ms), flush=True)
+        return tree
 
     def _get_element_tree(self, budget_ms, mode):
         import json

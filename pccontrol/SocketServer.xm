@@ -4,6 +4,7 @@
 #include "SocketServer.h"
 #include "Task.h"
 #include "Runner.h"
+#include "Common.h"
 #include <errno.h>
 #include <time.h>
 
@@ -33,7 +34,81 @@ static const NSUInteger zxMaxPendingCommandBytes = 16 * 1024 * 1024;
 static const NSUInteger zxMaxQueuedCommands = 8;
 static const NSUInteger zxResumeQueuedCommands = 4;
 static volatile int zxOpenSocketClients = 0;
+static volatile int zxRejectedSocketClients = 0;
+static volatile int zxSlowQueuedTasks = 0;
+static volatile int zxSlowExecutingTasks = 0;
+static volatile int64_t zxQueuedTaskCount = 0;
+static volatile int64_t zxQueueTotalMs = 0;
+static volatile int64_t zxQueueMaxMs = 0;
+static volatile int64_t zxExecutedTaskCount = 0;
+static volatile int64_t zxExecutionTotalMs = 0;
+static volatile int64_t zxExecutionMaxMs = 0;
+static int zxLastQueuedTaskCode = -1;
+static int zxLastExecutedTaskCode = -1;
+static int64_t zxLastQueueMs = 0;
+static int64_t zxLastExecutionMs = 0;
+static NSObject *zxTimingPairLock(void)
+{
+    static NSObject *lock;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSObject new]; });
+    return lock;
+}
+
+static void zxRecordTaskDuration(volatile int64_t *count, volatile int64_t *total,
+                                 volatile int64_t *maximum, double seconds)
+{
+    int64_t elapsed = (int64_t)(seconds * 1000.0);
+    __sync_add_and_fetch(count, 1);
+    __sync_add_and_fetch(total, elapsed);
+    int64_t previous;
+    do {
+        previous = __sync_add_and_fetch(maximum, 0);
+        if (elapsed <= previous) break;
+    } while (!__sync_bool_compare_and_swap(maximum, previous, elapsed));
+}
 static NSMutableSet *socketLoopbackClients = NULL;
+static NSString *const zxRequestClosedKey = @"com.zjx.springboard.requestClosed";
+
+ZXSocketClientClosedCheck zxSocketCurrentRequestClosedCheck(void)
+{
+    ZXSocketClientClosedCheck check = [NSThread currentThread].threadDictionary[zxRequestClosedKey];
+    return check ?: ^BOOL { return NO; };
+}
+
+static double zxSocketMonotonicSeconds(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec / 1000000000.0;
+}
+
+NSDictionary *zxSocketResourceSnapshot(void)
+{
+    int queueCode, executionCode;
+    int64_t queueLast, executionLast;
+    @synchronized (zxTimingPairLock()) {
+        queueCode = zxLastQueuedTaskCode;
+        queueLast = zxLastQueueMs;
+        executionCode = zxLastExecutedTaskCode;
+        executionLast = zxLastExecutionMs;
+    }
+    return @{  @"socketClients": @(__sync_add_and_fetch(&zxOpenSocketClients, 0)),
+              @"socketClientLimit": @(zxMaxSocketClients),
+              @"socketRejectedTotal": @(__sync_add_and_fetch(&zxRejectedSocketClients, 0)),
+              @"slowQueuedTasks": @(__sync_add_and_fetch(&zxSlowQueuedTasks, 0)),
+              @"slowExecutingTasks": @(__sync_add_and_fetch(&zxSlowExecutingTasks, 0)),
+               @"queueLastTaskCode": @(queueCode),
+               @"executionLastTaskCode": @(executionCode),
+               @"queueTaskCount": @(__sync_add_and_fetch(&zxQueuedTaskCount, 0)),
+               @"queueTotalMs": @(__sync_add_and_fetch(&zxQueueTotalMs, 0)),
+               @"queueLastMs": @(queueLast),
+               @"queueMaxMs": @(__sync_add_and_fetch(&zxQueueMaxMs, 0)),
+               @"executionTaskCount": @(__sync_add_and_fetch(&zxExecutedTaskCount, 0)),
+               @"executionTotalMs": @(__sync_add_and_fetch(&zxExecutionTotalMs, 0)),
+               @"executionLastMs": @(executionLast),
+               @"executionMaxMs": @(__sync_add_and_fetch(&zxExecutionMaxMs, 0)) };
+}
 void report_memory(void);
 static void zxProcessPendingCommands(CFReadStreamRef readStream);
 static void zxFinishSocketClient(CFReadStreamRef stream, ZXSocketClientState *state);
@@ -225,9 +300,43 @@ static void zxProcessPendingCommands(CFReadStreamRef readStream)
         [nullTerminatedCommand appendBytes:&terminator length:1];
 
         ++state.queued;
+        const double enqueuedAt = zxSocketMonotonicSeconds();
+        const UInt8 *commandBytes = (const UInt8 *)commandData.bytes;
+        const int taskCode = (commandBytes[0] - '0') * 10 + (commandBytes[1] - '0');
         dispatch_async(clientQueue, ^{
             @autoreleasepool {
-                if (!state.closed) processTask((UInt8 *)[nullTerminatedCommand mutableBytes], clientWriteStream);
+                if (!state.closed) {
+                    double startedAt = zxSocketMonotonicSeconds();
+                    double queueSeconds = startedAt - enqueuedAt;
+                    @synchronized (zxTimingPairLock()) {
+                        zxLastQueuedTaskCode = taskCode;
+                        zxLastQueueMs = (int64_t)(queueSeconds * 1000.0);
+                    }
+                    zxRecordTaskDuration(&zxQueuedTaskCount, &zxQueueTotalMs,
+                                         &zxQueueMaxMs, queueSeconds);
+                    if (queueSeconds > 1.0) {
+                        __sync_add_and_fetch(&zxSlowQueuedTasks, 1);
+                        zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP task=%d queueWait=%.3fs", taskCode, queueSeconds]);
+                    }
+                    ZXSocketClientClosedCheck requestClosed = [^BOOL { return state.closed; } copy];
+                    [NSThread currentThread].threadDictionary[zxRequestClosedKey] = requestClosed;
+                    @try {
+                        processTask((UInt8 *)[nullTerminatedCommand mutableBytes], clientWriteStream);
+                    } @finally {
+                        [[NSThread currentThread].threadDictionary removeObjectForKey:zxRequestClosedKey];
+                    }
+                    double executionSeconds = zxSocketMonotonicSeconds() - startedAt;
+                    @synchronized (zxTimingPairLock()) {
+                        zxLastExecutedTaskCode = taskCode;
+                        zxLastExecutionMs = (int64_t)(executionSeconds * 1000.0);
+                    }
+                    zxRecordTaskDuration(&zxExecutedTaskCount, &zxExecutionTotalMs,
+                                         &zxExecutionMaxMs, executionSeconds);
+                    if (executionSeconds > 1.0) {
+                        __sync_add_and_fetch(&zxSlowExecutingTasks, 1);
+                        zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP task=%d execution=%.3fs", taskCode, executionSeconds]);
+                    }
+                }
             }
             CFRunLoopPerformBlock(state.runLoop, kCFRunLoopCommonModes, ^{
                 NSNumber *key = @((long)readStream);
@@ -352,6 +461,7 @@ static void TCPServerAcceptCallBack(CFSocketRef socket, CFSocketCallBackType typ
         
         CFSocketNativeHandle nativeSocketHandle = *(CFSocketNativeHandle *)data;
         if (zxOpenSocketClients >= zxMaxSocketClients) {
+            __sync_add_and_fetch(&zxRejectedSocketClients, 1);
             close(nativeSocketHandle);
             return;
         }

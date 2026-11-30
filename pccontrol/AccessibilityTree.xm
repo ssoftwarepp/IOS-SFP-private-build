@@ -1,11 +1,21 @@
 #import "AccessibilityTree.h"
 #import "Process.h"
+#import "SocketServer.h"
+#import "Common.h"
 #import <CoreGraphics/CoreGraphics.h>
 #import <objc/message.h>
 #import <dlfcn.h>
 #import <unistd.h>
 #import <signal.h>
 #import <errno.h>
+#import <time.h>
+
+static double zxAXQueueMonotonicSeconds(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec / 1000000000.0;
+}
 
 // iOS AXRuntime exports are resolved at runtime so the tweak does not link
 // against an SDK that lacks private accessibility headers.
@@ -420,10 +430,15 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
                                             userInfo:@{NSLocalizedDescriptionKey: @"AX budget must be 100 to 30000 milliseconds"}];
         return nil;
     }
+    ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();
+    if (clientClosed()) return nil;
     dispatch_once(&zxLegacyRuntimeOnce, ^{ zxInitializeLegacyRuntime(); });
     ZXFocusedPID focusedPID = zxFocusedPID;
     __block pid_t pid = 0;
+    __block double foregroundEnteredAt = 0;
     void (^readForegroundPID)(void) = ^{
+        if (clientClosed()) { foregroundEnteredAt = zxAXQueueMonotonicSeconds(); return; }
+        foregroundEnteredAt = zxAXQueueMonotonicSeconds();
         pid = focusedPID ? focusedPID() : 0;
         if (!zxIsLivePID(pid)) {
             id app = getFrontMostApplication();
@@ -442,7 +457,14 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
         }
     };
     if ([NSThread isMainThread]) readForegroundPID();
-    else dispatch_sync(dispatch_get_main_queue(), readForegroundPID);
+    else {
+        double submittedAt = zxAXQueueMonotonicSeconds();
+        dispatch_sync(dispatch_get_main_queue(), readForegroundPID);
+        double queueWait = foregroundEnteredAt - submittedAt;
+        if (queueWait > 1.0)
+            zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue AX foregroundPID wait=%.3fs", queueWait]);
+    }
+    if (clientClosed()) return nil;
     ZXCreateApplication create = zxCreateApplication;
     if (pid <= 0 || !create || !zxCopyAttribute) {
         if (error) *error = [NSError errorWithDomain:@"ZXTouchAX" code:1
@@ -459,8 +481,13 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
     __block NSString *failure = nil;
     const useconds_t delays[] = {150000, 450000, 900000};
     for (NSUInteger attempt = 0; attempt < 4; ++attempt) {
+        if (clientClosed()) return nil;
+        __block double captureEnteredAt = 0;
         void (^capture)(void) = ^{
+            if (clientClosed()) { captureEnteredAt = zxAXQueueMonotonicSeconds(); return; }
+            captureEnteredAt = zxAXQueueMonotonicSeconds();
             readForegroundPID();
+            if (clientClosed()) return;
             failure = nil;
             if (!zxIsLivePID(pid)) {
                 failure = @"AX foreground PID unavailable";
@@ -501,7 +528,14 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
             CFRelease(application);
         };
         if ([NSThread isMainThread]) capture();
-        else dispatch_sync(dispatch_get_main_queue(), capture);
+        else {
+            double submittedAt = zxAXQueueMonotonicSeconds();
+            dispatch_sync(dispatch_get_main_queue(), capture);
+            double queueWait = captureEnteredAt - submittedAt;
+            if (queueWait > 1.0)
+                zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue AX capture wait=%.3fs", queueWait]);
+        }
+        if (clientClosed()) return nil;
         if (count > 1 || [failure isEqualToString:@"AX application element unavailable"]) break;
         if (attempt < 3 && ![NSThread isMainThread]) usleep(delays[attempt]);
     }

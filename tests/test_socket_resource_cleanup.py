@@ -23,7 +23,8 @@ class SocketResourceCleanupTests(unittest.TestCase):
         self.assertIn('dispatch_async(clientQueue, ^{\n        @synchronized (state) {', source)
         self.assertIn('CFWriteStreamClose(writeStream);\n            CFRelease(writeStream);', source)
         self.assertIn('close(socketHandle.intValue);', source)
-        self.assertIn('if (!state.closed) processTask(', source)
+        self.assertIn('if (!state.closed) {', source)
+        self.assertIn('processTask((UInt8 *)[nullTerminatedCommand mutableBytes], clientWriteStream);', source)
         self.assertIn('if (hasRead < 0 || CFReadStreamGetStatus(stream) == kCFStreamStatusAtEnd)', source)
 
     def test_accepted_socket_is_closed_exactly_once(self):

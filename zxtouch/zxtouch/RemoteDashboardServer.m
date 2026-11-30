@@ -13,6 +13,9 @@
 #import <UIKit/UIKit.h>
 #import <ifaddrs.h>
 #import <notify.h>
+#import <poll.h>
+#import <fcntl.h>
+#import <time.h>
 
 #import "Config.h"
 #if ZX_DASHBOARD_SPRINGBOARD_SERVER
@@ -34,6 +37,93 @@ static NSString *const ZXDashboardTokenKey = @"token";
 static const char *ZXDashboardConfigurationNotification = "com.zjx.zxtouch.remote-dashboard-changed";
 static const unsigned long long ZXDashboardMaximumAssetSize = 25ULL * 1024ULL * 1024ULL;
 static const NSUInteger ZXDashboardMaximumLogLength = 256 * 1024;
+
+#if ZX_DASHBOARD_SPRINGBOARD_SERVER
+static double ZXStatusClock(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec / 1000000000.0;
+}
+
+static BOOL ZXStatusWait(int fd, short events, double deadline)
+{
+    for (;;) {
+        double remaining = deadline - ZXStatusClock();
+        if (remaining <= 0) return NO;
+        int milliseconds = (int)ceil(remaining * 1000.0);
+        struct pollfd ready = {fd, events, 0};
+        int result = poll(&ready, 1, milliseconds);
+        if (result > 0) return (ready.revents & events) != 0;
+        if (result < 0 && errno == EINTR) continue;
+        return NO;
+    }
+}
+
+static NSData *ZXStatusQuerySnapshot(void)
+{
+    double deadline = ZXStatusClock() + 3.0;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return nil;
+    int noSigPipe = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0) { close(fd); return nil; }
+    struct sockaddr_in address = {0};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(6000);
+    inet_pton(AF_INET, "127.0.0.1", &address.sin_addr);
+    if (connect(fd, (struct sockaddr *)&address, sizeof(address)) != 0) {
+        if (errno != EINPROGRESS || !ZXStatusWait(fd, POLLOUT, deadline)) { close(fd); return nil; }
+        int socketError = 0;
+        socklen_t size = sizeof(socketError);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &size) != 0 || socketError != 0) {
+            close(fd);
+            return nil;
+        }
+    }
+    static const char command[] = "2533\r\n";
+    NSUInteger sent = 0;
+    while (sent < sizeof(command) - 1) {
+        if (!ZXStatusWait(fd, POLLOUT, deadline)) { close(fd); return nil; }
+        ssize_t count = send(fd, command + sent, sizeof(command) - 1 - sent, 0);
+        if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (count <= 0) { close(fd); return nil; }
+        sent += (NSUInteger)count;
+    }
+    NSMutableData *header = [NSMutableData data];
+    while (header.length < 128) {
+        if (!ZXStatusWait(fd, POLLIN, deadline)) { close(fd); return nil; }
+        char character;
+        ssize_t count = recv(fd, &character, 1, 0);
+        if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (count != 1) { close(fd); return nil; }
+        [header appendBytes:&character length:1];
+        const char *bytes = header.bytes;
+        if (header.length >= 2 && bytes[header.length - 2] == '\r' && bytes[header.length - 1] == '\n') break;
+    }
+    NSString *line = [[NSString alloc] initWithData:header encoding:NSUTF8StringEncoding];
+    NSArray<NSString *> *parts = [line hasSuffix:@"\r\n"] ?
+        [[line substringToIndex:line.length - 2] componentsSeparatedByString:@";;"] : nil;
+    unsigned long long bodyLength = 0;
+    NSScanner *scanner = parts.count == 3 ? [NSScanner scannerWithString:parts[2]] : nil;
+    if (parts.count != 3 || ![parts[0] isEqualToString:@"0"] ||
+        ![parts[1] isEqualToString:@"application/json"] ||
+        ![scanner scanUnsignedLongLong:&bodyLength] || !scanner.isAtEnd ||
+        bodyLength == 0 || bodyLength > 65536) { close(fd); return nil; }
+    NSMutableData *body = [NSMutableData dataWithLength:(NSUInteger)bodyLength];
+    NSUInteger received = 0;
+    while (received < bodyLength) {
+        if (!ZXStatusWait(fd, POLLIN, deadline)) { close(fd); return nil; }
+        ssize_t count = recv(fd, (char *)body.mutableBytes + received, bodyLength - received, 0);
+        if (count < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+        if (count <= 0) { close(fd); return nil; }
+        received += (NSUInteger)count;
+    }
+    close(fd);
+    return body;
+}
+#endif
 
 static NSString *ZXDashboardIPAddress(void)
 {
@@ -64,6 +154,12 @@ static NSString *ZXDashboardIPAddress(void)
 @property(nonatomic, copy) NSString *token;
 @property(nonatomic, copy) NSString *lastError;
 @property(nonatomic, copy) NSString *lastAction;
+@property(nonatomic, strong) NSDictionary *lastStatus;
+@property(nonatomic) BOOL statusInFlight;
+@property(nonatomic) CGFloat cachedScreenScale;
+@property(nonatomic) NSTimeInterval statusCachedAt;
+@property(nonatomic) NSUInteger cachedScriptCount;
+@property(nonatomic) BOOL lastQuerySucceeded;
 - (NSString *)sendTapAtPhysicalX:(int)x y:(int)y minDelay:(uint32_t)minDelay maxDelay:(uint32_t)maxDelay;
 - (NSString *)sendSocketCommand:(NSString *)command expectsReply:(BOOL)expectsReply;
 - (NSData *)framedSocketCommand:(NSString *)command mime:(NSString *)mime error:(NSString **)error;
@@ -77,6 +173,8 @@ static NSString *ZXDashboardIPAddress(void)
     if (self) {
         _token = [token copy];
         _lastAction = @"就绪";
+        _cachedScreenScale = [UIScreen mainScreen].scale;
+        _cachedScriptCount = [self scripts].count;
     }
     return self;
 }
@@ -282,36 +380,65 @@ static NSString *ZXDashboardIPAddress(void)
 
 - (NSDictionary *)status
 {
-    NSString *rawSize = [self sendSocketCommand:@"251" expectsReply:YES];
-    NSString *rawOrientation = [self sendSocketCommand:@"252" expectsReply:YES];
-    NSString *rawBattery = [self sendSocketCommand:@"2531" expectsReply:YES];
-    NSString *rawRuntime = [self sendSocketCommand:@"2532" expectsReply:YES];
-    NSString *size = [self payloadFromSocketReply:rawSize];
-    NSString *orientation = [self payloadFromSocketReply:rawOrientation];
-    NSString *battery = [self payloadFromSocketReply:rawBattery];
-    NSString *runtime = [self payloadFromSocketReply:rawRuntime];
-    NSArray *sizeParts = [size componentsSeparatedByString:@";;"];
-    NSArray *batteryParts = [battery componentsSeparatedByString:@";;"];
-    NSArray *runtimeParts = [runtime componentsSeparatedByString:@";;"];
-    __block CGFloat screenScale = 1;
-    void (^readScale)(void) = ^{ screenScale = [UIScreen mainScreen].scale; };
-    if ([NSThread isMainThread]) readScale();
-    else dispatch_sync(dispatch_get_main_queue(), readScale);
-    return @{
-        @"running": @(self.server.running),
-        @"serviceOnline": @([rawSize hasPrefix:@"0"]),
-        @"port": @(self.server.port),
-        @"screen": @{ @"width": sizeParts.count > 0 ? sizeParts[0] : @"", @"height": sizeParts.count > 1 ? sizeParts[1] : @"" },
-        @"screenScale": @(screenScale),
-        @"orientation": orientation ?: @"",
-        @"battery": batteryParts.count > 1 ? batteryParts[1] : @"",
-        @"foregroundApp": runtimeParts.count > 0 ? runtimeParts[0] : @"",
-        @"scriptPlaying": runtimeParts.count > 1 ? @([runtimeParts[1] boolValue]) : @NO,
-        @"recording": runtimeParts.count > 2 ? @([runtimeParts[2] boolValue]) : @NO,
-        @"lastAction": self.lastAction ?: @"就绪",
-        @"lastError": self.lastError ?: @"",
-        @"scriptCount": @([self scripts].count)
-    };
+    BOOL shouldQuery = NO;
+    @synchronized (self) {
+        if (!self.statusInFlight) {
+            self.statusInFlight = YES;
+            shouldQuery = YES;
+        }
+    }
+    NSDictionary *fresh = nil;
+    if (shouldQuery) {
+        @try {
+            NSData *payload = ZXStatusQuerySnapshot();
+            id parsed = payload ? [NSJSONSerialization JSONObjectWithData:payload options:0 error:nil] : nil;
+            if ([parsed isKindOfClass:[NSDictionary class]] &&
+                [parsed[@"diagnosticsSampledAt"] isKindOfClass:[NSNumber class]]) fresh = parsed;
+        } @finally {
+            @synchronized (self) {
+                self.lastQuerySucceeded = fresh != nil;
+                if (fresh) {
+                    NSMutableDictionary *merged = [self.lastStatus mutableCopy] ?: [NSMutableDictionary dictionary];
+                    [merged addEntriesFromDictionary:fresh];
+                    merged[@"uiStale"] = @([fresh[@"uiStale"] boolValue]);
+                    self.lastStatus = merged;
+                    NSNumber *sampleTime = merged[@"sampledAt"];
+                    self.statusCachedAt = [sampleTime isKindOfClass:[NSNumber class]] ? sampleTime.doubleValue : 0;
+                }
+                self.statusInFlight = NO;
+            }
+        }
+    }
+    NSDictionary *cached;
+    NSTimeInterval cachedAt;
+    BOOL querySucceeded;
+    BOOL queryInFlight;
+    @synchronized (self) {
+        cached = self.lastStatus;
+        cachedAt = self.statusCachedAt;
+        querySucceeded = self.lastQuerySucceeded;
+        queryInFlight = self.statusInFlight;
+    }
+    NSMutableDictionary *status = [cached mutableCopy] ?: [NSMutableDictionary dictionary];
+    status[@"running"] = @(self.server.running);
+    status[@"queryInFlight"] = @(queryInFlight);
+    if (!cached) {
+        status[@"screen"] = @{ @"width": [NSNull null], @"height": [NSNull null] };
+        status[@"orientation"] = [NSNull null];
+        status[@"battery"] = [NSNull null];
+        status[@"foregroundApp"] = @"";
+    }
+    status[@"serviceOnline"] = @(querySucceeded);
+    BOOL uiStale = !cached || [cached[@"uiStale"] boolValue];
+    status[@"stale"] = @(!querySucceeded || uiStale);
+    status[@"cachedAt"] = cachedAt > 0 ? @(cachedAt) : [NSNull null];
+    status[@"staleAgeSeconds"] = cachedAt > 0 ? @(MAX(0, [[NSDate date] timeIntervalSince1970] - cachedAt)) : [NSNull null];
+    status[@"port"] = @(self.server.port);
+    if (!status[@"screenScale"]) status[@"screenScale"] = @(self.cachedScreenScale);
+    status[@"lastAction"] = self.lastAction ?: @"就绪";
+    status[@"lastError"] = self.lastError ?: @"";
+    status[@"scriptCount"] = @(self.cachedScriptCount);
+    return status;
 }
 
 - (NSString *)recentLogs

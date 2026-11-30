@@ -80,9 +80,11 @@ class AXProtocolTests(unittest.TestCase):
         self.assertIn("focusedPID()", lookup)
         self.assertIn("getFrontMostApplication()", lookup)
         self.assertIn("if ([NSThread isMainThread]) readForegroundPID();", source)
-        self.assertIn("else dispatch_sync(dispatch_get_main_queue(), readForegroundPID);", source)
+        self.assertIn("dispatch_sync(dispatch_get_main_queue(), readForegroundPID);", source)
+        self.assertRegex(lookup, r'^\s*if \(clientClosed\(\)\)', )
         self.assertIn('tree = zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts);', source)
-        self.assertIn('else dispatch_sync(dispatch_get_main_queue(), capture);', source)
+        self.assertIn('dispatch_sync(dispatch_get_main_queue(), capture);', source)
+        self.assertIn('void (^capture)(void) = ^{\n            if (clientClosed())', source)
         self.assertIn('if (attempt < 3 && ![NSThread isMainThread]) usleep(delays[attempt]);', source)
 
     def test_invalid_frontboard_pid_uses_live_springboard_pid(self):
