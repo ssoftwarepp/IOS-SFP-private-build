@@ -129,11 +129,20 @@
             return [owner jsonResponse:@{ @"ok": @NO, @"error": @"OCR 引擎无效" } status:400];
         if ([engine isEqualToString:@"paddleocr"]) {
 #if ZX_DASHBOARD_SPRINGBOARD_SERVER
+            double minConfidence = 0.3;
+            id confidenceValue = body[@"minConfidence"] ?: body[@"min_confidence"];
+            if (confidenceValue && confidenceValue != [NSNull null]) {
+                if (![confidenceValue isKindOfClass:[NSNumber class]] || !isfinite([confidenceValue doubleValue]) ||
+                    [confidenceValue doubleValue] < 0.0 || [confidenceValue doubleValue] > 1.0)
+                    return [owner jsonResponse:@{ @"ok": @NO, @"error": @"minConfidence 必须在 0 到 1 之间" } status:400];
+                minConfidence = [confidenceValue doubleValue];
+            }
             NSString *captureError = nil;
             NSData *png = [owner framedSocketCommand:@"30" mime:@"image/png" error:&captureError];
             if (!png) return [owner jsonResponse:@{ @"ok": @NO, @"error": captureError ?: @"截图失败" } status:502];
             NSString *failure = nil;
-            NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge] recognizePNG:png region:region error:&failure];
+            NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge] recognizePNG:png region:region
+                                                                    minConfidence:minConfidence error:&failure];
             if (!result) return [owner jsonResponse:@{ @"ok": @NO, @"error": failure ?: @"PaddleOCR 失败" } status:502];
             return [owner jsonResponse:@{ @"ok": @YES, @"texts": result[@"texts"], @"engine": @"paddleocr",
                                           @"provider": result[@"provider"], @"worker_pid": result[@"worker_pid"] } status:200];

@@ -39,6 +39,7 @@
 #define TASK_SET_CLIPBOARD_TEXT 46
 #define TASK_INPUT_TEXT 47
 #define TASK_PRESS_KEY 48
+#define TASK_PADDLE_OCR 49
 
 
 // Used only by zxtouch-runner on its own connection. See Runner.h.

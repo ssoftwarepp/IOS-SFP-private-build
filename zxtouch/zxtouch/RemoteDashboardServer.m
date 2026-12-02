@@ -585,7 +585,8 @@ static NSString *ZXDashboardIPAddress(void)
     BOOL started = [self.server startWithOptions:@{
         GCDWebServerOption_Port: @8080,
         GCDWebServerOption_ServerName: @"ZXTouch Dashboard",
-        GCDWebServerOption_AutomaticallySuspendInBackground: @NO
+        GCDWebServerOption_AutomaticallySuspendInBackground: @NO,
+        GCDWebServerOption_DispatchQueuePriority: @(DISPATCH_QUEUE_PRIORITY_HIGH)
     } error:&error];
     self.lastError = started ? @"" : (error.localizedDescription ?: @"控制台启动失败。");
     if (!started) self.server = nil;

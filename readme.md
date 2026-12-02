@@ -18,6 +18,20 @@ IOS-SFP 是独立维护的 ZXTouch iOS rootless/roothide 中文分支：在触�
 
 ## 目前进度
 
+### v13 AX 属性范围与额外探测参数化 + 控制台/日志页稳定性修复（2026-12-02，版本 `1.0.2-sfp18-axparams20261202`）
+
+- **AX 节点属性来源可配置（`attrScope`）**：支持 `numeric`（默认，仅读 iOS 数字属性 `2001/2003/2006/5003/5019/2021/2123` 或 `2003/2007/2004/2001/2006/2002`，单节点 IPC 显著降低）、`string`（仅读 `AX*` 字符串属性）与 `both`（数字 + 字符串全量读取），对单个节点的长文本增加 4096 字符截断保护。
+- **额外 `3015`/`2095` 统计探测可配置（`probeCounts`）**：默认关闭（`0` / `False`）。`legacy` 不再开局预查并丢弃 `3015`/`2095`（在真正拉取 `3015` 候选时复用计数），`visible2095` 跳过额外 `3015` 计数查询（避免白耗 ~0.9s）；设为 `1` / `True` 时保留原双源计数对比。
+- **全链路透传**：TCP 任务 `32` 扩展为 `32<budgetMs>;;<mode>[;;<attrScope>[;;<probeCounts>]]`（向后兼容 1–2 段老格式），HTTP `GET /api/ax/tree` 新增 `attrScope` / `probeCounts` 查询参数，Python `get_element_tree` / `find_tree_elements` / `tap_element` 新增 `attr_scope` / `probe_counts` 参数，控制台「元素工具」新增下拉框、复选框与定位代码生成同步。
+- **控制台与日志页卡死/超时修复**：
+  - `RemoteDashboardServer.m` 为 `GCDWebServer` 显式配置 `DISPATCH_QUEUE_PRIORITY_HIGH`，缓解 8080 端口被 SpringBoard 默认队列阻塞导致的多秒抖动。
+  - `index.html` 的 `refreshAX()` 不再被前置 `await loadStatus()` 的 4 秒 `AbortController` 阻断，并把截图拉取与 `/api/ax/tree` 解耦（树接口报错时画面仍正常刷新），`AbortController` 超时附带明确中文原因。
+  - `LogViewController.m` 将日志读取与 48 小时过滤迁入后台串行队列（带目录文件签名缓存，未变化不重读）、界面展示收紧至尾部 64 KB，并对日志 `UITextView` 设置 `isAccessibilityElement = NO` / `accessibilityElementsHidden = YES`，修复在 IOS-SFP 日志页抓元素导致 App 主线程卡死的问题。
+- **手机端 PaddleOCR 原生接口（TCP 6000 任务 49 + Python SDK）**：
+  - `pccontrol` 在 6000 端口新增 `TASK_PADDLE_OCR = 49`（Base64 JSON 请求：`region`、`minConfidence`、可选 `screenshot` 绝对路径），直接调用 SpringBoard 内的 `ZXPaddleOCRBridge` 单例（与控制台 `/api/ocr` 共享同一 worker 进程，零双份模型内存占用），返回定长 JSON `{texts, engine, provider, worker_pid}`；
+  - Python SDK 新增 `device.paddle_ocr(region=(0,0,0,0), *, min_confidence=0.3, screenshot=None, timeout=35)`，同时 `device.ocr(..., engine="paddleocr")` 也可直接切换引擎，不再局限于 8080 控制台调用。
+- 详细参数契约、实机根因与验证边界见 [AX 参数化与稳定性说明](AX_PARAMS_AND_STABILITY_20261202.md)、[接口参考](API_REFERENCE.md) 与 [visible2095 C 入口与诊断文档](AX_VISIBLE2095_DIAGNOSTICS.md)。
+
 ### visible2095 C AX 诊断（2026-11-27）
 
 - `visible2095` 正从运行时 Objective-C 类方法切换为动态解析的 AX C 接口；`legacy` 采集入口保留。每次检查使用有界错误码和阶段名，节点属性读错可定位到 AX 属性 ID 与数组索引；成功快照带符号、阶段、2095/3015 原始计数和属性统计。

@@ -52,6 +52,20 @@ static dispatch_once_t zxLegacyRuntimeOnce;
 static const NSUInteger zxMaxCandidates = 2000;
 static const NSUInteger zxMaxTreeNodes = 2002;
 static const NSUInteger zxMaxDepth = 16;
+static const NSUInteger zxMaxNodeTextLength = 4096;
+
+static NSString *zxAttrScopeName(ZXAXAttributeScope attrScope)
+{
+    if (attrScope == ZXAXAttributeScopeBoth) return @"both";
+    if (attrScope == ZXAXAttributeScopeString) return @"string";
+    return @"numeric";
+}
+
+static NSString *zxTruncateAXText(NSString *text)
+{
+    if (!text.length || text.length <= zxMaxNodeTextLength) return text;
+    return [[text substringToIndex:zxMaxNodeTextLength] stringByAppendingString:@"..."];
+}
 
 static int zxEnsureApplicationAccessibilityEnabled(BOOL forceEnable)
 {
@@ -114,10 +128,12 @@ static NSNumber *zxNumericNumber(CFTypeRef element, uint32_t attributeID)
     return number.longLongValue > 0 ? number : nil;
 }
 
-static NSDictionary *zxFrame(CFTypeRef element)
+static NSDictionary *zxFrame(CFTypeRef element, ZXAXAttributeScope attrScope)
 {
-    CFTypeRef raw = zxNumericAttribute(element, 2003);
-    if (!raw) raw = zxAttribute(element, CFSTR("AXFrame"));
+    BOOL useNumeric = (attrScope & ZXAXAttributeScopeNumeric) != 0;
+    BOOL useString = (attrScope & ZXAXAttributeScopeString) != 0;
+    CFTypeRef raw = useNumeric ? zxNumericAttribute(element, 2003) : NULL;
+    if (!raw && useString) raw = zxAttribute(element, CFSTR("AXFrame"));
     if (!raw) return nil;
     CGRect frame = CGRectZero;
     BOOL valid = NO;
@@ -141,67 +157,82 @@ static NSDictionary *zxFrame(CFTypeRef element)
              @"width": @(frame.size.width), @"height": @(frame.size.height)};
 }
 
-static NSMutableDictionary *zxLeafNode(CFTypeRef element)
+static NSMutableDictionary *zxLeafNode(CFTypeRef element, ZXAXAttributeScope attrScope)
 {
+    BOOL useNumeric = (attrScope & ZXAXAttributeScopeNumeric) != 0;
+    BOOL useString = (attrScope & ZXAXAttributeScopeString) != 0;
     NSMutableDictionary *node = [NSMutableDictionary dictionaryWithObject:@"AXElement" forKey:@"role"];
-    NSString *identifier = zxNumericString(element, 5019);
-    if (!identifier.length) {
+    NSString *identifier = useNumeric ? zxNumericString(element, 5019) : nil;
+    if (!identifier.length && useString) {
         CFTypeRef rawIdentifier = zxAttribute(element, CFSTR("AXIdentifier"));
         identifier = [zxString(rawIdentifier) copy];
         if (rawIdentifier) CFRelease(rawIdentifier);
     }
-    if (identifier.length) node[@"identifier"] = identifier;
-    NSNumber *windowContextId = zxNumericNumber(element, 2021);
-    if (windowContextId) node[@"windowContextId"] = windowContextId;
-    NSNumber *displayId = zxNumericNumber(element, 2123);
-    if (displayId) node[@"displayId"] = displayId;
-    NSString *label = zxNumericString(element, 2001);
-    if (label.length) node[@"label"] = label;
-    if (!label.length) {
+    if (identifier.length) node[@"identifier"] = zxTruncateAXText(identifier);
+    if (useNumeric) {
+        NSNumber *windowContextId = zxNumericNumber(element, 2021);
+        if (windowContextId) node[@"windowContextId"] = windowContextId;
+        NSNumber *displayId = zxNumericNumber(element, 2123);
+        if (displayId) node[@"displayId"] = displayId;
+    }
+    NSString *label = useNumeric ? zxNumericString(element, 2001) : nil;
+    if (label.length) node[@"label"] = zxTruncateAXText(label);
+    if (!label.length && useString) {
         CFTypeRef rawLabel = zxAttribute(element, CFSTR("AXLabel"));
         NSString *text = [zxString(rawLabel) copy];
-        if (text.length) node[@"label"] = text;
+        if (text.length) node[@"label"] = zxTruncateAXText(text);
         if (rawLabel) CFRelease(rawLabel);
     }
-    NSString *value = zxNumericString(element, 2006);
-    if (value.length) node[@"value"] = value;
-    const NSDictionary<NSString *, NSString *> *attributes = @{
-        @"AXRole": @"role", @"AXSubrole": @"subrole", @"AXHelp": @"hint",
-        @"AXDescription": @"description", @"AXTitle": @"title",
-        @"AXEnabled": @"enabled", @"AXFocused": @"focused"
-    };
-    for (NSString *key in @[@"AXRole", @"AXSubrole", @"AXHelp", @"AXDescription", @"AXTitle", @"AXEnabled", @"AXFocused"]) {
-        CFTypeRef raw = zxAttribute(element, (__bridge CFStringRef)key);
-        if (!raw) continue;
-        CFTypeID type = CFGetTypeID(raw);
-        if (type == CFStringGetTypeID()) {
-            NSString *text = (__bridge NSString *)raw;
-            if (text.length) node[attributes[key]] = text;
-        } else if (([key isEqualToString:@"AXEnabled"] || [key isEqualToString:@"AXFocused"]) &&
-                   (type == CFBooleanGetTypeID() || type == CFNumberGetTypeID())) {
-            node[attributes[key]] = @([(__bridge NSNumber *)raw boolValue]);
-        }
-        CFRelease(raw);
+    NSString *value = useNumeric ? zxNumericString(element, 2006) : nil;
+    if (!value.length && useString) {
+        CFTypeRef rawValue = zxAttribute(element, CFSTR("AXValue"));
+        value = [zxString(rawValue) copy];
+        if (rawValue) CFRelease(rawValue);
     }
-    CFTypeRef elementType = zxNumericAttribute(element, 5003);
-    if (elementType) {
-        NSString *typeName = zxString(elementType);
-        if (typeName.length) node[@"elementType"] = typeName;
-        CFRelease(elementType);
-    }
-    NSDictionary *frame = zxFrame(element);
-    if (frame) node[@"frame"] = frame;
-    if ([node[@"elementType"] isEqualToString:@"WebAccessibilityObjectWrapper"]) {
-        for (NSString *key in @[@"AXRoleDescription", @"AXDOMIdentifier", @"AXURL", @"AXPlaceholderValue"]) {
+    if (value.length) node[@"value"] = zxTruncateAXText(value);
+    if (useString) {
+        const NSDictionary<NSString *, NSString *> *attributes = @{
+            @"AXRole": @"role", @"AXSubrole": @"subrole", @"AXHelp": @"hint",
+            @"AXDescription": @"description", @"AXTitle": @"title",
+            @"AXEnabled": @"enabled", @"AXFocused": @"focused"
+        };
+        for (NSString *key in @[@"AXRole", @"AXSubrole", @"AXHelp", @"AXDescription", @"AXTitle", @"AXEnabled", @"AXFocused"]) {
             CFTypeRef raw = zxAttribute(element, (__bridge CFStringRef)key);
             if (!raw) continue;
-            if (CFGetTypeID(raw) == CFStringGetTypeID()) {
+            CFTypeID type = CFGetTypeID(raw);
+            if (type == CFStringGetTypeID()) {
                 NSString *text = (__bridge NSString *)raw;
-                if (text.length) node[key] = text;
-            } else if (CFGetTypeID(raw) == CFURLGetTypeID()) {
-                node[key] = [(__bridge NSURL *)raw absoluteString];
+                if (text.length) node[attributes[key]] = zxTruncateAXText(text);
+            } else if (([key isEqualToString:@"AXEnabled"] || [key isEqualToString:@"AXFocused"]) &&
+                       (type == CFBooleanGetTypeID() || type == CFNumberGetTypeID())) {
+                node[attributes[key]] = @([(__bridge NSNumber *)raw boolValue]);
             }
             CFRelease(raw);
+        }
+    }
+    if (useNumeric) {
+        CFTypeRef elementType = zxNumericAttribute(element, 5003);
+        if (elementType) {
+            NSString *typeName = zxString(elementType);
+            if (typeName.length) node[@"elementType"] = typeName;
+            CFRelease(elementType);
+        }
+    }
+    NSDictionary *frame = zxFrame(element, attrScope);
+    if (frame) node[@"frame"] = frame;
+    if (useString) {
+        if ([node[@"elementType"] isEqualToString:@"WebAccessibilityObjectWrapper"]) {
+            for (NSString *key in @[@"AXRoleDescription", @"AXDOMIdentifier", @"AXURL", @"AXPlaceholderValue"]) {
+                CFTypeRef raw = zxAttribute(element, (__bridge CFStringRef)key);
+                if (!raw) continue;
+                if (CFGetTypeID(raw) == CFStringGetTypeID()) {
+                    NSString *text = zxTruncateAXText((__bridge NSString *)raw);
+                    if (text.length) node[key] = text;
+                } else if (CFGetTypeID(raw) == CFURLGetTypeID()) {
+                    node[key] = [(__bridge NSURL *)raw absoluteString];
+                }
+                CFRelease(raw);
+            }
         }
     }
     node[@"children"] = @[];
@@ -233,7 +264,8 @@ static BOOL zxWithinSnapshot(CFAbsoluteTime deadline, NSUInteger count, BOOL *li
 static void zxWalkChildren(CFTypeRef element, NSMutableDictionary *node, NSString *path,
                            NSUInteger depth, CFAbsoluteTime deadline, CFTypeID elementType,
                            NSMutableDictionary<NSNumber *, NSMutableArray *> *seen,
-                           NSMutableArray *sources, NSUInteger *count, BOOL *limitReached)
+                           NSMutableArray *sources, NSUInteger *count, BOOL *limitReached,
+                           ZXAXAttributeScope attrScope)
 {
     if (CFAbsoluteTimeGetCurrent() >= deadline) {
         *limitReached = YES;
@@ -260,14 +292,14 @@ static void zxWalkChildren(CFTypeRef element, NSMutableDictionary *node, NSStrin
             CFTypeRef child = CFArrayGetValueAtIndex(array, i);
             if (!child || CFGetTypeID(child) != elementType || !zxRememberElement(child, seen)) continue;
             NSString *childPath = [path stringByAppendingFormat:@"/AXChildren[%ld]", (long)i];
-            NSMutableDictionary *childNode = zxLeafNode(child);
+            NSMutableDictionary *childNode = zxLeafNode(child, attrScope);
             childNode[@"snapshotPath"] = childPath;
             childNode[@"source"] = @"AXChildren";
             [children addObject:childNode];
             [sources addObject:@{ @"element": (__bridge id)child, @"path": childPath }];
             ++*count;
             zxWalkChildren(child, childNode, childPath, depth + 1, deadline, elementType,
-                           seen, sources, count, limitReached);
+                           seen, sources, count, limitReached, attrScope);
         }
         node[@"children"] = children;
     }
@@ -277,7 +309,8 @@ static void zxWalkChildren(CFTypeRef element, NSMutableDictionary *node, NSStrin
 static void zxAppendCandidates(CFTypeRef source, NSString *sourcePath, NSMutableArray *candidates,
                                NSMutableDictionary<NSNumber *, NSMutableArray *> *seen,
                                CFTypeID elementType, CFAbsoluteTime deadline,
-                               NSUInteger *count, NSUInteger *candidateCount, BOOL *limitReached)
+                               NSUInteger *count, NSUInteger *candidateCount, BOOL *limitReached,
+                               ZXAXAttributeScope attrScope, NSMutableDictionary *sourceCounts)
 {
     const uint32_t candidateIDs[] = {3015, 3025, 3022, 3029, 3031, 3032};
     for (NSUInteger index = 0; index < sizeof(candidateIDs) / sizeof(candidateIDs[0]); ++index) {
@@ -291,12 +324,16 @@ static void zxAppendCandidates(CFTypeRef source, NSString *sourcePath, NSMutable
         if (!raw) continue;
         CFArrayRef array = CFGetTypeID(raw) == CFArrayGetTypeID() ? (CFArrayRef)raw : NULL;
         CFIndex length = array ? CFArrayGetCount(array) : 1;
+        if (candidateIDs[index] == 3015 && [sourcePath isEqualToString:@"root"] &&
+            sourceCounts && [sourceCounts[@"3015"] isEqual:[NSNull null]]) {
+            sourceCounts[@"3015"] = @(length);
+        }
         for (CFIndex i = 0; i < length; ++i) {
             if (*candidateCount >= zxMaxCandidates || !zxWithinSnapshot(deadline, *count, limitReached)) break;
             CFTypeRef candidate = array ? CFArrayGetValueAtIndex(array, i) : raw;
             if (!candidate || CFGetTypeID(candidate) != elementType ||
                 CFEqual(candidate, source) || !zxRememberElement(candidate, seen)) continue;
-            NSMutableDictionary *leaf = zxLeafNode(candidate);
+            NSMutableDictionary *leaf = zxLeafNode(candidate, attrScope);
             leaf[@"candidateAttribute"] = @(candidateIDs[index]);
             leaf[@"candidateIndex"] = @(i);
             leaf[@"candidateSourcePath"] = sourcePath;
@@ -314,14 +351,19 @@ static void zxAppendCandidates(CFTypeRef source, NSString *sourcePath, NSMutable
 
 static NSDictionary *zxNode(CFTypeRef application, NSUInteger depth, NSUInteger *count,
                              NSUInteger *candidateCount, BOOL *limitReached,
-                              NSTimeInterval budget, NSMutableDictionary *sourceCounts)
+                              NSTimeInterval budget, NSMutableDictionary *sourceCounts,
+                              ZXAXAttributeScope attrScope, BOOL probeCounts)
 {
     *count = 1;
     *candidateCount = 0;
     *limitReached = NO;
     CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + budget;
-    if (sourceCounts) {
+    if (probeCounts && sourceCounts) {
         for (NSNumber *attribute in @[@3015, @2095]) {
+            if (CFAbsoluteTimeGetCurrent() >= deadline) {
+                *limitReached = YES;
+                break;
+            }
             CFTypeRef raw = zxNumericAttribute(application, attribute.unsignedIntValue);
             if (!raw) continue;
             sourceCounts[attribute.stringValue] = @(CFGetTypeID(raw) == CFArrayGetTypeID() ? CFArrayGetCount((CFArrayRef)raw) : 1);
@@ -329,7 +371,7 @@ static NSDictionary *zxNode(CFTypeRef application, NSUInteger depth, NSUInteger 
         }
     }
     CFTypeID elementType = CFGetTypeID(application);
-    NSMutableDictionary *root = zxLeafNode(application);
+    NSMutableDictionary *root = zxLeafNode(application, attrScope);
     root[@"role"] = @"AXApplication";
     root[@"source"] = @"application";
     root[@"snapshotPath"] = @"root";
@@ -338,7 +380,7 @@ static NSDictionary *zxNode(CFTypeRef application, NSUInteger depth, NSUInteger 
     NSMutableDictionary<NSNumber *, NSMutableArray *> *seen = [NSMutableDictionary dictionary];
     zxRememberElement(application, seen);
     zxWalkChildren(application, root, @"root", depth, deadline, elementType,
-                   seen, sources, count, limitReached);
+                   seen, sources, count, limitReached, attrScope);
 
     // Window and numeric candidate lists are discovery sources, not AXChildren edges.
     NSMutableArray *candidates = [NSMutableArray array];
@@ -358,14 +400,14 @@ static NSDictionary *zxNode(CFTypeRef application, NSUInteger depth, NSUInteger 
             if (!window || CFGetTypeID(window) != elementType) continue;
             NSString *windowPath = [NSString stringWithFormat:@"root/windowCandidate[%ld]", (long)i];
             if (zxRememberElement(window, seen)) {
-                NSMutableDictionary *windowNode = zxLeafNode(window);
+                NSMutableDictionary *windowNode = zxLeafNode(window, attrScope);
                 windowNode[@"role"] = @"AXWindow";
                 windowNode[@"source"] = @"windowCandidate";
                 windowNode[@"snapshotPath"] = windowPath;
                 [candidates addObject:windowNode];
                 ++*count;
                 zxWalkChildren(window, windowNode, windowPath, depth, deadline, elementType,
-                               seen, sources, count, limitReached);
+                               seen, sources, count, limitReached, attrScope);
             }
             [sources addObject:@{ @"element": (__bridge id)window, @"path": windowPath }];
         }
@@ -376,7 +418,8 @@ static NSDictionary *zxNode(CFTypeRef application, NSUInteger depth, NSUInteger 
     for (NSDictionary *item in sources) {
         if (!zxWithinSnapshot(deadline, *count, limitReached)) break;
         zxAppendCandidates((__bridge CFTypeRef)item[@"element"], item[@"path"], candidates,
-                           seen, elementType, deadline, count, candidateCount, limitReached);
+                           seen, elementType, deadline, count, candidateCount, limitReached,
+                           attrScope, sourceCounts);
     }
     if (candidates.count) {
         NSMutableArray *children = [root[@"children"] mutableCopy];
@@ -450,11 +493,17 @@ static void zxInitializeLegacyRuntime(void)
 
 NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error)
 {
+    return zxCopyAccessibilityTreeWithOptions(budget, ZXAXAttributeScopeNumeric, NO, error);
+}
+
+NSData *zxCopyAccessibilityTreeWithOptions(NSTimeInterval budget, ZXAXAttributeScope attrScope, BOOL probeCounts, NSError **error)
+{
     if (!isfinite(budget) || budget < 0.1 || budget > 30.0) {
         if (error) *error = [NSError errorWithDomain:@"ZXTouchAX" code:6
                                             userInfo:@{NSLocalizedDescriptionKey: @"AX budget must be 100 to 30000 milliseconds"}];
         return nil;
     }
+    if ((attrScope & ZXAXAttributeScopeBoth) == 0) attrScope = ZXAXAttributeScopeNumeric;
     ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();
     if (clientClosed()) return nil;
     dispatch_once(&zxLegacyRuntimeOnce, ^{ zxInitializeLegacyRuntime(); });
@@ -539,7 +588,7 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
             }
             if (setTimeout) setTimeout(application, zxLegacyMessagingTimeout(budget));
             sourceCounts = [@{@"2095": [NSNull null], @"3015": [NSNull null]} mutableCopy];
-            tree = zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts);
+            tree = zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts, attrScope, probeCounts);
             if (count <= 1) {
                 if (attempt == 0 && [pidSource isEqualToString:@"focused"]) {
                     preferFrontMost = YES;
@@ -592,6 +641,8 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
                                                      @"candidateCount": @(candidateCount),
                                                      @"sourceCounts": sourceCounts ?: @{},
                                                      @"mode": @"legacy",
+                                                     @"attrScope": zxAttrScopeName(attrScope),
+                                                     @"probeCounts": @(probeCounts),
                                                      @"budgetMs": @(budget * 1000),
                                                      @"limitReached": @(limitReached),
                                                      @"root": tree} options:0 error:error];

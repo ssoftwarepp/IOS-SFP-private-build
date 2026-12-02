@@ -52,7 +52,7 @@ class AXRuntimeStateTests(unittest.TestCase):
     def test_task32_34_contracts_remain_separate(self):
         self.assertIn('"mode": @"legacy"', self.capture)
         self.assertIn('for (NSUInteger attempt = 0; attempt < 4; ++attempt)', self.capture)
-        self.assertIn('tree = zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts);', self.capture)
+        self.assertIn('tree = zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts, attrScope, probeCounts);', self.capture)
         self.assertIn('#include "PointCapture.inc"', self.source)
         self.assertIn('dispatch_once(&zxPointRuntimeOnce, ^{ zxPointInit(); });', self.point)
         self.assertIn('dispatch_async(dispatch_get_main_queue(), ^{', self.point)

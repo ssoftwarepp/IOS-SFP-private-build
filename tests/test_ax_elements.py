@@ -82,7 +82,7 @@ class AXProtocolTests(unittest.TestCase):
         self.assertIn("if ([NSThread isMainThread]) readForegroundPID();", source)
         self.assertIn("dispatch_sync(dispatch_get_main_queue(), readForegroundPID);", source)
         self.assertRegex(lookup, r'^\s*if \(clientClosed\(\)\)', )
-        self.assertIn('tree = zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts);', source)
+        self.assertIn('tree = zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts, attrScope, probeCounts);', source)
         self.assertIn('dispatch_sync(dispatch_get_main_queue(), capture);', source)
         self.assertIn('void (^capture)(void) = ^{\n            if (clientClosed())', source)
         self.assertIn('if (attempt < 3 && ![NSThread isMainThread]) usleep(delays[attempt]);', source)
@@ -255,7 +255,7 @@ class AXProtocolTests(unittest.TestCase):
         self.assertIn('zxCopyAccessibilityVisible2095WithBudget', visible)
         task = (Path(__file__).resolve().parent.parent / "pccontrol" /
                 "Task.xm").read_text(encoding="utf-8")
-        self.assertIn('zxCopyAccessibilityVisible2095WithBudget(budget, &error)', task)
+        self.assertIn('zxCopyAccessibilityVisible2095WithOptions(budget, attrScope, probeCounts, &error)', task)
 
     def test_visible2095_failure_reports_capture_stage(self):
         root = Path(__file__).resolve().parent.parent
@@ -303,8 +303,8 @@ class AXProtocolTests(unittest.TestCase):
         self.assertIn('sourceCounts[attribute.stringValue] = @(CFGetTypeID(raw) == CFArrayGetTypeID()', source)
         self.assertIn('@"sourceCounts": sourceCounts', source)
         self.assertIn('@"budgetMs": @(budget * 1000)', source)
-        self.assertIn('zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts)', source)
-        self.assertIn('zxCopyAccessibilityTreeWithBudget(budget, &error)', task)
+        self.assertIn('zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts, attrScope, probeCounts)', source)
+        self.assertIn('zxCopyAccessibilityTreeWithOptions(budget, attrScope, probeCounts, &error)', task)
 
     def test_hierarchy_label_regex_keeps_other_filters_exact(self):
         tree = {"root": {"role": "AXApplication", "children": [

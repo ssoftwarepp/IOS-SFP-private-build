@@ -22,10 +22,12 @@ finally:
 
 - `mode`：`legacy`（默认）或 `visible2095`。
 - `budget_ms`：100..30000 整数，默认 3000，可由调用方配置。
-- HTTP：`GET /api/ax/tree?mode=visible2095&budgetMs=12000&token=<配对令牌>`。
-- TCP task 32：`3212000;;visible2095\r\n`；预算紧跟任务号。
+- `attr_scope` / `attrScope`：`numeric`（默认，仅读数字属性）、`string`（仅读 `AX*` 字符串属性）或 `both`（两者都读）。
+- `probe_counts` / `probeCounts`：默认 `False` / `0`（跳过额外 `3015` 计数查询，checkpoint 记为 `count-skip-3015`）；设为 `True` / `1` 时执行 `3015` 计数探测并写入 `sourceCounts.3015`。
+- HTTP：`GET /api/ax/tree?mode=visible2095&budgetMs=12000&attrScope=numeric&probeCounts=0&token=<配对令牌>`。
+- TCP task 32：`3212000;;visible2095[;;<attrScope>[;;<probeCounts>]]\r\n`；预算紧跟任务号，兼容 2 段旧格式。
 - `count` 包含 application 根，`candidateCount` 为实际返回节点数，`sourceCounts.2095` 为原始列表长度；三者口径不同。
-- `sourceCounts.3015` 为原始 3015 数组长度；读取失败、非数组或预算跳过时为 `null`，具体原因见诊断。
+- `sourceCounts.3015` 为原始 3015 数组长度；当 `probeCounts=0` 跳过探测、读取失败、非数组或预算跳过时为 `null`，具体原因见诊断。
 - C runtime 候选按 AXRuntime、两个 Accessibility framework 路径、`/usr/lib/libAccessibility.dylib` 顺序查找符号；诊断报告每个路径的加载结果和原始动态链接错误。
 
 ## 预置阶段与稳定代码

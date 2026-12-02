@@ -19,7 +19,16 @@
         NSString *mode = [request.query[@"mode"] isKindOfClass:[NSString class]] ? request.query[@"mode"] : @"legacy";
         if (![@[@"legacy", @"visible2095"] containsObject:mode])
             return [owner jsonResponse:@{ @"ok": @NO, @"error": @"mode 必须为 legacy 或 visible2095" } status:400];
-        NSString *command = [NSString stringWithFormat:@"32%ld;;%@", (long)budgetMs, mode];
+        NSString *attrScope = [request.query[@"attrScope"] isKindOfClass:[NSString class]] && [request.query[@"attrScope"] length]
+            ? request.query[@"attrScope"] : @"numeric";
+        if (![@[@"numeric", @"string", @"both"] containsObject:attrScope])
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"attrScope 必须为 numeric、string 或 both" } status:400];
+        NSString *probeText = [request.query[@"probeCounts"] isKindOfClass:[NSString class]] && [request.query[@"probeCounts"] length]
+            ? request.query[@"probeCounts"] : @"0";
+        if (![@[@"0", @"1", @"false", @"true"] containsObject:probeText])
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"probeCounts 必须为 0 或 1" } status:400];
+        NSString *probeFlag = ([probeText isEqualToString:@"1"] || [probeText isEqualToString:@"true"]) ? @"1" : @"0";
+        NSString *command = [NSString stringWithFormat:@"32%ld;;%@;;%@;;%@", (long)budgetMs, mode, attrScope, probeFlag];
         NSData *data = [owner framedSocketCommand:command mime:@"application/json" error:&error];
         if (!data) return [owner jsonResponse:@{ @"ok": @NO, @"error": error ?: @"元素查询失败" } status:502];
         NSDictionary *tree = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];

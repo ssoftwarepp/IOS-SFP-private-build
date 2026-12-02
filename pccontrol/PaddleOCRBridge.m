@@ -201,6 +201,13 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
     return YES;
 }
 - (NSDictionary *)recognizePNG:(NSData *)png region:(NSArray<NSNumber *> *)region error:(NSString **)error {
+    return [self recognizePNG:png region:region minConfidence:0.3 error:error];
+}
+- (NSDictionary *)recognizePNG:(NSData *)png region:(NSArray<NSNumber *> *)region minConfidence:(double)minConfidence error:(NSString **)error {
+    if (!isfinite(minConfidence) || minConfidence < 0.0 || minConfidence > 1.0) {
+        if (error) *error = @"OCR_CONFIDENCE_INVALID: min_confidence must be 0..1";
+        return nil;
+    }
     if (![_lock tryLock]) { if (error) *error = @"OCR_BUSY: worker request in progress"; return nil; }
     @try {
         NSString *worker = ZXOCRInstalledPath(@"/usr/libexec/zxtouch/zxtouch-ocr-worker");
@@ -224,7 +231,7 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
             return nil;
         }
         NSDictionary *payload = @{ @"image": [png base64EncodedStringWithOptions:0], @"orientation": @1,
-                                   @"min_confidence": @0.3,
+                                   @"min_confidence": @(minConfidence),
                                    @"roi": @[@(x / width), @(y / height), @(w / width), @(h / height)] };
         NSData *request = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
         if (!request || request.length > 32 * 1024 * 1024) {

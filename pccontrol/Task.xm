@@ -25,10 +25,65 @@
 #include "Runner.h"
 #include "AccessibilityTree.h"
 #include "MaskedTemplateMatch.h"
+#import "PaddleOCRBridge.h"
 #import "ScriptSettings.h"
 #import <time.h>
+#import <math.h>
 
 extern CFRunLoopRef recordRunLoop;
+
+static NSData *zxCaptureScreenPNGData(NSString **error) {
+    CGImageRef screenshot = NULL;
+    @try {
+        screenshot = [Screen createScreenShotCGImageRef];
+        if (!screenshot) {
+            if (error) *error = @"Unable to capture screenshot";
+            return nil;
+        }
+        UIImageOrientation imageOrientation = UIImageOrientationUp;
+        int screenOrientation = [Screen getScreenOrientation];
+        if (screenOrientation == 4) {
+            imageOrientation = UIImageOrientationRight;
+        } else if (screenOrientation == 3) {
+            imageOrientation = UIImageOrientationLeft;
+        } else if (screenOrientation == 2) {
+            imageOrientation = UIImageOrientationDown;
+        }
+        UIImage *image = [UIImage imageWithCGImage:screenshot
+                                             scale:[Screen getScale]
+                                       orientation:imageOrientation];
+        if (image && imageOrientation != UIImageOrientationUp) {
+            CGFloat scale = [Screen getScale];
+            CGSize orientedSize = CGSizeMake(CGImageGetWidth(screenshot) / scale,
+                                             CGImageGetHeight(screenshot) / scale);
+            if (imageOrientation == UIImageOrientationLeft ||
+                imageOrientation == UIImageOrientationRight) {
+                orientedSize = CGSizeMake(orientedSize.height, orientedSize.width);
+            }
+            UIGraphicsBeginImageContextWithOptions(orientedSize, YES, scale);
+            [image drawInRect:CGRectMake(0, 0, orientedSize.width, orientedSize.height)];
+            UIImage *orientedImage = UIGraphicsGetImageFromCurrentImageContext();
+            UIGraphicsEndImageContext();
+            image = orientedImage;
+        }
+        NSData *pngData = image ? UIImagePNGRepresentation(image) : nil;
+        if (!pngData || [pngData length] == 0) {
+            if (error) *error = @"Unable to encode screenshot as PNG";
+            return nil;
+        }
+        return pngData;
+    }
+    @catch (NSException *exception) {
+        NSLog(@"com.zjx.springboard: Screenshot capture failed: %@", exception.reason);
+        if (error) *error = @"Unable to capture screenshot";
+        return nil;
+    }
+    @finally {
+        if (screenshot) {
+            CGImageRelease(screenshot);
+        }
+    }
+}
 
 static void zxReplyJSON(id object, CFWriteStreamRef stream) {
     NSData *body = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
@@ -516,8 +571,30 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
             NSArray<NSString *> *parts = [options componentsSeparatedByString:@";;"];
             NSString *budgetText = parts.firstObject;
             NSString *mode = parts.count > 1 ? parts[1] : @"legacy";
-            if (parts.count > 2 || ![@[@"legacy", @"visible2095"] containsObject:mode]) {
+            NSString *attrScopeText = parts.count > 2 && [parts[2] length] ? parts[2] : @"numeric";
+            NSString *probeCountsText = parts.count > 3 && [parts[3] length] ? parts[3] : @"0";
+            if (parts.count > 4 || ![@[@"legacy", @"visible2095"] containsObject:mode]) {
                 notifyClient((UInt8 *)"-1;;AX mode must be legacy or visible2095\r\n", writeStreamRef);
+                return;
+            }
+            ZXAXAttributeScope attrScope = ZXAXAttributeScopeNumeric;
+            if ([attrScopeText isEqualToString:@"numeric"]) {
+                attrScope = ZXAXAttributeScopeNumeric;
+            } else if ([attrScopeText isEqualToString:@"string"]) {
+                attrScope = ZXAXAttributeScopeString;
+            } else if ([attrScopeText isEqualToString:@"both"]) {
+                attrScope = ZXAXAttributeScopeBoth;
+            } else {
+                notifyClient((UInt8 *)"-1;;AX attrScope must be numeric, string, or both\r\n", writeStreamRef);
+                return;
+            }
+            BOOL probeCounts = NO;
+            if ([probeCountsText isEqualToString:@"0"] || [probeCountsText isEqualToString:@"false"]) {
+                probeCounts = NO;
+            } else if ([probeCountsText isEqualToString:@"1"] || [probeCountsText isEqualToString:@"true"]) {
+                probeCounts = YES;
+            } else {
+                notifyClient((UInt8 *)"-1;;AX probeCounts must be 0 or 1\r\n", writeStreamRef);
                 return;
             }
             NSTimeInterval budget = 3.0;
@@ -531,8 +608,8 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 budget = milliseconds / 1000.0;
             }
             NSData *treeData = [mode isEqualToString:@"visible2095"] ?
-                zxCopyAccessibilityVisible2095WithBudget(budget, &error) :
-                zxCopyAccessibilityTreeWithBudget(budget, &error);
+                zxCopyAccessibilityVisible2095WithOptions(budget, attrScope, probeCounts, &error) :
+                zxCopyAccessibilityTreeWithOptions(budget, attrScope, probeCounts, &error);
             if (!treeData) {
                 NSLog(@"com.zjx.springboard: AX hierarchy failed: %@", error);
                 NSString *detail = error ? [NSString stringWithFormat:@"%@: %ld: %@",
@@ -782,6 +859,80 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
         if (parts.count > 2 || duration < 1 || duration > 5000 || !zxPressKey(key, (NSUInteger)duration))
             notifyClient((UInt8 *)"-1;;Invalid key or HID dispatch failed\r\n", writeStreamRef);
         else notifyClient((UInt8 *)"0\r\n", writeStreamRef);
+    }
+    else if (taskType == TASK_PADDLE_OCR)
+    {
+        @autoreleasepool {
+            if (!writeStreamRef) return;
+            NSDictionary *request = @{};
+            if (eventData && eventData[0] != '\0') {
+                NSData *encoded = [[NSData alloc] initWithBase64EncodedString:
+                    [NSString stringWithUTF8String:(const char *)eventData] options:0];
+                id parsed = encoded ? [NSJSONSerialization JSONObjectWithData:encoded options:0 error:nil] : nil;
+                if (![parsed isKindOfClass:[NSDictionary class]]) {
+                    notifyClient((UInt8 *)"-1;;Invalid PaddleOCR JSON request\r\n", writeStreamRef);
+                    return;
+                }
+                request = (NSDictionary *)parsed;
+            }
+            NSArray *region = request[@"region"] ?: @[@0, @0, @0, @0];
+            if (![region isKindOfClass:[NSArray class]] || region.count != 4) {
+                notifyClient((UInt8 *)"-1;;Invalid PaddleOCR region\r\n", writeStreamRef);
+                return;
+            }
+            for (id value in region) {
+                if (![value isKindOfClass:[NSNumber class]] || !isfinite([value doubleValue]) ||
+                    [value doubleValue] < 0 || [value doubleValue] > 10000) {
+                    notifyClient((UInt8 *)"-1;;PaddleOCR region coordinate out of range\r\n", writeStreamRef);
+                    return;
+                }
+            }
+            double minConfidence = 0.3;
+            id confidenceValue = request[@"minConfidence"] ?: request[@"min_confidence"];
+            if (confidenceValue && confidenceValue != [NSNull null]) {
+                if (![confidenceValue isKindOfClass:[NSNumber class]] || !isfinite([confidenceValue doubleValue]) ||
+                    [confidenceValue doubleValue] < 0.0 || [confidenceValue doubleValue] > 1.0) {
+                    notifyClient((UInt8 *)"-1;;PaddleOCR minConfidence must be 0..1\r\n", writeStreamRef);
+                    return;
+                }
+                minConfidence = [confidenceValue doubleValue];
+            }
+            NSData *png = nil;
+            id screenshotValue = request[@"screenshot"];
+            if (screenshotValue && screenshotValue != [NSNull null]) {
+                if (![screenshotValue isKindOfClass:[NSString class]] || ![(NSString *)screenshotValue hasPrefix:@"/"]) {
+                    notifyClient((UInt8 *)"-1;;PaddleOCR screenshot must be an absolute path\r\n", writeStreamRef);
+                    return;
+                }
+                NSError *readError = nil;
+                png = [NSData dataWithContentsOfFile:(NSString *)screenshotValue options:0 error:&readError];
+                if (!png || png.length == 0 || png.length > 25 * 1024 * 1024) {
+                    notifyClient((UInt8 *)"-1;;Unable to read PaddleOCR screenshot file\r\n", writeStreamRef);
+                    return;
+                }
+            } else {
+                NSString *captureError = nil;
+                png = zxCaptureScreenPNGData(&captureError);
+                if (!png) {
+                    NSString *detail = [captureError ?: @"Unable to capture screenshot" stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+                    detail = [detail stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+                    NSString *reply = [NSString stringWithFormat:@"-1;;%@\r\n", detail];
+                    notifyClient((UInt8 *)reply.UTF8String, writeStreamRef);
+                    return;
+                }
+            }
+            NSString *failure = nil;
+            NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge] recognizePNG:png region:region
+                                                                    minConfidence:minConfidence error:&failure];
+            if (!result) {
+                NSString *detail = [failure ?: @"PaddleOCR failed" stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+                detail = [detail stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+                NSString *reply = [NSString stringWithFormat:@"-1;;%@\r\n", detail];
+                notifyClient((UInt8 *)reply.UTF8String, writeStreamRef);
+                return;
+            }
+            zxReplyJSON(result, writeStreamRef);
+        }
     }
     else if (taskType == TASK_CLEAR_APP_DATA)
     {

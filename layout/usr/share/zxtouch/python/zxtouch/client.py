@@ -565,7 +565,38 @@ class zxtouch:
         return True, {"battery_state": result[1][0], "battery_level": str(int(float(result[1][1]))),
                       "battery_state_string": battery_state_list[battery_state_return]}  # state: 0 unknown, 1 unplegged, 2 charging, 3 full
 
-    def ocr(self, region, custom_words=[], minimum_height="", recognition_level=0, languages=[], auto_correct=0, debug_image_path=""):
+    def paddle_ocr(self, region=(0, 0, 0, 0), *, min_confidence=0.3, screenshot=None, timeout=35):
+        """Run on-device PaddleOCR over TCP 6000 (task 49) and return full result dict."""
+        if not isinstance(region, (list, tuple)) or len(region) != 4:
+            raise ValueError("PaddleOCR region must be a 4-item sequence (x, y, width, height)")
+        region_values = []
+        for coord in region:
+            if isinstance(coord, bool) or not isinstance(coord, (int, float)) or not math.isfinite(coord) or coord < 0 or coord > 10000:
+                raise ValueError("PaddleOCR region coordinates must be finite numbers in 0..10000")
+            region_values.append(coord)
+        if isinstance(min_confidence, bool) or not isinstance(min_confidence, (int, float)) or not math.isfinite(min_confidence) or not 0.0 <= min_confidence <= 1.0:
+            raise ValueError("PaddleOCR min_confidence must be a finite number in 0..1")
+        payload = {"region": region_values, "minConfidence": float(min_confidence)}
+        if screenshot is not None:
+            if not isinstance(screenshot, str) or not screenshot.startswith("/"):
+                raise ValueError("PaddleOCR screenshot must be an absolute device file path")
+            payload["screenshot"] = screenshot
+        started = time.perf_counter()
+        try:
+            with self._ax_deadline(timeout, operation="paddle ocr"):
+                result = self._json_query(tasktypes.TASK_PADDLE_OCR, payload)
+        except Exception as error:
+            print("[hy_flow] paddle_ocr elapsedMs={:.1f} texts=None error={}".format(
+                (time.perf_counter() - started) * 1000, type(error).__name__), flush=True)
+            raise
+        if not isinstance(result, dict) or not isinstance(result.get("texts"), list):
+            raise RuntimeError("PaddleOCR response is missing texts")
+        print("[hy_flow] paddle_ocr elapsedMs={:.1f} texts={} workerPid={}".format(
+            (time.perf_counter() - started) * 1000, len(result["texts"]), result.get("worker_pid")), flush=True)
+        return result
+
+    def ocr(self, region, custom_words=[], minimum_height="", recognition_level=0, languages=[], auto_correct=0, debug_image_path="",
+            engine="vision", min_confidence=0.3, screenshot=None, timeout=35):
         """Get text from a region
 
         Args:
@@ -576,15 +607,27 @@ class zxtouch:
             languages: an array of languages to detect, in priority order.  Default: english. Use get_supported_ocr_languages() to get the language list.
             auto_correct: whether ocr engine applies language correction during the recognition process. 0 means no, 1 means yes
             debug_image_path: debug image path. If you DONT want the ocr engine to output the debug image, leave it blank
+            engine: "vision" (default, iOS Vision task 27) or "paddleocr" (on-device PaddleOCR worker task 49)
+            min_confidence: minimum confidence threshold in 0..1 when engine="paddleocr"
+            screenshot: optional absolute device PNG path when engine="paddleocr"
+            timeout: maximum seconds to wait when engine="paddleocr"
 
         Returns:
             Result tuple: (success?, error_message/return value)
 
             if the operation successes, the return value will be an array of texts in the region.
         """
+        if engine not in ("vision", "paddleocr"):
+            raise ValueError("OCR engine must be 'vision' or 'paddleocr'")
         if len(region) != 4:
             raise RuntimeError("The format of the region should be (x, y, width, height)")
             return
+        if engine == "paddleocr":
+            try:
+                result = self.paddle_ocr(region, min_confidence=min_confidence, screenshot=screenshot, timeout=timeout)
+            except RuntimeError as error:
+                return False, str(error)
+            return True, result["texts"]
 
         rect_data = ",,".join(map(str, region))
         custom_words_data = ",,".join(map(str, custom_words))
@@ -731,37 +774,48 @@ class zxtouch:
             len(result.get("matches") or [])), flush=True)
         return result
 
-    def get_element_tree(self, timeout=None, budget_ms=3000, mode="legacy"):
+    def get_element_tree(self, timeout=None, budget_ms=3000, mode="legacy",
+                         attr_scope="numeric", probe_counts=False):
         """Return the frontmost application's AX hierarchy within timeout seconds."""
         if isinstance(budget_ms, bool) or not isinstance(budget_ms, int) or not 100 <= budget_ms <= 30000:
             raise ValueError("AX budget_ms must be an integer from 100 to 30000")
         if mode not in ("legacy", "visible2095"):
             raise ValueError("AX mode must be legacy or visible2095")
+        if attr_scope not in ("numeric", "string", "both"):
+            raise ValueError("AX attr_scope must be numeric, string, or both")
+        if not isinstance(probe_counts, bool):
+            raise ValueError("AX probe_counts must be a bool")
         if timeout is None:
             timeout = max(10, budget_ms / 1000.0 + 5)
         started = time.perf_counter()
         try:
-            tree = self._retry_ax_query(timeout, lambda: self._get_element_tree(budget_ms, mode))
+            tree = self._retry_ax_query(
+                timeout, lambda: self._get_element_tree(budget_ms, mode, attr_scope, probe_counts))
         except Exception as error:
-            print("[hy_flow] find_node elapsedMs={:.1f} mode={} count=None candidateCount=None limitReached=None budgetMs=None requestedBudgetMs={} error={}".format(
-                (time.perf_counter() - started) * 1000, mode, budget_ms, type(error).__name__), flush=True)
+            print("[hy_flow] find_node elapsedMs={:.1f} mode={} attrScope={} probeCounts={} count=None candidateCount=None limitReached=None budgetMs=None requestedBudgetMs={} error={}".format(
+                (time.perf_counter() - started) * 1000, mode, attr_scope, int(probe_counts), budget_ms, type(error).__name__), flush=True)
             raise
         ax_error = tree.get("axError")
         if ax_error:
-            print("[hy_flow] find_node elapsedMs={:.1f} mode={} count={} candidateCount={} limitReached={} budgetMs={} requestedBudgetMs={} axError={}".format(
-                (time.perf_counter() - started) * 1000, mode, tree.get("count"),
+            print("[hy_flow] find_node elapsedMs={:.1f} mode={} attrScope={} probeCounts={} count={} candidateCount={} limitReached={} budgetMs={} requestedBudgetMs={} axError={}".format(
+                (time.perf_counter() - started) * 1000, mode, attr_scope, int(probe_counts), tree.get("count"),
                 tree.get("candidateCount"), tree.get("limitReached"), tree.get("budgetMs"), budget_ms, ax_error), flush=True)
         else:
-            print("[hy_flow] find_node elapsedMs={:.1f} mode={} count={} candidateCount={} limitReached={} budgetMs={} requestedBudgetMs={}".format(
-                (time.perf_counter() - started) * 1000, mode, tree.get("count"),
+            print("[hy_flow] find_node elapsedMs={:.1f} mode={} attrScope={} probeCounts={} count={} candidateCount={} limitReached={} budgetMs={} requestedBudgetMs={}".format(
+                (time.perf_counter() - started) * 1000, mode, attr_scope, int(probe_counts), tree.get("count"),
                 tree.get("candidateCount"), tree.get("limitReached"), tree.get("budgetMs"), budget_ms), flush=True)
         return tree
 
-    def _get_element_tree(self, budget_ms, mode):
+    def _get_element_tree(self, budget_ms, mode, attr_scope="numeric", probe_counts=False):
         import json
 
-        self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_ACCESSIBILITY_HIERARCHY,
-                                                     budget_ms, mode))
+        if attr_scope == "numeric" and not probe_counts:
+            packet = datahandler.format_socket_data(tasktypes.TASK_ACCESSIBILITY_HIERARCHY,
+                                                    budget_ms, mode)
+        else:
+            packet = datahandler.format_socket_data(tasktypes.TASK_ACCESSIBILITY_HIERARCHY,
+                                                    budget_ms, mode, attr_scope, 1 if probe_counts else 0)
+        self.s.sendall(packet)
         fields = self._recv_line()[:-2].split(b";;")
         if not fields or fields[0] != b"0":
             detail = fields[1].decode("utf-8", errors="replace") if len(fields) > 1 else "unknown error"
@@ -782,11 +836,16 @@ class zxtouch:
         return tree
 
     def find_tree_elements(self, *, identifier=None, label=None, value=None,
-                           role=None, tree=None, timeout=None, budget_ms=3000, mode="legacy"):
+                           role=None, tree=None, timeout=None, budget_ms=3000, mode="legacy",
+                           attr_scope="numeric", probe_counts=False):
         """Find nodes recursively by their native AX attributes."""
         from zxtouch.ax import find_tree_elements
         if tree is None:
-            tree = self.get_element_tree(timeout=timeout, budget_ms=budget_ms, mode=mode)
+            if attr_scope == "numeric" and not probe_counts:
+                tree = self.get_element_tree(timeout=timeout, budget_ms=budget_ms, mode=mode)
+            else:
+                tree = self.get_element_tree(timeout=timeout, budget_ms=budget_ms, mode=mode,
+                                             attr_scope=attr_scope, probe_counts=probe_counts)
         return find_tree_elements(tree, identifier=identifier, label=label,
                                   value=value, role=role)
 

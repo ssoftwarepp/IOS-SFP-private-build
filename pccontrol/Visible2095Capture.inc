@@ -17,7 +17,8 @@
 @property(nonatomic) ZXSetTimeout setTimeout;
 @property(nonatomic) NSTimeInterval started, captureStarted, deadline;
 @property(nonatomic) pid_t pid;
-@property(nonatomic) BOOL limited, readBudgetSkipped;
+@property(nonatomic) BOOL limited, readBudgetSkipped, probeCounts;
+@property(nonatomic) ZXAXAttributeScope attrScope;
 @property(nonatomic) NSUInteger examined, skipped;
 @property(nonatomic) NSInteger nodeIndex;
 @property(nonatomic, strong) NSNumber *attribute, *axStatus;
@@ -75,13 +76,17 @@ static void zxVisibleFail(ZXVisibleCapture *capture, NSInteger code, NSString *s
         userInfo:@{NSLocalizedDescriptionKey: message, @"stage": stage, @"diagnostics": capture.diagnostics}];
 }
 
-static NSMutableDictionary *zxVisibleStats(ZXVisibleCapture *capture, uint32_t attribute)
+static NSMutableDictionary *zxVisibleNamedStats(ZXVisibleCapture *capture, NSString *key)
 {
     NSMutableDictionary *all = capture.diagnostics[@"attributeStats"];
-    NSString *key = [@(attribute) stringValue];
     if (!all[key]) all[key] = [@{@"attempted": @0, @"ok": @0, @"empty": @0, @"axError": @0,
         @"typeError": @0, @"invalid": @0, @"budgetSkipped": @0} mutableCopy];
     return all[key];
+}
+
+static NSMutableDictionary *zxVisibleStats(ZXVisibleCapture *capture, uint32_t attribute)
+{
+    return zxVisibleNamedStats(capture, [@(attribute) stringValue]);
 }
 
 static void zxVisibleIncrement(NSMutableDictionary *stats, NSString *key)
@@ -164,76 +169,180 @@ static NSString *zxVisibleStringC(ZXVisibleCapture *capture, CFTypeRef element, 
     } @finally { CFRelease(value); }
 }
 
+static CFTypeRef zxVisibleCopyNamed(ZXVisibleCapture *capture, CFTypeRef element, CFStringRef key,
+                                    NSString *statKey, NSInteger index, NSString *stage)
+{
+    capture.stage = stage;
+    capture.diagnostics[@"stage"] = stage;
+    capture.attribute = nil;
+    capture.nodeIndex = index;
+    capture.axStatus = nil;
+    capture.readBudgetSkipped = NO;
+    NSMutableDictionary *stats = zxVisibleNamedStats(capture, statKey);
+    if (!zxVisibleWithinBudget(capture)) {
+        zxVisibleIncrement(stats, @"budgetSkipped");
+        capture.readBudgetSkipped = YES;
+        return NULL;
+    }
+    if (capture.requestingClient) capture.requestingClient(2);
+    if (capture.setTimeout) {
+        float seconds = (float)fmin(0.5, fmax(0.001, capture.deadline - ZX_VISIBLE_NOW()));
+        capture.diagnostics[@"lastMessagingTimeoutSeconds"] = @(seconds);
+        int32_t timeoutStatus = capture.setTimeout(element, seconds);
+        if (timeoutStatus) zxVisibleIssue(capture, 205, @"messaging-timeout", nil, @(timeoutStatus), index, @{@"attributeName": statKey});
+    }
+    zxVisibleIncrement(stats, @"attempted");
+    CFTypeRef value = NULL;
+    int32_t status = capture.copyAttribute(element, key, &value);
+    capture.axStatus = @(status);
+    if (status) {
+        zxVisibleIncrement(stats, @"axError");
+        if (value) CFRelease(value);
+        return NULL;
+    }
+    zxVisibleIncrement(stats, value ? @"ok" : @"empty");
+    return value;
+}
+
+static NSString *zxVisibleNamedString(ZXVisibleCapture *capture, CFTypeRef element, CFStringRef key,
+                                      NSString *statKey, NSInteger index, NSString *stage)
+{
+    CFTypeRef value = zxVisibleCopyNamed(capture, element, key, statKey, index, stage);
+    if (!value) return nil;
+    @try {
+        if (CFGetTypeID(value) == CFStringGetTypeID()) return zxTruncateAXText([(__bridge NSString *)value copy]);
+        if (CFGetTypeID(value) == CFNumberGetTypeID()) return [(__bridge NSNumber *)value stringValue];
+        zxVisibleIncrement(zxVisibleNamedStats(capture, statKey), @"typeError");
+        return nil;
+    } @finally { CFRelease(value); }
+}
+
 static NSDictionary *zxVisibleNodeC(ZXVisibleCapture *capture, CFTypeRef element, NSUInteger index)
 {
-    CFTypeRef raw = zxVisibleCopy(capture, element, 2003, index, @"node-frame-copy");
+    BOOL useNumeric = (capture.attrScope & ZXAXAttributeScopeNumeric) != 0;
+    BOOL useString = (capture.attrScope & ZXAXAttributeScopeString) != 0;
+    CFTypeRef raw = useNumeric ? zxVisibleCopy(capture, element, 2003, index, @"node-frame-copy") : NULL;
+    BOOL frameFromString = NO;
+    if (!raw && !capture.readBudgetSkipped && useString) {
+        raw = zxVisibleCopyNamed(capture, element, CFSTR("AXFrame"), @"AXFrame", index, @"node-frame-copy");
+        frameFromString = raw != NULL;
+    }
     if (!raw) {
         if (!capture.readBudgetSkipped) zxVisibleAttributeIssue(capture, 2003, 121, @"node-frame-copy", @"Frame missing or AX read failed", NULL);
         return nil;
     }
     CGRect frame = CGRectZero;
     @try {
+        BOOL decoded = NO;
         capture.stage = @"node-frame-type";
-        if (CFGetTypeID(raw) != capture.valueTypeID() || capture.valueType(raw) != 3) {
-            zxVisibleIncrement(zxVisibleStats(capture, 2003), @"typeError");
-            zxVisibleAttributeIssue(capture, 2003, 122, @"node-frame-type", @"Expected CGRect AXValue", raw);
-            return nil;
+        if (CFGetTypeID(raw) == capture.valueTypeID() && capture.valueType(raw) == 3) {
+            capture.stage = @"node-frame-decode";
+            if (!capture.valueGet(raw, 3, &frame)) {
+                zxVisibleIncrement(frameFromString ? zxVisibleNamedStats(capture, @"AXFrame") : zxVisibleStats(capture, 2003), @"invalid");
+                zxVisibleAttributeIssue(capture, 2003, 123, @"node-frame-decode", @"AXValueGetValue failed", raw);
+                return nil;
+            }
+            decoded = YES;
+        } else if (frameFromString && CFGetTypeID(raw) == CFDictionaryGetTypeID()) {
+            NSDictionary *dict = (__bridge NSDictionary *)raw;
+            NSNumber *x = dict[@"x"] ?: dict[@"X"];
+            NSNumber *y = dict[@"y"] ?: dict[@"Y"];
+            NSNumber *width = dict[@"width"] ?: dict[@"Width"];
+            NSNumber *height = dict[@"height"] ?: dict[@"Height"];
+            if (x && y && width && height) {
+                frame = CGRectMake(x.doubleValue, y.doubleValue, width.doubleValue, height.doubleValue);
+                decoded = YES;
+            }
         }
-        capture.stage = @"node-frame-decode";
-        if (!capture.valueGet(raw, 3, &frame)) {
-            zxVisibleIncrement(zxVisibleStats(capture, 2003), @"invalid");
-            zxVisibleAttributeIssue(capture, 2003, 123, @"node-frame-decode", @"AXValueGetValue failed", raw);
+        if (!decoded) {
+            zxVisibleIncrement(frameFromString ? zxVisibleNamedStats(capture, @"AXFrame") : zxVisibleStats(capture, 2003), @"typeError");
+            zxVisibleAttributeIssue(capture, 2003, 122, @"node-frame-type", @"Expected CGRect AXValue", raw);
             return nil;
         }
         capture.stage = @"node-frame-finite";
         if (!isfinite(frame.origin.x) || !isfinite(frame.origin.y) || !isfinite(frame.size.width) || !isfinite(frame.size.height)) {
-            zxVisibleIncrement(zxVisibleStats(capture, 2003), @"invalid");
+            zxVisibleIncrement(frameFromString ? zxVisibleNamedStats(capture, @"AXFrame") : zxVisibleStats(capture, 2003), @"invalid");
             zxVisibleAttributeIssue(capture, 2003, 124, @"node-frame-finite", @"Non-finite CGRect", raw);
             return nil;
         }
     } @finally { CFRelease(raw); }
     CGPoint activation = CGPointMake(CGRectGetMidX(frame), CGRectGetMidY(frame));
-    raw = zxVisibleCopy(capture, element, 2007, index, @"node-activation-copy");
-    if (raw) {
-        @try {
-            CGPoint point = CGPointZero;
-            capture.stage = @"node-activation-decode";
-            if (CFGetTypeID(raw) == capture.valueTypeID() && capture.valueType(raw) == 1 &&
-                capture.valueGet(raw, 1, &point) && isfinite(point.x) && isfinite(point.y) &&
-                point.x >= 0 && point.y >= 0 && point.x < 100000 && point.y < 100000) activation = point;
-            else {
-                zxVisibleIncrement(zxVisibleStats(capture, 2007), @"invalid");
-                zxVisibleAttributeIssue(capture, 2007, 220, @"node-activation-decode", @"Using frame center", raw);
-            }
-        } @finally { CFRelease(raw); }
-    } else if (capture.axStatus.intValue) zxVisibleAttributeIssue(capture, 2007, 220, @"node-activation-copy", @"Using frame center after AX error", NULL);
-    raw = zxVisibleCopy(capture, element, 2004, index, @"node-traits-copy");
     NSMutableArray *traits = [NSMutableArray array];
     NSNumber *enabled = nil;
-    if (raw) {
-        @try {
-            int64_t bits = 0;
-            if (CFGetTypeID(raw) == CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)raw, kCFNumberSInt64Type, &bits)) {
-                NSArray *names = @[@"button", @"link", @"image", @"selected", @"playsSound", @"keyboardKey", @"staticText", @"summaryElement", @"notEnabled", @"updatesFrequently", @"searchField", @"startsMediaSession", @"adjustable", @"allowsDirectInteraction", @"causesPageTurn", @"", @"header"];
-                for (NSUInteger bit = 0; bit < names.count; ++bit) if (((uint64_t)bits & (1ULL << bit)) && [names[bit] length]) [traits addObject:names[bit]];
-                enabled = @(((uint64_t)bits & (1ULL << 8)) == 0);
-            } else {
-                zxVisibleIncrement(zxVisibleStats(capture, 2004), @"typeError");
-                zxVisibleAttributeIssue(capture, 2004, 221, @"node-traits-type", @"Expected integer CFNumber", raw);
+    NSString *label = nil;
+    NSString *value = nil;
+    NSString *hint = nil;
+    NSString *identifier = nil;
+    NSString *role = @"AXElement";
+    NSString *subrole = nil;
+    NSString *title = nil;
+    NSString *descriptionText = nil;
+    if (useNumeric) {
+        raw = zxVisibleCopy(capture, element, 2007, index, @"node-activation-copy");
+        if (raw) {
+            @try {
+                CGPoint point = CGPointZero;
+                capture.stage = @"node-activation-decode";
+                if (CFGetTypeID(raw) == capture.valueTypeID() && capture.valueType(raw) == 1 &&
+                    capture.valueGet(raw, 1, &point) && isfinite(point.x) && isfinite(point.y) &&
+                    point.x >= 0 && point.y >= 0 && point.x < 100000 && point.y < 100000) activation = point;
+                else {
+                    zxVisibleIncrement(zxVisibleStats(capture, 2007), @"invalid");
+                    zxVisibleAttributeIssue(capture, 2007, 220, @"node-activation-decode", @"Using frame center", raw);
+                }
+            } @finally { CFRelease(raw); }
+        } else if (capture.axStatus.intValue) zxVisibleAttributeIssue(capture, 2007, 220, @"node-activation-copy", @"Using frame center after AX error", NULL);
+        raw = zxVisibleCopy(capture, element, 2004, index, @"node-traits-copy");
+        if (raw) {
+            @try {
+                int64_t bits = 0;
+                if (CFGetTypeID(raw) == CFNumberGetTypeID() && CFNumberGetValue((CFNumberRef)raw, kCFNumberSInt64Type, &bits)) {
+                    NSArray *names = @[@"button", @"link", @"image", @"selected", @"playsSound", @"keyboardKey", @"staticText", @"summaryElement", @"notEnabled", @"updatesFrequently", @"searchField", @"startsMediaSession", @"adjustable", @"allowsDirectInteraction", @"causesPageTurn", @"", @"header"];
+                    for (NSUInteger bit = 0; bit < names.count; ++bit) if (((uint64_t)bits & (1ULL << bit)) && [names[bit] length]) [traits addObject:names[bit]];
+                    enabled = @(((uint64_t)bits & (1ULL << 8)) == 0);
+                } else {
+                    zxVisibleIncrement(zxVisibleStats(capture, 2004), @"typeError");
+                    zxVisibleAttributeIssue(capture, 2004, 221, @"node-traits-type", @"Expected integer CFNumber", raw);
+                }
+            } @finally { CFRelease(raw); }
+        } else if (capture.axStatus.intValue) zxVisibleAttributeIssue(capture, 2004, 221, @"node-traits-copy", @"AX read failed", NULL);
+        label = zxTruncateAXText(zxVisibleStringC(capture, element, 2001, 222, @"label", index));
+        value = zxTruncateAXText(zxVisibleStringC(capture, element, 2006, 223, @"value", index));
+        hint = zxTruncateAXText(zxVisibleStringC(capture, element, 2002, 224, @"hint", index));
+    }
+    if (useString && !capture.readBudgetSkipped && zxVisibleWithinBudget(capture)) {
+        identifier = zxVisibleNamedString(capture, element, CFSTR("AXIdentifier"), @"AXIdentifier", index, @"node-str-identifier");
+        NSString *axRole = zxVisibleNamedString(capture, element, CFSTR("AXRole"), @"AXRole", index, @"node-str-role");
+        if (axRole.length) role = axRole;
+        subrole = zxVisibleNamedString(capture, element, CFSTR("AXSubrole"), @"AXSubrole", index, @"node-str-subrole");
+        if (!label.length) label = zxVisibleNamedString(capture, element, CFSTR("AXLabel"), @"AXLabel", index, @"node-str-label");
+        title = zxVisibleNamedString(capture, element, CFSTR("AXTitle"), @"AXTitle", index, @"node-str-title");
+        descriptionText = zxVisibleNamedString(capture, element, CFSTR("AXDescription"), @"AXDescription", index, @"node-str-description");
+        if (!value.length) value = zxVisibleNamedString(capture, element, CFSTR("AXValue"), @"AXValue", index, @"node-str-value");
+        if (!hint.length) hint = zxVisibleNamedString(capture, element, CFSTR("AXHelp"), @"AXHelp", index, @"node-str-help");
+        if (!enabled) {
+            CFTypeRef rawEnabled = zxVisibleCopyNamed(capture, element, CFSTR("AXEnabled"), @"AXEnabled", index, @"node-str-enabled");
+            if (rawEnabled) {
+                CFTypeID type = CFGetTypeID(rawEnabled);
+                if (type == CFBooleanGetTypeID() || type == CFNumberGetTypeID()) {
+                    enabled = @([(__bridge NSNumber *)rawEnabled boolValue]);
+                }
+                CFRelease(rawEnabled);
             }
-        } @finally { CFRelease(raw); }
-    } else if (capture.axStatus.intValue) zxVisibleAttributeIssue(capture, 2004, 221, @"node-traits-copy", @"AX read failed", NULL);
-    NSString *label = zxVisibleStringC(capture, element, 2001, 222, @"label", index);
-    NSString *value = zxVisibleStringC(capture, element, 2006, 223, @"value", index);
-    NSString *hint = zxVisibleStringC(capture, element, 2002, 224, @"hint", index);
+        }
+    }
     if (capture.readBudgetSkipped || !zxVisibleWithinBudget(capture)) return nil;
     NSMutableDictionary *node = [@{@"id": [NSString stringWithFormat:@"n%lu", (unsigned long)index],
-        @"role": @"AXElement", @"source": @"visible2095", @"candidateAttribute": @2095,
+        @"role": role ?: @"AXElement", @"source": @"visible2095", @"candidateAttribute": @2095,
         @"candidateIndex": @(index), @"snapshotPath": [NSString stringWithFormat:@"root/visible2095[%lu]", (unsigned long)index],
         @"traits": traits, @"frame": @{@"x": @(frame.origin.x), @"y": @(frame.origin.y), @"width": @(frame.size.width), @"height": @(frame.size.height)},
         @"activationPoint": @{@"x": @(activation.x), @"y": @(activation.y)}, @"children": @[]} mutableCopy];
     if (enabled) node[@"enabled"] = enabled;
+    if (identifier.length) node[@"identifier"] = identifier;
+    if (subrole.length) node[@"subrole"] = subrole;
     if (label.length) node[@"label"] = label;
+    if (title.length) node[@"title"] = title;
+    if (descriptionText.length) node[@"description"] = descriptionText;
     if (value.length) node[@"value"] = value;
     if (hint.length) node[@"hint"] = hint;
     return node;
@@ -260,14 +369,23 @@ static BOOL zxVisibleSymbol(ZXVisibleCapture *capture, NSString *name, BOOL foun
 
 NSData *zxCopyAccessibilityVisible2095WithBudget(NSTimeInterval budget, NSError **error)
 {
+    return zxCopyAccessibilityVisible2095WithOptions(budget, ZXAXAttributeScopeNumeric, NO, error);
+}
+
+NSData *zxCopyAccessibilityVisible2095WithOptions(NSTimeInterval budget, ZXAXAttributeScope attrScope, BOOL probeCounts, NSError **error)
+{
     ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();
     if (clientClosed()) return nil;
+    if ((attrScope & ZXAXAttributeScopeBoth) == 0) attrScope = ZXAXAttributeScopeNumeric;
     ZXVisibleCapture *capture = [ZXVisibleCapture new];
+    capture.attrScope = attrScope;
+    capture.probeCounts = probeCounts;
     capture.started = ZX_VISIBLE_NOW();
     capture.captureStarted = capture.started;
     capture.nodeIndex = -1;
     capture.stage = @"budget-validate";
     capture.diagnostics = [@{@"schemaVersion": @2, @"backend": @"c-ax", @"stage": @"budget-validate",
+        @"attrScope": zxAttrScopeName(attrScope), @"probeCounts": @(probeCounts),
         @"budgetMs": isfinite(budget) ? (id)@(budget * 1000) : (id)[NSNull null],
         @"stages": [NSMutableArray array], @"runtimeCandidates": [NSMutableArray array],
         @"symbols": [NSMutableDictionary dictionary], @"attributeStats": [NSMutableDictionary dictionary],
@@ -408,24 +526,28 @@ NSData *zxCopyAccessibilityVisible2095WithBudget(NSTimeInterval budget, NSError 
                 zxVisibleCheckpoint(capture, @"visible-type-2095", @"ok", @{@"count": @(length)});
                 NSMutableDictionary *sourceCounts = [@{@"2095": @(length), @"3015": [NSNull null]} mutableCopy];
                 capture.diagnostics[@"sourceCounts"] = sourceCounts;
-                CFTypeRef other = zxVisibleCopy(capture, application, 3015, -1, @"count-copy-3015");
-                @try {
-                    if (capture.readBudgetSkipped) {
-                        zxVisibleIssue(capture, 212, @"count-budget-3015", @3015, nil, -1, nil);
-                        zxVisibleLimit(capture, @"budget", 230, @"node-budget");
-                        zxVisibleCheckpoint(capture, @"count-budget-3015", @"partial", nil);
-                    } else if (!other) {
-                        zxVisibleIssue(capture, 210, @"count-copy-3015", @3015, capture.axStatus, -1, @{@"reason": @"AX error or NULL value"});
-                        zxVisibleCheckpoint(capture, @"count-copy-3015", @"warning", @{@"axStatus": capture.axStatus});
-                    } else if (CFGetTypeID(other) != CFArrayGetTypeID()) {
-                        zxVisibleIncrement(zxVisibleStats(capture, 3015), @"typeError");
-                        zxVisibleIssue(capture, 211, @"count-type-3015", @3015, capture.axStatus, -1, @{@"cfTypeID": @(CFGetTypeID(other))});
-                        zxVisibleCheckpoint(capture, @"count-type-3015", @"warning", nil);
-                    } else {
-                        sourceCounts[@"3015"] = @(CFArrayGetCount((CFArrayRef)other));
-                        zxVisibleCheckpoint(capture, @"count-type-3015", @"ok", @{@"count": sourceCounts[@"3015"]});
-                    }
-                } @finally { if (other) CFRelease(other); }
+                if (capture.probeCounts) {
+                    CFTypeRef other = zxVisibleCopy(capture, application, 3015, -1, @"count-copy-3015");
+                    @try {
+                        if (capture.readBudgetSkipped) {
+                            zxVisibleIssue(capture, 212, @"count-budget-3015", @3015, nil, -1, nil);
+                            zxVisibleLimit(capture, @"budget", 230, @"node-budget");
+                            zxVisibleCheckpoint(capture, @"count-budget-3015", @"partial", nil);
+                        } else if (!other) {
+                            zxVisibleIssue(capture, 210, @"count-copy-3015", @3015, capture.axStatus, -1, @{@"reason": @"AX error or NULL value"});
+                            zxVisibleCheckpoint(capture, @"count-copy-3015", @"warning", @{@"axStatus": capture.axStatus});
+                        } else if (CFGetTypeID(other) != CFArrayGetTypeID()) {
+                            zxVisibleIncrement(zxVisibleStats(capture, 3015), @"typeError");
+                            zxVisibleIssue(capture, 211, @"count-type-3015", @3015, capture.axStatus, -1, @{@"cfTypeID": @(CFGetTypeID(other))});
+                            zxVisibleCheckpoint(capture, @"count-type-3015", @"warning", nil);
+                        } else {
+                            sourceCounts[@"3015"] = @(CFArrayGetCount((CFArrayRef)other));
+                            zxVisibleCheckpoint(capture, @"count-type-3015", @"ok", @{@"count": sourceCounts[@"3015"]});
+                        }
+                    } @finally { if (other) CFRelease(other); }
+                } else {
+                    zxVisibleCheckpoint(capture, @"count-skip-3015", @"skipped", @{@"reason": @"probeCounts=false"});
+                }
                 NSMutableArray *children = [NSMutableArray array];
                 for (NSUInteger index = 0; index < length; ++index) {
                     capture.nodeIndex = index;
@@ -461,6 +583,7 @@ NSData *zxCopyAccessibilityVisible2095WithBudget(NSTimeInterval budget, NSError 
                 if (length && !children.count && !capture.limited) { zxVisibleFail(capture, 130, @"node-build", nil, nil, -1, @"Nonempty 2095 list produced no valid nodes"); return; }
                 zxVisibleCheckpoint(capture, @"node-build", capture.limited ? @"partial" : @"ok", @{@"returned": @(children.count), @"skipped": @(capture.skipped)});
                 snapshot = @{@"pid": @(capture.pid), @"mode": @"visible2095", @"backend": @"c-ax",
+                    @"attrScope": zxAttrScopeName(capture.attrScope), @"probeCounts": @(capture.probeCounts),
                     @"count": @(children.count + 1), @"candidateCount": @(children.count), @"sourceCounts": sourceCounts,
                     @"budgetMs": @(budget * 1000), @"limitReached": @(capture.limited), @"diagnostics": capture.diagnostics,
                     @"root": @{@"role": @"AXApplication", @"source": @"application", @"snapshotPath": @"root", @"children": children}};
