@@ -55,14 +55,19 @@ static int32_t fixtureCopy(CFTypeRef element,CFStringRef key,CFTypeRef *out) {
 
 static CFTypeRef fixtureAppRoot;
 static CFTypeRef fixtureRetryRoot;
+static CFTypeRef fixtureSystemRoot;
 static CFTypeRef fixtureAppElement;
 static CFTypeRef fixtureRetryElement;
+static CFTypeRef fixtureSystemElement;
 static unsigned fixtureAppCreates;
 static unsigned fixtureDirectHits;
+static unsigned fixtureSystemHits;
 static unsigned fixtureTimeouts;
-static char fixtureOrder[5];
+static char fixtureOrder[6];
 static unsigned fixtureOrderLength;
 static int fixtureCaptureCase;
+static pid_t fixtureFocusedPID;
+static pid_t fixtureNextFocusedPID;
 
 enum {
     fixtureAppSuccess,
@@ -73,14 +78,17 @@ enum {
     fixtureRetryFail25204,
     fixtureRetryFail25215,
     fixtureRetryNullElement,
-    fixtureOtherFailure
+    fixtureOtherFailure,
+    fixtureSystemFallbackSuccess,
+    fixtureRetryPidChangeSuccess
 };
 static BOOL fixtureShouldRetry(void) {
     return fixtureCaptureCase != fixtureAppSuccess && fixtureCaptureCase != fixtureOtherFailure;
 }
 static BOOL fixtureRetrySucceeds(void) {
-    return fixtureCaptureCase >= fixtureRetrySuccess25202 &&
-           fixtureCaptureCase <= fixtureRetrySuccess25215;
+    return (fixtureCaptureCase >= fixtureRetrySuccess25202 &&
+            fixtureCaptureCase <= fixtureRetrySuccess25215) ||
+           fixtureCaptureCase == fixtureRetryPidChangeSuccess;
 }
 static int32_t fixtureFirstStatus(void) {
     if (fixtureCaptureCase == fixtureAppSuccess) return 0;
@@ -88,27 +96,51 @@ static int32_t fixtureFirstStatus(void) {
     if (fixtureCaptureCase == fixtureRetrySuccess25204 ||
         fixtureCaptureCase == fixtureRetryFail25204) return -25204;
     if (fixtureCaptureCase == fixtureRetrySuccess25215 ||
-        fixtureCaptureCase == fixtureRetryFail25215) return -25215;
+        fixtureCaptureCase == fixtureRetryFail25215 ||
+        fixtureCaptureCase == fixtureRetryPidChangeSuccess) return -25215;
     return -25202;
 }
+static pid_t fixtureFocused(void) {
+    if (fixtureCaptureCase == fixtureRetryPidChangeSuccess && fixtureDirectHits >= 1) {
+        return fixtureNextFocusedPID;
+    }
+    return fixtureFocusedPID;
+}
+static int32_t fixtureGetPID(CFTypeRef element, pid_t *outPid) {
+    if (!outPid) return -25201;
+    *outPid = (element == fixtureSystemElement) ? 777 : fixtureFocused();
+    return 0;
+}
 static CFTypeRef fixtureCreateApp(pid_t pid) {
-    assert(pid == getpid());
     ++fixtureAppCreates;
-    if (fixtureAppCreates == 1) return CFRetain(fixtureAppRoot);
+    if (fixtureAppCreates == 1) {
+        assert(pid == fixtureFocusedPID);
+        return CFRetain(fixtureAppRoot);
+    }
     assert(fixtureShouldRetry() && fixtureAppCreates == 2);
+    if (fixtureCaptureCase == fixtureRetryPidChangeSuccess) {
+        assert(pid == fixtureNextFocusedPID);
+    } else {
+        assert(pid == fixtureFocusedPID);
+    }
     assert(CFGetRetainCount(fixtureAppElement) == 1);
     fixtureRetryRoot=CFDataCreateMutable(kCFAllocatorDefault,0);
     assert(fixtureRetryRoot && fixtureRetryRoot != fixtureAppRoot);
     return CFRetain(fixtureRetryRoot);
 }
 static CFTypeRef fixtureCreateSystem(void) {
-    assert(0 && "system-wide root must not be created");
+    if (fixtureCaptureCase == fixtureSystemFallbackSuccess) {
+        fixtureSystemRoot=CFDataCreateMutable(kCFAllocatorDefault,0);
+        assert(fixtureSystemRoot);
+        return CFRetain(fixtureSystemRoot);
+    }
+    assert(0 && "system-wide root must not be created when allowSystemWide is NO");
     return NULL;
 }
 static int32_t fixtureCaptureTimeout(CFTypeRef root,float seconds) {
-    assert(root == fixtureAppRoot || root == fixtureRetryRoot ||
-           root == fixtureAppElement || root == fixtureRetryElement);
-    assert(seconds > 0 && seconds <= 1.0f);
+    assert(root == fixtureAppRoot || root == fixtureRetryRoot || root == fixtureSystemRoot ||
+           root == fixtureAppElement || root == fixtureRetryElement || root == fixtureSystemElement);
+    assert(seconds > 0 && seconds <= 2.0f);
     ++fixtureTimeouts;
     return 0;
 }
@@ -120,6 +152,12 @@ static void fixtureRecord(char step) {
 static int32_t fixtureHit(CFTypeRef root,CFTypeRef *out,float x,float y) {
     assert(x == 17.25f && y == 29.5f);
     assert(*out == NULL);
+    if (fixtureSystemRoot && root == fixtureSystemRoot) {
+        ++fixtureSystemHits;
+        fixtureRecord('S');
+        *out = CFRetain(fixtureSystemElement);
+        return 0;
+    }
     ++fixtureDirectHits;
     if (fixtureDirectHits == 1) {
         assert(root == fixtureAppRoot);
@@ -131,6 +169,7 @@ static int32_t fixtureHit(CFTypeRef root,CFTypeRef *out,float x,float y) {
     assert(root == fixtureRetryRoot && root != fixtureAppRoot);
     assert(CFGetRetainCount(fixtureAppElement) == 1);
     fixtureRecord('R');
+    if (fixtureCaptureCase == fixtureSystemFallbackSuccess) return -25202;
     if (fixtureCaptureCase != fixtureRetryNullElement) *out=CFRetain(fixtureRetryElement);
     return fixtureRetrySucceeds() || fixtureCaptureCase == fixtureRetryNullElement ? 0 : -25212;
 }
@@ -141,12 +180,16 @@ static int32_t fixtureHitWithParams(CFTypeRef root,CFTypeRef *out,int32_t flags,
 }
 static void fixtureTestCapture(int scenario) {
     fixtureCaptureCase=scenario;
-    fixtureAppCreates=fixtureDirectHits=fixtureTimeouts=fixtureOrderLength=0;
+    fixtureAppCreates=fixtureDirectHits=fixtureSystemHits=fixtureTimeouts=fixtureOrderLength=0;
     fixtureOrder[0]=0;
+    fixtureFocusedPID = getpid();
+    fixtureNextFocusedPID = getpid() + 100;
     fixtureAppRoot=CFDataCreateMutable(kCFAllocatorDefault,0);
     fixtureRetryRoot=NULL;
+    fixtureSystemRoot=NULL;
     fixtureAppElement=CFDataCreateMutable(kCFAllocatorDefault,0);
     fixtureRetryElement=CFDataCreateMutable(kCFAllocatorDefault,0);
+    fixtureSystemElement=CFDataCreateMutable(kCFAllocatorDefault,0);
     ZXPointRuntime table={};
     table.create=fixtureCreateApp;
     table.createSystemWide=fixtureCreateSystem;
@@ -154,48 +197,66 @@ static void fixtureTestCapture(int scenario) {
     table.hitWithParams=fixtureHitWithParams;
     table.copy=fixtureCopy;
     table.timeout=fixtureCaptureTimeout;
+    table.focused=fixtureFocused;
+    table.getPID=fixtureGetPID;
     ZXPointContext *context=[ZXPointContext new];
     context->runtime=&table;
     context->start=zxPointNow();
     context->point=CGPointMake(17.25,29.5);
+    context->allowSystemWide=(scenario == fixtureSystemFallbackSuccess);
     fixtureVariant=0;
     zxPointCapture(context);
 
     BOOL retry=fixtureShouldRetry();
-    BOOL success=scenario == fixtureAppSuccess || fixtureRetrySucceeds();
+    BOOL sysWin=(scenario == fixtureSystemFallbackSuccess);
+    BOOL success=scenario == fixtureAppSuccess || fixtureRetrySucceeds() || sysWin;
     int32_t finalStatus=scenario == fixtureAppSuccess ? 0 :
         scenario == fixtureOtherFailure ? -25201 :
         scenario == fixtureRetryNullElement ? 0 :
         success ? 0 : -25212;
-    assert(strcmp(fixtureOrder,retry ? "DR" : "D") == 0);
+    const char *expectedOrder = sysWin ? "DRS" : (retry ? "DR" : "D");
+    assert(strcmp(fixtureOrder, expectedOrder) == 0);
     assert(fixtureAppCreates == (retry ? 2U : 1U));
     assert(fixtureDirectHits == (retry ? 2U : 1U));
-    if (success) assert(fixtureTimeouts > (retry ? 2U : 1U));
-    else assert(fixtureTimeouts == (retry ? 2U : 1U));
-    assert(context->pid == getpid());
+    assert(fixtureSystemHits == (sysWin ? 1U : 0U));
+    unsigned expectedBaseTimeouts = (retry ? 2U : 1U) + (sysWin ? 1U : 0U);
+    if (success) assert(fixtureTimeouts == expectedBaseTimeouts + 1U);
+    else assert(fixtureTimeouts == expectedBaseTimeouts);
+    assert(context->pid == (scenario == fixtureRetryPidChangeSuccess ? fixtureNextFocusedPID : fixtureFocusedPID));
     assert(context->running && context->inFlight);
     assert(context->appHitStatus == fixtureFirstStatus());
     assert(context->directRetryTried == retry);
-    assert(context->directRetryStatus == (retry ? finalStatus : INT32_MIN));
+    assert(context->directRetryStatus == (sysWin ? -25202 : (retry ? finalStatus : INT32_MIN)));
     assert(context->axStatus == finalStatus);
-    assert(context->systemHitStatus == INT32_MIN);
+    assert(context->systemHitStatus == (sysWin ? 0 : INT32_MIN));
     assert(context->systemParamsStatus == INT32_MIN);
     assert(context->appParamsStatus == INT32_MIN);
-    assert(!context->systemRootAvailable && !context->systemRootTried && !context->appParamsTried);
+    assert(context->systemRootAvailable == sysWin);
+    assert(context->systemRootTried == sysWin);
+    assert(!context->appParamsTried);
     assert(context->claimed == !success);
     assert(context->code == (success ? 0 : (scenario == fixtureRetryNullElement ? 3408 : 3407)));
     assert([context->lastStage isEqual:success ? @"node-build" : @"native-hit-test"]);
     NSDictionary *attempts=zxPointAttemptsLocked(context);
     assert([attempts[@"applicationHitStatus"] intValue] == fixtureFirstStatus());
     assert([attempts[@"directRetryTried"] boolValue] == retry);
-    assert(retry ? [attempts[@"directRetryStatus"] intValue] == finalStatus :
-           attempts[@"directRetryStatus"] == [NSNull null]);
+    if (sysWin) {
+        assert([attempts[@"directRetryStatus"] intValue] == -25202);
+        assert([attempts[@"systemHitStatus"] intValue] == 0);
+        assert([attempts[@"hitRoot"] isEqual:@"system-wide"]);
+        assert([attempts[@"hitMode"] isEqual:@"system-wide-direct"]);
+        assert([attempts[@"hitPid"] intValue] == 777);
+    } else {
+        assert(retry ? [attempts[@"directRetryStatus"] intValue] == finalStatus :
+               attempts[@"directRetryStatus"] == [NSNull null]);
+        assert(attempts[@"systemHitStatus"] == [NSNull null]);
+        assert([attempts[@"hitRoot"] isEqual:@"application"]);
+        assert([attempts[@"hitMode"] isEqual:retry ? @"application-direct-retry" : @"application-direct"]);
+    }
     assert(attempts[@"systemWithParamsStatus"] == [NSNull null]);
     assert(attempts[@"applicationWithParamsStatus"] == [NSNull null]);
-    assert(![attempts[@"systemRootTried"] boolValue]);
+    assert([attempts[@"systemRootTried"] boolValue] == sysWin);
     assert(![attempts[@"applicationWithParamsTried"] boolValue]);
-    assert([attempts[@"hitRoot"] isEqual:@"application"]);
-    assert([attempts[@"hitMode"] isEqual:retry ? @"application-direct-retry" : @"application-direct"]);
     if (success) {
         assert([context->leaf[@"role"] isEqual:@"AXButton"]);
         assert([context->leaf[@"label"] isEqual:@"中文按钮"]);
@@ -217,12 +278,16 @@ static void fixtureTestCapture(int scenario) {
     assert(CFGetRetainCount(fixtureAppRoot) == 1);
     assert(CFGetRetainCount(fixtureAppElement) == 1);
     assert(CFGetRetainCount(fixtureRetryElement) == 1);
+    assert(CFGetRetainCount(fixtureSystemElement) == 1);
     if (retry) assert(CFGetRetainCount(fixtureRetryRoot) == 1);
+    if (sysWin) assert(CFGetRetainCount(fixtureSystemRoot) == 1);
     CFRelease(fixtureAppRoot);
     CFRelease(fixtureAppElement);
     CFRelease(fixtureRetryElement);
+    CFRelease(fixtureSystemElement);
     if (retry) CFRelease(fixtureRetryRoot);
-    fixtureAppRoot=fixtureRetryRoot=fixtureAppElement=fixtureRetryElement=NULL;
+    if (sysWin) CFRelease(fixtureSystemRoot);
+    fixtureAppRoot=fixtureRetryRoot=fixtureSystemRoot=fixtureAppElement=fixtureRetryElement=fixtureSystemElement=NULL;
 }
 
 int main(void) {
@@ -263,6 +328,8 @@ int main(void) {
         fixtureTestCapture(fixtureRetryFail25215);
         fixtureTestCapture(fixtureRetryNullElement);
         fixtureTestCapture(fixtureOtherFailure);
+        fixtureTestCapture(fixtureSystemFallbackSuccess);
+        fixtureTestCapture(fixtureRetryPidChangeSuccess);
         for (int fault=1;fault<=3;++fault) {
             zxPointEncoderFault=fault; zxPointEncoderCalls=0;
             NSDictionary *retryAttempts=@{@"applicationHitStatus":@(-25204),

@@ -761,11 +761,98 @@ class zxtouch:
             raise RuntimeError("Invalid JSON response length")
         return json.loads(self._recv_exact(length))
 
-    def get_element_at_point(self, x, y, timeout=10):
-        """Hit-test a logical screen point within timeout seconds."""
-        return self._retry_ax_query(timeout, lambda: self._json_query(
-            tasktypes.TASK_ACCESSIBILITY_AT_POINT, {"x": x, "y": y},
-            header_limit=65536, response_limit=65536))
+    def get_element_at_point(self, x, y, timeout=None, *, coord_unit="logical",
+                             budget_ms=3000, attr_scope="numeric",
+                             allow_system_wide=True, fallback_tree=False):
+        """Hit-test a screen point within timeout seconds (default logical points)."""
+        if coord_unit not in ("logical", "physical"):
+            raise ValueError("coord_unit must be 'logical' or 'physical'")
+        if isinstance(budget_ms, bool) or not isinstance(budget_ms, int) or not 500 <= budget_ms <= 15000:
+            raise ValueError("budget_ms must be an integer from 500 to 15000")
+        if attr_scope not in ("numeric", "string", "both"):
+            raise ValueError("attr_scope must be numeric, string, or both")
+        if not isinstance(allow_system_wide, bool):
+            raise ValueError("allow_system_wide must be a bool")
+        if not isinstance(fallback_tree, bool):
+            raise ValueError("fallback_tree must be a bool")
+        if timeout is None:
+            timeout = max(10, budget_ms / 1000.0 + 5)
+        payload = {"x": x, "y": y}
+        if coord_unit != "logical":
+            payload["coordUnit"] = coord_unit
+        if budget_ms != 3000:
+            payload["budgetMs"] = budget_ms
+        if attr_scope != "numeric":
+            payload["attrScope"] = attr_scope
+        if not allow_system_wide:
+            payload["allowSystemWide"] = False
+        try:
+            return self._retry_ax_query(timeout, lambda: self._json_query(
+                tasktypes.TASK_ACCESSIBILITY_AT_POINT, payload,
+                header_limit=65536, response_limit=65536))
+        except RuntimeError as native_error:
+            if not fallback_tree:
+                raise
+            return self._fallback_element_at_point_from_tree(
+                x, y, coord_unit=coord_unit, budget_ms=budget_ms,
+                attr_scope=attr_scope, native_error=native_error)
+
+    def _fallback_element_at_point_from_tree(self, x, y, *, coord_unit, budget_ms,
+                                             attr_scope, native_error):
+        """Fallback to AX tree geometry when native Task34 hit-test fails."""
+        lx, ly = float(x), float(y)
+        if coord_unit == "physical":
+            ok, scale_val = self.get_screen_scale()
+            scale = float(scale_val) if ok else 1.0
+            if scale > 0:
+                lx /= scale
+                ly /= scale
+        tree = None
+        for mode in ("visible2095", "legacy"):
+            try:
+                tree = self.get_element_tree(budget_ms=budget_ms, mode=mode, attr_scope=attr_scope)
+                if tree and isinstance(tree.get("root"), dict):
+                    break
+            except Exception:
+                continue
+        if not tree or not isinstance(tree.get("root"), dict):
+            raise native_error
+        best = None
+        best_area = None
+        stack = [tree["root"]]
+        while stack:
+            node = stack.pop()
+            if not isinstance(node, dict):
+                continue
+            frame = node.get("frame")
+            if isinstance(frame, dict):
+                fx = float(frame.get("x", 0))
+                fy = float(frame.get("y", 0))
+                fw = float(frame.get("width", 0))
+                fh = float(frame.get("height", 0))
+                if fw > 0 and fh > 0 and fx <= lx < fx + fw and fy <= ly < fy + fh:
+                    area = fw * fh
+                    if best is None or area < best_area:
+                        best = node
+                        best_area = area
+            children = node.get("children")
+            if isinstance(children, list):
+                stack.extend(children)
+        if best is None:
+            raise native_error
+        leaf = {k: v for k, v in best.items() if k != "children"}
+        leaf["children"] = []
+        return {
+            "pid": tree.get("pid"),
+            "x": lx,
+            "y": ly,
+            "element": leaf,
+            "diagnostics": {
+                "hitMode": "tree-geometry-fallback",
+                "hitRoot": "tree",
+                "nativeError": str(native_error),
+            },
+        }
 
     def match_templates(self, templates, *, masks=None, region=None, threshold=0.85,
                         max_results=30, min_scale=1, max_scale=1, steps=1, gray=False, timeout=15):

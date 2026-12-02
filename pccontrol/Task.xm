@@ -527,11 +527,47 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 result = zxMaskedTemplateMatches(request, &error);
             } else if ([request[@"x"] isKindOfClass:[NSNumber class]] &&
                        [request[@"y"] isKindOfClass:[NSNumber class]]) {
-                result = zxCopyAccessibilityElementAtPoint(CGPointMake([request[@"x"] doubleValue],
-                                                                      [request[@"y"] doubleValue]), &error);
+                double reqX = [request[@"x"] doubleValue];
+                double reqY = [request[@"y"] doubleValue];
+                NSString *coordUnit = [request[@"coordUnit"] isKindOfClass:[NSString class]] ? request[@"coordUnit"] : @"logical";
+                if (![coordUnit isEqualToString:@"logical"] && ![coordUnit isEqualToString:@"physical"]) {
+                    error = [NSError errorWithDomain:@"ZXTouchAXTask34" code:3400 userInfo:@{
+                        NSLocalizedDescriptionKey: @"AXPOINT-20261203-01/task34/v7 stage=point-validate code=3400 axStatus=null diagnostics={\"error\":\"coordUnit must be logical or physical\"}"}];
+                } else {
+                    CGFloat scale = [Screen getScale];
+                    if (scale <= 0 || !isfinite(scale)) scale = 1.0;
+                    CGFloat physW = [Screen getScreenWidth];
+                    CGFloat physH = [Screen getScreenHeight];
+                    int orientation = [Screen getScreenOrientation];
+                    CGFloat orientedW = (orientation == 3 || orientation == 4) ? physH : physW;
+                    CGFloat orientedH = (orientation == 3 || orientation == 4) ? physW : physH;
+                    double logicalW = orientedW > 0 ? orientedW / scale : 0;
+                    double logicalH = orientedH > 0 ? orientedH / scale : 0;
+                    if ([coordUnit isEqualToString:@"physical"]) {
+                        reqX /= scale;
+                        reqY /= scale;
+                    }
+                    NSMutableDictionary *opts = [NSMutableDictionary dictionary];
+                    opts[@"coordUnit"] = coordUnit;
+                    opts[@"screenScale"] = @(scale);
+                    if (logicalW > 0 && logicalH > 0) {
+                        opts[@"logicalWidth"] = @(logicalW);
+                        opts[@"logicalHeight"] = @(logicalH);
+                    }
+                    if ([request[@"budgetMs"] isKindOfClass:[NSNumber class]]) {
+                        opts[@"budgetMs"] = request[@"budgetMs"];
+                    }
+                    if ([request[@"attrScope"] isKindOfClass:[NSString class]]) {
+                        opts[@"attrScope"] = request[@"attrScope"];
+                    }
+                    if ([request[@"allowSystemWide"] isKindOfClass:[NSNumber class]]) {
+                        opts[@"allowSystemWide"] = request[@"allowSystemWide"];
+                    }
+                    result = zxCopyAccessibilityElementAtPointWithOptions(CGPointMake(reqX, reqY), opts, &error);
+                }
             }
             if (taskType == TASK_ACCESSIBILITY_AT_POINT) {
-                static const UInt8 fallback[] = "-1;;AXPOINT-20261129-02/task34/v6 stage=protocol-size code=3417 diagnostics={}\r\n";
+                static const UInt8 fallback[] = "-1;;AXPOINT-20261203-01/task34/v7 stage=protocol-size code=3417 diagnostics={}\r\n";
                 if (!result) {
                     NSString *description = error.localizedDescription ?: @"Invalid AX position";
                     NSString *message = [NSString stringWithFormat:@"-1;;%@\r\n", description];

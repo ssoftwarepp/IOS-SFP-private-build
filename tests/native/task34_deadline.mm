@@ -15,5 +15,12 @@ int main(void) {
     assert(zxPointTimeoutSeconds(start,start+2725000000ULL)==0);
     float remaining=zxPointTimeoutSeconds(start,start+2700000000ULL);
     assert(remaining>0.029f && remaining<0.031f);
+    // Custom budget & extended 2.0s messaging timeout cap
+    assert(zxPointClampTotalNS(0)==zxPointTotalNS);
+    assert(zxPointClampTotalNS(100000000ULL)==zxPointMinTotalNS);
+    assert(zxPointClampTotalNS(30000000000ULL)==zxPointMaxTotalNS);
+    assert(zxPointTimeoutSecondsForBudget(start,start,6000000000ULL,zxPointMaxCallTimeoutSec)==2.0f);
+    assert(zxPointDeadlineCodeForBudget(start,start+5750000000ULL,6000000000ULL,true,true)==3412);
+    assert(zxPointDeadlineCodeForBudget(start,start+5749999999ULL,6000000000ULL,true,true)==0);
     return 0;
 }

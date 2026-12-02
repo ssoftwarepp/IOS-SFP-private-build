@@ -5,15 +5,26 @@
 #import <stdatomic.h>
 #import <string.h>
 #import <stdio.h>
+#import <unistd.h>
+
+#ifndef ZX_AX_ATTRIBUTE_SCOPE_DEFINED
+#define ZX_AX_ATTRIBUTE_SCOPE_DEFINED
+typedef NS_OPTIONS(NSUInteger, ZXAXAttributeScope) {
+    ZXAXAttributeScopeNumeric = 1 << 0,
+    ZXAXAttributeScopeString  = 1 << 1,
+    ZXAXAttributeScopeBoth    = ZXAXAttributeScopeNumeric | ZXAXAttributeScopeString,
+};
+#endif
 
 // Task34-only implementation. It never assigns the legacy zx* function pointers.
-static NSString *const zxPointMarker = @"AXPOINT-20261129-02/task34/v6";
+static NSString *const zxPointMarker = @"AXPOINT-20261203-01/task34/v7";
 typedef int32_t (*ZXPointHit)(CFTypeRef, CFTypeRef *, float, float);
 typedef int32_t (*ZXPointHitWithParams)(CFTypeRef, CFTypeRef *, int32_t, float, float);
 typedef CFTypeRef (*ZXPointCreateSystemWide)(void);
 typedef CFTypeID (*ZXPointElementTypeID)(void);
 typedef Boolean (*ZXPointAppAXEnabled)(void);
 typedef void (*ZXPointAppAXSetEnabled)(Boolean);
+typedef int32_t (*ZXPointGetPID)(CFTypeRef, pid_t *);
 
 typedef struct {
     ZXCreateApplication create;
@@ -31,6 +42,7 @@ typedef struct {
     ZXAssociatePID associate;
     ZXPointAppAXEnabled appAXEnabled;
     ZXPointAppAXSetEnabled appAXSetEnabled;
+    ZXPointGetPID getPID;
     const char *createName;
     const char *image;
     void *pinned[4];
@@ -45,6 +57,7 @@ static ZXPointRuntime zxPointRuntime;
 static dispatch_once_t zxPointRuntimeOnce;
 static dispatch_once_t zxPointQueuesOnce;
 static dispatch_queue_t zxPointSetupQueue;
+static dispatch_queue_t zxPointWorkerQueue;
 static dispatch_queue_t zxPointCompletionQueue;
 static dispatch_queue_t zxPointDeadlineQueue;
 static atomic_bool zxPointOccupied = ATOMIC_VAR_INIT(false);
@@ -54,6 +67,11 @@ static uint64_t zxPointNow(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{ mach_timebase_info(&info); });
     return (uint64_t)(((__uint128_t)mach_continuous_time() * info.numer) / info.denom);
+}
+static NSString *zxPointAttrScopeName(ZXAXAttributeScope scope) {
+    if (scope == ZXAXAttributeScopeNumeric) return @"numeric";
+    if (scope == ZXAXAttributeScopeString) return @"string";
+    return @"both";
 }
 static void zxPointInit(void) {
     static const char *const images[] = {
@@ -102,6 +120,7 @@ static void zxPointInit(void) {
                 r->valueGet = (ZXValueGet)dlsym(handle, "AXValueGetValue");
                 r->elementTypeID = (ZXPointElementTypeID)dlsym(handle, "AXUIElementGetTypeID");
                 r->associate = (ZXAssociatePID)dlsym(handle, "_AXAddAssociatedPid");
+                r->getPID = (ZXPointGetPID)dlsym(handle, "AXUIElementGetPid");
             }
         }
     }
@@ -122,6 +141,10 @@ static void zxPointInit(void) {
     dispatch_source_t queueTimer;
     dispatch_source_t totalTimer;
     uint64_t start;
+    uint64_t totalNS;
+    double maxCallTimeoutSec;
+    ZXAXAttributeScope attrScope;
+    BOOL allowSystemWide;
     BOOL running;
     BOOL claimed;
     BOOL abandoned;
@@ -132,8 +155,10 @@ static void zxPointInit(void) {
     int32_t appHitStatus;
     int32_t directRetryStatus;
     BOOL directRetryTried;
+    BOOL backoffApplied;
     uint64_t directElapsedMs;
     uint64_t directRetryElapsedMs;
+    uint64_t systemElapsedMs;
     pid_t focusedAfterDirect;
     pid_t focusedAfterRetry;
     BOOL pidLiveAfterDirect;
@@ -148,7 +173,13 @@ static void zxPointInit(void) {
     BOOL appParamsTried;
     NSString *hitMode;
     pid_t pid;
+    pid_t retryPid;
+    pid_t hitPid;
     CGPoint point;
+    double logicalWidth;
+    double logicalHeight;
+    double screenScale;
+    NSString *coordUnit;
     NSString *lastStage;
     NSDictionary *leaf;
     NSData *result;
@@ -160,10 +191,15 @@ static void zxPointInit(void) {
     self = [super init];
     if (self) {
         lock = [NSLock new]; wake = dispatch_semaphore_create(0);
+        totalNS = zxPointTotalNS;
+        maxCallTimeoutSec = 1.0;
+        attrScope = ZXAXAttributeScopeBoth;
+        allowSystemWide = NO;
         axStatus = INT32_MIN; appHitStatus = INT32_MIN;
         directRetryStatus = INT32_MIN;
         appParamsStatus = INT32_MIN; systemHitStatus = INT32_MIN;
         systemParamsStatus = INT32_MIN;
+        coordUnit = @"logical";
         hitMode = @"none"; lastStage = @"created";
     }
     return self;
@@ -189,7 +225,7 @@ static void zxPointClaim(ZXPointContext *c, int requested, NSData *value) {
     [c->lock lock];
     if (!c->claimed) {
         if (requested == 3411 && c->running) { [c->lock unlock]; return; }
-        int deadline = zxPointDeadlineCode(c->start, zxPointNow(), c->running, NO);
+        int deadline = zxPointDeadlineCodeForBudget(c->start, zxPointNow(), c->totalNS, c->running, NO);
         c->code = deadline ?: requested;
         c->result = c->code ? nil : value;
         c->claimed = YES; c->abandoned = c->code == 3411 || c->code == 3412;
@@ -202,7 +238,7 @@ static BOOL zxPointIsClaimed(ZXPointContext *c) {
 }
 static BOOL zxPointStillLive(ZXPointContext *c) {
     [c->lock lock];
-    int deadline = zxPointDeadlineCode(c->start, zxPointNow(), c->running, YES);
+    int deadline = zxPointDeadlineCodeForBudget(c->start, zxPointNow(), c->totalNS, c->running, YES);
     BOOL alive = !c->abandoned && !c->claimed && !deadline;
     [c->lock unlock];
     if (!alive && deadline) zxPointClaim(c, deadline, nil);
@@ -210,7 +246,7 @@ static BOOL zxPointStillLive(ZXPointContext *c) {
 }
 static BOOL zxPointSetTimeout(ZXPointContext *c, CFTypeRef e) {
     if (!zxPointStillLive(c)) return NO;
-    float budget = zxPointTimeoutSeconds(c->start, zxPointNow());
+    float budget = zxPointTimeoutSecondsForBudget(c->start, zxPointNow(), c->totalNS, c->maxCallTimeoutSec);
     if (!budget) { zxPointClaim(c, 3412, nil); return NO; }
     if (!c->runtime->timeout || c->runtime->timeout(e, budget) != 0) {
         zxPointClaim(c, 3413, nil); return NO;
@@ -233,7 +269,7 @@ static NSString *zxPointString(CFTypeRef raw, NSUInteger cap) {
     return [bounded copy];
 }
 static CFTypeRef zxPointAttribute(ZXPointContext *c, CFTypeRef element, CFStringRef key) {
-    if (!zxPointSetTimeout(c, element)) return NULL;
+    if (!zxPointStillLive(c)) return NULL;
     if (c->runtime->client) c->runtime->client(2);
     CFTypeRef value = NULL;
     @try {
@@ -265,39 +301,46 @@ static void zxPointAddPositiveID(ZXPointContext *c, CFTypeRef e, uint32_t attrib
     } @finally { if (raw) CFRelease(raw); }
 }
 static NSDictionary *zxPointLeaf(ZXPointContext *c, CFTypeRef e) {
+    if (!zxPointSetTimeout(c, e)) return nil;
     NSMutableDictionary *node = [@{@"role":@"AXElement", @"children":@[]} mutableCopy];
-    zxPointAddText(c, e, (CFStringRef)(uintptr_t)5019, @"identifier", node);
-    if (!node[@"identifier"]) zxPointAddText(c, e, CFSTR("AXIdentifier"), @"identifier", node);
-    zxPointAddText(c, e, (CFStringRef)(uintptr_t)2001, @"label", node);
-    if (!node[@"label"]) zxPointAddText(c, e, CFSTR("AXLabel"), @"label", node);
-    zxPointAddText(c, e, (CFStringRef)(uintptr_t)2006, @"value", node);
-    zxPointAddText(c, e, (CFStringRef)(uintptr_t)5003, @"elementType", node);
-    zxPointAddPositiveID(c, e, 2021, @"windowContextId", node);
-    zxPointAddPositiveID(c, e, 2123, @"displayId", node);
-    NSDictionary *fields = @{@"AXRole":@"role", @"AXSubrole":@"subrole", @"AXHelp":@"hint",
-        @"AXDescription":@"description", @"AXTitle":@"title",
-        @"AXEnabled":@"enabled", @"AXFocused":@"focused"};
-    NSMutableArray *keys = [@[@"AXRole",@"AXSubrole",@"AXHelp",@"AXDescription",@"AXTitle",
-                              @"AXEnabled",@"AXFocused"] mutableCopy];
-    if ([node[@"elementType"] isEqualToString:@"WebAccessibilityObjectWrapper"])
-        [keys addObjectsFromArray:@[@"AXRoleDescription",@"AXDOMIdentifier",@"AXURL",@"AXPlaceholderValue"]];
-    for (NSString *key in keys) {
-        if (!zxPointStillLive(c)) return nil;
-        CFTypeRef raw = zxPointAttribute(c, e, (__bridge CFStringRef)key);
-        @try {
-            if ([key isEqualToString:@"AXEnabled"] || [key isEqualToString:@"AXFocused"]) {
-                if (raw && (CFGetTypeID(raw) == CFBooleanGetTypeID() || CFGetTypeID(raw) == CFNumberGetTypeID()))
-                    node[fields[key]] = @([(__bridge NSNumber *)raw boolValue]);
-            } else {
-                NSString *text = zxPointString(raw, 2048);
-                if (raw && !text && CFGetTypeID(raw) == CFURLGetTypeID())
-                    text = zxPointString((__bridge CFTypeRef)[(__bridge NSURL *)raw absoluteString], 2048);
-                if (text.length) node[fields[key] ?: key] = text;
-            }
-        } @finally { if (raw) CFRelease(raw); }
+    BOOL readNumeric = (c->attrScope & ZXAXAttributeScopeNumeric) != 0;
+    BOOL readString = (c->attrScope & ZXAXAttributeScopeString) != 0;
+    if (readNumeric) {
+        zxPointAddText(c, e, (CFStringRef)(uintptr_t)5019, @"identifier", node);
+        zxPointAddText(c, e, (CFStringRef)(uintptr_t)2001, @"label", node);
+        zxPointAddText(c, e, (CFStringRef)(uintptr_t)2006, @"value", node);
+        zxPointAddText(c, e, (CFStringRef)(uintptr_t)5003, @"elementType", node);
+        zxPointAddPositiveID(c, e, 2021, @"windowContextId", node);
+        zxPointAddPositiveID(c, e, 2123, @"displayId", node);
     }
-    CFTypeRef frame = zxPointAttribute(c, e, (CFStringRef)(uintptr_t)2003);
-    if (!frame) frame = zxPointAttribute(c, e, CFSTR("AXFrame"));
+    if (readString) {
+        if (!node[@"identifier"]) zxPointAddText(c, e, CFSTR("AXIdentifier"), @"identifier", node);
+        if (!node[@"label"]) zxPointAddText(c, e, CFSTR("AXLabel"), @"label", node);
+        NSDictionary *fields = @{@"AXRole":@"role", @"AXSubrole":@"subrole", @"AXHelp":@"hint",
+            @"AXDescription":@"description", @"AXTitle":@"title",
+            @"AXEnabled":@"enabled", @"AXFocused":@"focused"};
+        NSMutableArray *keys = [@[@"AXRole",@"AXSubrole",@"AXHelp",@"AXDescription",@"AXTitle",
+                                  @"AXEnabled",@"AXFocused"] mutableCopy];
+        if ([node[@"elementType"] isEqualToString:@"WebAccessibilityObjectWrapper"])
+            [keys addObjectsFromArray:@[@"AXRoleDescription",@"AXDOMIdentifier",@"AXURL",@"AXPlaceholderValue"]];
+        for (NSString *key in keys) {
+            if (!zxPointStillLive(c)) return nil;
+            CFTypeRef raw = zxPointAttribute(c, e, (__bridge CFStringRef)key);
+            @try {
+                if ([key isEqualToString:@"AXEnabled"] || [key isEqualToString:@"AXFocused"]) {
+                    if (raw && (CFGetTypeID(raw) == CFBooleanGetTypeID() || CFGetTypeID(raw) == CFNumberGetTypeID()))
+                        node[fields[key]] = @([(__bridge NSNumber *)raw boolValue]);
+                } else {
+                    NSString *text = zxPointString(raw, 2048);
+                    if (raw && !text && CFGetTypeID(raw) == CFURLGetTypeID())
+                        text = zxPointString((__bridge CFTypeRef)[(__bridge NSURL *)raw absoluteString], 2048);
+                    if (text.length) node[fields[key] ?: key] = text;
+                }
+            } @finally { if (raw) CFRelease(raw); }
+        }
+    }
+    CFTypeRef frame = readNumeric ? zxPointAttribute(c, e, (CFStringRef)(uintptr_t)2003) : NULL;
+    if (!frame && readString) frame = zxPointAttribute(c, e, CFSTR("AXFrame"));
     @try {
         CGRect rect = CGRectZero;
         if (frame && c->runtime->valueTypeID && c->runtime->valueType && c->runtime->valueGet &&
@@ -310,43 +353,62 @@ static NSDictionary *zxPointLeaf(ZXPointContext *c, CFTypeRef e) {
     return zxPointStillLive(c) ? [node copy] : nil;
 }
 
+static pid_t zxPointResolveForegroundPID(const ZXPointRuntime *r) {
+    pid_t selectedPID = r->focused ? r->focused() : 0;
+    if (zxIsLivePID(selectedPID)) return selectedPID;
+    __block pid_t resolved = 0;
+    void (^lookup)(void) = ^{
+        id foreground = getFrontMostApplication();
+        pid_t pid = zxPIDFromObject(foreground);
+        if (!zxIsLivePID(pid) && [foreground respondsToSelector:@selector(processState)]) {
+            id state = ((id (*)(id,SEL))objc_msgSend)(foreground,@selector(processState));
+            pid_t statePID = zxPIDFromObject(state);
+            pid = statePID;
+        }
+        NSString *bundle = [foreground respondsToSelector:@selector(bundleIdentifier)] ?
+            ((id (*)(id,SEL))objc_msgSend)(foreground,@selector(bundleIdentifier)) : nil;
+        if (!zxIsLivePID(pid) && (!foreground || [bundle isEqualToString:@"com.apple.springboard"])) {
+            pid = getpid();
+        }
+        resolved = pid;
+    };
+    if ([NSThread isMainThread]) lookup();
+    else dispatch_sync(dispatch_get_main_queue(), lookup);
+    return resolved;
+}
+
+static void zxPointAssociatePID(const ZXPointRuntime *r, pid_t pid) {
+    if (r->associate && zxIsLivePID(pid)) {
+        r->associate(getpid(), pid, 1); r->associate(pid, getpid(), 1);
+        r->associate(getpid(), pid, 0); r->associate(pid, getpid(), 0);
+    }
+}
+
+static BOOL zxPointIsRetryableStatus(int32_t status) {
+    return status == -25202 || status == -25204 || status == -25215;
+}
+
 static void zxPointCapture(ZXPointContext *c) {
     [c->lock lock];
-    int deadline = zxPointDeadlineCode(c->start, zxPointNow(), NO, NO);
+    int deadline = zxPointDeadlineCodeForBudget(c->start, zxPointNow(), c->totalNS, NO, NO);
     if (deadline || c->claimed || c->abandoned) {
         [c->lock unlock]; if (deadline) zxPointClaim(c, deadline, nil); return;
     }
     c->running = YES; c->inFlight = YES; c->lastStage = @"foreground-pid";
     [c->lock unlock];
     CFTypeRef app = NULL;
+    CFTypeRef systemRoot = NULL;
     CFTypeRef element = NULL;
     @try {
         const ZXPointRuntime *r = c->runtime;
-        pid_t selectedPID = r->focused ? r->focused() : 0;
-        [c->lock lock]; c->pid=selectedPID; [c->lock unlock];
-        if (!zxIsLivePID(c->pid)) {
-            id foreground = getFrontMostApplication();
-            [c->lock lock]; c->pid=zxPIDFromObject(foreground); [c->lock unlock];
-            if (!zxIsLivePID(c->pid) && [foreground respondsToSelector:@selector(processState)]) {
-                id state = ((id (*)(id,SEL))objc_msgSend)(foreground,@selector(processState));
-                pid_t statePID = zxPIDFromObject(state);
-                [c->lock lock]; c->pid=statePID; [c->lock unlock];
-            }
-            NSString *bundle = [foreground respondsToSelector:@selector(bundleIdentifier)] ?
-                ((id (*)(id,SEL))objc_msgSend)(foreground,@selector(bundleIdentifier)) : nil;
-            if (!zxIsLivePID(c->pid) && (!foreground || [bundle isEqualToString:@"com.apple.springboard"])) {
-                [c->lock lock]; c->pid=getpid(); [c->lock unlock];
-            }
-        }
+        pid_t selectedPID = zxPointResolveForegroundPID(r);
+        [c->lock lock]; c->pid = selectedPID; [c->lock unlock];
         if (!zxPointStillLive(c)) return;
         if (!zxIsLivePID(c->pid)) { zxPointClaim(c,3405,nil); return; }
         if (r->appAXSetEnabled && (!r->appAXEnabled || !r->appAXEnabled())) {
             r->appAXSetEnabled(true);
         }
-        if (r->associate) {
-            r->associate(getpid(),c->pid,1); r->associate(c->pid,getpid(),1);
-            r->associate(getpid(),c->pid,0); r->associate(c->pid,getpid(),0);
-        }
+        zxPointAssociatePID(r, c->pid);
         if (!zxPointStillLive(c)) return;
         [c->lock lock]; c->lastStage=@"application-create"; [c->lock unlock];
         app = r->create(c->pid);
@@ -367,11 +429,28 @@ static void zxPointCapture(ZXPointContext *c) {
         BOOL pidLiveAfterDirect = zxIsLivePID(c->pid);
         [c->lock lock]; c->focusedAfterDirect=focusedAfterDirect;
         c->pidLiveAfterDirect=pidLiveAfterDirect; c->directContextChecked=YES; [c->lock unlock];
-        // Recreate the same PID root; only the original direct API can yield a result.
-        if (hitStatus == -25202 || hitStatus == -25204 || hitStatus == -25215) {
+
+        // Retry with refreshed foreground PID and brief backoff on -25204.
+        if (zxPointIsRetryableStatus(hitStatus)) {
             if (element) { CFRelease(element); element=NULL; }
             if (!zxPointStillLive(c)) return;
             CFRelease(app); app=NULL;
+            if (hitStatus == -25204 && ![NSThread isMainThread]) {
+                uint64_t now = zxPointNow();
+                uint64_t total = zxPointClampTotalNS(c->totalNS);
+                uint64_t elapsed = now >= c->start ? now - c->start : 0;
+                if (elapsed + 450000000ULL < total) {
+                    usleep(100000);
+                    [c->lock lock]; c->backoffApplied = YES; [c->lock unlock];
+                }
+            }
+            if (!zxPointStillLive(c)) return;
+            pid_t refreshedPID = zxPointResolveForegroundPID(r);
+            if (zxIsLivePID(refreshedPID) && refreshedPID != c->pid) {
+                [c->lock lock]; c->pid = refreshedPID; [c->lock unlock];
+                zxPointAssociatePID(r, c->pid);
+            }
+            [c->lock lock]; c->retryPid = c->pid; [c->lock unlock];
             if (r->appAXSetEnabled) r->appAXSetEnabled(true);
             [c->lock lock]; c->lastStage=@"application-create"; [c->lock unlock];
             app=r->create(c->pid);
@@ -395,9 +474,57 @@ static void zxPointCapture(ZXPointContext *c) {
             [c->lock lock]; c->focusedAfterRetry=focusedAfterRetry;
             c->pidLiveAfterRetry=pidLiveAfterRetry; c->retryContextChecked=YES; [c->lock unlock];
         }
+
+        // Optional system-wide direct hit (never WithParams) for alerts, keyboards, and overlays.
+        BOOL needsSystemFallback = (hitStatus != 0 && zxPointIsRetryableStatus(hitStatus)) ||
+            (hitStatus == 0 && !element);
+        if (needsSystemFallback && c->allowSystemWide && r->createSystemWide) {
+            if (element) { CFRelease(element); element=NULL; }
+            if (app) { CFRelease(app); app=NULL; }
+            if (!zxPointStillLive(c)) return;
+            systemRoot = r->createSystemWide();
+            if (systemRoot) {
+                [c->lock lock]; c->systemRootAvailable = YES; [c->lock unlock];
+                if (zxPointSetTimeout(c, systemRoot)) {
+                    if (r->client) r->client(2);
+                    if (!zxPointStillLive(c)) return;
+                    [c->lock lock]; c->lastStage=@"native-hit-test"; c->systemRootTried = YES; [c->lock unlock];
+                    uint64_t sysStart = zxPointNow();
+                    CFTypeRef sysElement = NULL;
+                    int32_t sysStatus = r->hit(systemRoot, &sysElement, (float)c->point.x, (float)c->point.y);
+                    [c->lock lock];
+                    c->systemHitStatus = sysStatus;
+                    c->systemElapsedMs = (zxPointNow() - sysStart) / 1000000ULL;
+                    [c->lock unlock];
+                    if (!zxPointStillLive(c)) {
+                        if (sysElement) CFRelease(sysElement);
+                        return;
+                    }
+                    if (sysStatus == 0 && sysElement) {
+                        element = sysElement;
+                        hitStatus = 0;
+                        [c->lock lock];
+                        c->axStatus = 0;
+                        c->hitMode = @"system-wide-direct";
+                        [c->lock unlock];
+                    } else if (sysElement) {
+                        CFRelease(sysElement);
+                    }
+                } else {
+                    return;
+                }
+            }
+        }
+
         if (hitStatus != 0) { zxPointClaim(c,3407,nil); return; }
         if (!element) { zxPointClaim(c,3408,nil); return; }
         if (r->elementTypeID && CFGetTypeID(element) != r->elementTypeID()) { zxPointClaim(c,3409,nil); return; }
+        if (r->getPID) {
+            pid_t ownerPID = 0;
+            if (r->getPID(element, &ownerPID) == 0 && ownerPID > 0) {
+                [c->lock lock]; c->hitPid = ownerPID; [c->lock unlock];
+            }
+        }
         [c->lock lock]; c->lastStage=@"node-build"; [c->lock unlock];
         c->leaf = zxPointLeaf(c,element);
         if (!zxPointStillLive(c)) return;
@@ -408,6 +535,7 @@ static void zxPointCapture(ZXPointContext *c) {
     } @finally {
         if (element) { CFRelease(element); element=NULL; }
         if (app) { CFRelease(app); app=NULL; }
+        if (systemRoot) { CFRelease(systemRoot); systemRoot=NULL; }
     }
 }
 
@@ -435,10 +563,12 @@ static NSString *zxPointASCIIErrorJSON(int code, int32_t status, pid_t pid,
     if (!attempts) return base;
     id first = attempts[@"applicationHitStatus"];
     id retry = attempts[@"directRetryStatus"];
+    id sys = attempts[@"systemHitStatus"];
     NSString *firstText = [first isKindOfClass:[NSNumber class]] ? [first stringValue] : @"null";
     NSString *retryText = [retry isKindOfClass:[NSNumber class]] ? [retry stringValue] : @"null";
-    NSString *suffix = [NSString stringWithFormat:@",\"applicationHitStatus\":%@,\"directRetryStatus\":%@,\"directRetryTried\":%@",
-        firstText, retryText, [attempts[@"directRetryTried"] boolValue] ? @"true" : @"false"];
+    NSString *sysText = [sys isKindOfClass:[NSNumber class]] ? [sys stringValue] : @"null";
+    NSString *suffix = [NSString stringWithFormat:@",\"applicationHitStatus\":%@,\"directRetryStatus\":%@,\"directRetryTried\":%@,\"systemHitStatus\":%@",
+        firstText, retryText, [attempts[@"directRetryTried"] boolValue] ? @"true" : @"false", sysText];
     return [[base substringToIndex:base.length-1] stringByAppendingFormat:@"%@}",suffix];
 }
 static NSData *zxPointEncodeDiagnostics(NSDictionary *details) {
@@ -486,28 +616,49 @@ static NSString *zxPointErrorDescription(int code, int32_t status, pid_t pid,
     return zxPointErrorDescriptionDetails(code,status,pid,stage,inFlight,elapsed,r,nil);
 }
 static NSDictionary *zxPointAttemptsLocked(ZXPointContext *c) {
-    return @{@"applicationHitStatus": c->appHitStatus == INT32_MIN ? (id)[NSNull null] : @(c->appHitStatus),
+    BOOL systemWon = [c->hitMode isEqualToString:@"system-wide-direct"];
+    NSMutableDictionary *d = [@{
+        @"applicationHitStatus": c->appHitStatus == INT32_MIN ? (id)[NSNull null] : @(c->appHitStatus),
         @"directRetryStatus": c->directRetryStatus == INT32_MIN ? (id)[NSNull null] : @(c->directRetryStatus),
         @"directRetryTried": @(c->directRetryTried),
+        @"backoffApplied": @(c->backoffApplied),
         @"directElapsedMs": c->appHitStatus == INT32_MIN ? (id)[NSNull null] : @(c->directElapsedMs),
         @"directRetryElapsedMs": c->directRetryTried && c->directRetryStatus != INT32_MIN ?
             @(c->directRetryElapsedMs) : (id)[NSNull null],
+        @"systemElapsedMs": c->systemRootTried && c->systemHitStatus != INT32_MIN ?
+            @(c->systemElapsedMs) : (id)[NSNull null],
         @"focusedAfterDirect": c->appHitStatus == INT32_MIN || !c->focusedAfterDirect ?
             (id)[NSNull null] : @(c->focusedAfterDirect),
         @"focusedAfterRetry": c->directRetryStatus == INT32_MIN || !c->focusedAfterRetry ?
             (id)[NSNull null] : @(c->focusedAfterRetry),
         @"pidLiveAfterDirect": c->directContextChecked ? (id)@(c->pidLiveAfterDirect) : (id)[NSNull null],
         @"pidLiveAfterRetry": c->retryContextChecked ? (id)@(c->pidLiveAfterRetry) : (id)[NSNull null],
+        @"retryPid": c->retryPid > 0 ? @(c->retryPid) : (id)[NSNull null],
+        @"hitPid": c->hitPid > 0 ? @(c->hitPid) : (id)[NSNull null],
         @"applicationWithParamsStatus": c->appParamsStatus == INT32_MIN ? (id)[NSNull null] : @(c->appParamsStatus),
         @"systemHitStatus": c->systemHitStatus == INT32_MIN ? (id)[NSNull null] : @(c->systemHitStatus),
         @"systemWithParamsStatus": c->systemParamsStatus == INT32_MIN ? (id)[NSNull null] : @(c->systemParamsStatus),
         @"runtimeWithParamsSymbol": @(c->runtime && c->runtime->hitWithParams != NULL),
         @"systemRootSymbol": @(c->runtime && c->runtime->createSystemWide != NULL),
         @"systemRootAvailable": @(c->systemRootAvailable), @"systemRootTried": @(c->systemRootTried),
+        @"allowSystemWide": @(c->allowSystemWide),
         @"applicationWithParamsTried": @(c->appParamsTried),
-        @"systemWithParamsTried": @(c->systemRootTried),
-        @"hitRoot": c->appParamsTried ? @"application" : (c->systemRootTried ? @"system-wide" : @"application"),
-        @"hitMode": c->hitMode ?: @"none"};
+        @"systemWithParamsTried": @NO,
+        @"budgetMs": @(zxPointClampTotalNS(c->totalNS) / 1000000ULL),
+        @"attrScope": zxPointAttrScopeName(c->attrScope),
+        @"coordUnit": c->coordUnit ?: @"logical",
+        @"hitRoot": systemWon ? @"system-wide" : @"application",
+        @"hitMode": c->hitMode ?: @"none"
+    } mutableCopy];
+    if (c->logicalWidth > 0 && c->logicalHeight > 0) {
+        d[@"logicalScreen"] = @[@(c->logicalWidth), @(c->logicalHeight)];
+        d[@"outOfLogicalBounds"] = @(c->point.x < 0 || c->point.y < 0 ||
+            c->point.x > c->logicalWidth || c->point.y > c->logicalHeight);
+    }
+    if (c->screenScale > 0) {
+        d[@"screenScale"] = @(c->screenScale);
+    }
+    return [d copy];
 }
 static NSError *zxPointError(int code, int32_t status, pid_t pid, NSString *stage,
                              BOOL inFlight, uint64_t elapsed, const ZXPointRuntime *r) {
@@ -523,7 +674,7 @@ static void zxPointFinish(ZXPointContext *c) {
     [c->lock unlock];
 }
 
-NSData *zxCopyAccessibilityElementAtPoint(CGPoint point, NSError **error) {
+NSData *zxCopyAccessibilityElementAtPointWithOptions(CGPoint point, NSDictionary *options, NSError **error) {
     uint64_t start = zxPointNow();
     if (!isfinite(point.x) || !isfinite(point.y) || point.x < 0 || point.y < 0 ||
         point.x > FLT_MAX || point.y > FLT_MAX) {
@@ -539,9 +690,38 @@ NSData *zxCopyAccessibilityElementAtPoint(CGPoint point, NSError **error) {
         if (error) *error = zxPointError(3414,INT32_MIN,0,@"capture-busy",YES,zxPointNow()-start,NULL);
         return nil;
     }
-    ZXPointContext *c = [ZXPointContext new]; c->start=start; c->point=point;
+    ZXPointContext *c = [ZXPointContext new];
+    c->start = start;
+    c->point = point;
+    c->maxCallTimeoutSec = zxPointMaxCallTimeoutSec;
+    c->attrScope = ZXAXAttributeScopeNumeric;
+    c->allowSystemWide = YES;
+    if ([options isKindOfClass:[NSDictionary class]]) {
+        id budgetObj = options[@"budgetMs"];
+        if ([budgetObj isKindOfClass:[NSNumber class]]) {
+            long long ms = [budgetObj longLongValue];
+            if (ms > 0) c->totalNS = zxPointClampTotalNS((uint64_t)ms * 1000000ULL);
+        }
+        NSString *scopeText = [options[@"attrScope"] isKindOfClass:[NSString class]] ? options[@"attrScope"] : nil;
+        if ([scopeText isEqualToString:@"numeric"]) c->attrScope = ZXAXAttributeScopeNumeric;
+        else if ([scopeText isEqualToString:@"string"]) c->attrScope = ZXAXAttributeScopeString;
+        else if ([scopeText isEqualToString:@"both"]) c->attrScope = ZXAXAttributeScopeBoth;
+        id allowSys = options[@"allowSystemWide"];
+        if ([allowSys isKindOfClass:[NSNumber class]]) c->allowSystemWide = [allowSys boolValue];
+        id lw = options[@"logicalWidth"], lh = options[@"logicalHeight"], sc = options[@"screenScale"];
+        if ([lw isKindOfClass:[NSNumber class]] && [lh isKindOfClass:[NSNumber class]]) {
+            c->logicalWidth = [lw doubleValue];
+            c->logicalHeight = [lh doubleValue];
+        }
+        if ([sc isKindOfClass:[NSNumber class]]) c->screenScale = [sc doubleValue];
+        if ([options[@"coordUnit"] isKindOfClass:[NSString class]]) c->coordUnit = options[@"coordUnit"];
+    }
+    uint64_t totalBudgetNS = zxPointClampTotalNS(c->totalNS);
+    c->totalNS = totalBudgetNS;
+
     dispatch_once(&zxPointQueuesOnce, ^{
         zxPointSetupQueue = dispatch_queue_create("com.zxtouch.task34.setup", DISPATCH_QUEUE_SERIAL);
+        zxPointWorkerQueue = dispatch_queue_create("com.zxtouch.task34.worker", DISPATCH_QUEUE_SERIAL);
         zxPointCompletionQueue = dispatch_queue_create("com.zxtouch.task34.complete", DISPATCH_QUEUE_SERIAL);
         zxPointDeadlineQueue = dispatch_queue_create("com.zxtouch.task34.deadline", DISPATCH_QUEUE_SERIAL);
     });
@@ -559,11 +739,11 @@ NSData *zxCopyAccessibilityElementAtPoint(CGPoint point, NSError **error) {
     dispatch_resume(c->queueTimer);
     c->totalTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,zxPointDeadlineQueue);
     elapsed=zxPointNow()-start;
-    dispatch_source_set_timer(c->totalTimer,dispatch_time(DISPATCH_TIME_NOW,(int64_t)(elapsed<zxPointTotalNS ? zxPointTotalNS-elapsed : 0)),DISPATCH_TIME_FOREVER,1000000);
+    dispatch_source_set_timer(c->totalTimer,dispatch_time(DISPATCH_TIME_NOW,(int64_t)(elapsed<totalBudgetNS ? totalBudgetNS-elapsed : 0)),DISPATCH_TIME_FOREVER,1000000);
     dispatch_source_set_event_handler(c->totalTimer, ^{ ZXPointContext *strong=weak; if(strong) zxPointClaim(strong,3412,nil); });
     dispatch_resume(c->totalTimer);
     dispatch_async(zxPointSetupQueue, ^{
-        BOOL mainSubmitted=NO;
+        BOOL workerSubmitted=NO;
         @try {
             [c->lock lock]; c->inFlight=YES; c->lastStage=@"runtime-load"; [c->lock unlock];
             if (!zxPointStillLive(c)) return;
@@ -572,7 +752,7 @@ NSData *zxCopyAccessibilityElementAtPoint(CGPoint point, NSError **error) {
             if (!zxPointStillLive(c)) return;
             if (c->runtime->failure) { zxPointClaim(c,c->runtime->failure,nil); return; }
             [c->lock lock]; c->lastStage=@"queued"; [c->lock unlock];
-            dispatch_async(dispatch_get_main_queue(), ^{
+            dispatch_async(zxPointWorkerQueue, ^{
                 BOOL completionSubmitted=NO;
                 @try {
                     zxPointCapture(c);
@@ -586,9 +766,12 @@ NSData *zxCopyAccessibilityElementAtPoint(CGPoint point, NSError **error) {
                                 [c->lock lock]; c->lastStage=@"json-serialize"; [c->lock unlock];
                                 [c->lock lock]; NSMutableDictionary *attempts=[zxPointAttemptsLocked(c) mutableCopy]; [c->lock unlock];
                                 attempts[@"stage"]=@"complete"; attempts[@"errorCode"]=@0;
-                                NSDictionary *payload=@{@"pid":@(c->pid),@"x":@(c->point.x),@"y":@(c->point.y),
+                                NSMutableDictionary *payload=[@{@"pid":@(c->pid),@"x":@(c->point.x),@"y":@(c->point.y),
                                     @"element":c->leaf,@"buildMarker":zxPointMarker,
-                                    @"diagnostics":attempts};
+                                    @"attrScope":zxPointAttrScopeName(c->attrScope),
+                                    @"budgetMs":@(totalBudgetNS / 1000000ULL),
+                                    @"diagnostics":attempts} mutableCopy];
+                                if (c->hitPid > 0) payload[@"hitPid"] = @(c->hitPid);
                                 NSData *body=[NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
                                 zxPointClaim(c,body.length && body.length<=65536 ? 0 : (body ? 3417 : 3410),body);
                             }
@@ -599,12 +782,12 @@ NSData *zxCopyAccessibilityElementAtPoint(CGPoint point, NSError **error) {
                 } @catch(NSException *exception) { zxPointClaim(c,3416,nil); }
                 @finally { if (!completionSubmitted) zxPointFinish(c); }
             });
-            mainSubmitted=YES;
+            workerSubmitted=YES;
         } @catch(NSException *exception) { zxPointClaim(c,3416,nil); }
-        @finally { if (!mainSubmitted) zxPointFinish(c); }
+        @finally { if (!workerSubmitted) zxPointFinish(c); }
     });
     uint64_t now=zxPointNow();
-    uint64_t remaining=now >= start && now-start < zxPointTotalNS ? zxPointTotalNS-(now-start) : 0;
+    uint64_t remaining=now >= start && now-start < totalBudgetNS ? totalBudgetNS-(now-start) : 0;
     dispatch_time_t until=dispatch_time(DISPATCH_TIME_NOW,(int64_t)remaining);
     dispatch_semaphore_wait(c->wake,until);
     zxPointClaim(c,3412,nil); // on timeout; if already claimed preserves exactly one outcome
@@ -620,4 +803,8 @@ NSData *zxCopyAccessibilityElementAtPoint(CGPoint point, NSError **error) {
     if (code && error) *error=[NSError errorWithDomain:@"ZXTouchAXTask34" code:code userInfo:@{
         NSLocalizedDescriptionKey:zxPointErrorDescriptionDetails(code,raw,pid,stage,inFlight,zxPointNow()-start,runtime,attempts)}];
     return code ? nil : result;
+}
+
+NSData *zxCopyAccessibilityElementAtPoint(CGPoint point, NSError **error) {
+    return zxCopyAccessibilityElementAtPointWithOptions(point, nil, error);
 }

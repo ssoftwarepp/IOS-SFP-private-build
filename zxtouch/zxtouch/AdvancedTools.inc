@@ -7,7 +7,31 @@
             !isfinite([x doubleValue]) || !isfinite([y doubleValue]) ||
             [x doubleValue] < 0 || [y doubleValue] < 0 || [x doubleValue] > 10000 || [y doubleValue] > 10000)
             return [owner jsonResponse:@{ @"ok": @NO, @"error": @"坐标格式错误" } status:400];
-        NSData *parameters = [NSJSONSerialization dataWithJSONObject:@{ @"x": x, @"y": y } options:0 error:nil];
+        NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithDictionary:@{ @"x": x, @"y": y }];
+        id coordUnit = body[@"coordUnit"];
+        if (coordUnit && (![coordUnit isKindOfClass:[NSString class]] ||
+            (![coordUnit isEqualToString:@"logical"] && ![coordUnit isEqualToString:@"physical"])))
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"坐标单位须为 logical 或 physical" } status:400];
+        if (coordUnit) payload[@"coordUnit"] = coordUnit;
+        id budgetMs = body[@"budgetMs"];
+        if (budgetMs) {
+            if (![budgetMs isKindOfClass:[NSNumber class]] || !isfinite([budgetMs doubleValue]) ||
+                [budgetMs intValue] < 500 || [budgetMs intValue] > 15000)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"预算须为 500 到 15000 毫秒" } status:400];
+            payload[@"budgetMs"] = @([budgetMs intValue]);
+        }
+        id attrScope = body[@"attrScope"];
+        if (attrScope && (![attrScope isKindOfClass:[NSString class]] ||
+            ![@[@"numeric", @"string", @"both"] containsObject:attrScope]))
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"属性来源须为 numeric、string 或 both" } status:400];
+        if (attrScope) payload[@"attrScope"] = attrScope;
+        id allowSystemWide = body[@"allowSystemWide"];
+        if (allowSystemWide) {
+            if (![allowSystemWide isKindOfClass:[NSNumber class]])
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"系统兜底开关须为布尔值" } status:400];
+            payload[@"allowSystemWide"] = @([allowSystemWide boolValue]);
+        }
+        NSData *parameters = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
         NSString *command = [@"34" stringByAppendingString:[parameters base64EncodedStringWithOptions:0]];
         NSString *failure = nil;
         NSData *result = [owner framedSocketCommand:command mime:@"application/json" error:&failure];

@@ -18,6 +18,16 @@ IOS-SFP 是独立维护的 ZXTouch iOS rootless/roothide 中文分支：在触�
 
 ## 目前进度
 
+### v15 Task34 指定位置取元素稳定性修复 + 控制台测点测试面板（2026-12-03，版本 `1.0.2-sfp20-task34point20261203`）
+
+- **Task34 原生负值报错修复（`-25202`/`-25204`/`-25215`/`3411`/`3412`）**：
+  - 将 `PointCapture.inc` 的跨进程 AX IPC 移出 SpringBoard 主线程，改由独立串行队列 `com.zxtouch.task34.worker` 执行（仅在缺少 focused PID 时短切主线程查一次前台进程），消除主线程拥堵导致的 `3411` 排队超时；
+  - 重试时重新查询前台 PID 并重新关联（治切页/切进程 `-25215`），对 `-25204` 增加 `100ms` 后台退避，并支持可配 `budgetMs`（`500..15000` ms，单次消息超时上限放宽至 `2.0s`）；
+  - 应用直连重试仍失败时支持可选的无参数 `AXUIElementCreateSystemWide()` 直连兜底（不启用 `WithParams`），并用 `AXUIElementGetPid` 返回真实归属 `hitPid`；
+  - 命中后默认 `attrScope="numeric"` 精简属性 IPC，支持 `coordUnit="logical"|"physical"` 坐标换算及 `outOfLogicalBounds` 越界诊断；Python SDK `get_element_at_point` 同步支持 `fallback_tree=True` 元素树几何兜底。
+- **IOS-SFP 控制台「指定位置取元素测试」面板**：
+  - 在「元素工具」页新增「仅刷截图」、点击行为切换（点击截图直接测点 / 优先选树框）、逻辑/物理坐标输入与缩放提示、预算/属性来源/系统兜底开关、画布十字准星与命中高亮框、完整诊断 JSON 与一键复制 `get_element_at_point(...)` 代码。
+
 ### v14 手机端原生灰度找图 + 手机层区域截图裁剪（2026-12-02，版本 `1.0.2-sfp19-graycrop20261202`）
 
 - **手机端原生灰度找图（任务 33 + `device.match_templates(..., gray=True)`）**：
