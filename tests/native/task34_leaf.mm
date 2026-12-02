@@ -108,7 +108,7 @@ static CFTypeRef fixtureCreateSystem(void) {
 static int32_t fixtureCaptureTimeout(CFTypeRef root,float seconds) {
     assert(root == fixtureAppRoot || root == fixtureRetryRoot ||
            root == fixtureAppElement || root == fixtureRetryElement);
-    assert(seconds > 0 && seconds <= 0.5f);
+    assert(seconds > 0 && seconds <= 1.0f);
     ++fixtureTimeouts;
     return 0;
 }

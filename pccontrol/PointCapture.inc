@@ -12,6 +12,8 @@ typedef int32_t (*ZXPointHit)(CFTypeRef, CFTypeRef *, float, float);
 typedef int32_t (*ZXPointHitWithParams)(CFTypeRef, CFTypeRef *, int32_t, float, float);
 typedef CFTypeRef (*ZXPointCreateSystemWide)(void);
 typedef CFTypeID (*ZXPointElementTypeID)(void);
+typedef Boolean (*ZXPointAppAXEnabled)(void);
+typedef void (*ZXPointAppAXSetEnabled)(Boolean);
 
 typedef struct {
     ZXCreateApplication create;
@@ -27,6 +29,8 @@ typedef struct {
     ZXPointElementTypeID elementTypeID;
     ZXFocusedPID focused;
     ZXAssociatePID associate;
+    ZXPointAppAXEnabled appAXEnabled;
+    ZXPointAppAXSetEnabled appAXSetEnabled;
     const char *createName;
     const char *image;
     void *pinned[4];
@@ -101,6 +105,8 @@ static void zxPointInit(void) {
             }
         }
     }
+    r->appAXEnabled = (ZXPointAppAXEnabled)dlsym(RTLD_DEFAULT, "_AXSApplicationAccessibilityEnabled");
+    r->appAXSetEnabled = (ZXPointAppAXSetEnabled)dlsym(RTLD_DEFAULT, "_AXSApplicationAccessibilitySetEnabled");
     if (!r->pinCount) r->failure = 3401;
     else if (!sawCreate) r->failure = 3402;
     else if (!sawHit) r->failure = 3403;
@@ -334,6 +340,9 @@ static void zxPointCapture(ZXPointContext *c) {
         }
         if (!zxPointStillLive(c)) return;
         if (!zxIsLivePID(c->pid)) { zxPointClaim(c,3405,nil); return; }
+        if (r->appAXSetEnabled && (!r->appAXEnabled || !r->appAXEnabled())) {
+            r->appAXSetEnabled(true);
+        }
         if (r->associate) {
             r->associate(getpid(),c->pid,1); r->associate(c->pid,getpid(),1);
             r->associate(getpid(),c->pid,0); r->associate(c->pid,getpid(),0);
@@ -363,6 +372,7 @@ static void zxPointCapture(ZXPointContext *c) {
             if (element) { CFRelease(element); element=NULL; }
             if (!zxPointStillLive(c)) return;
             CFRelease(app); app=NULL;
+            if (r->appAXSetEnabled) r->appAXSetEnabled(true);
             [c->lock lock]; c->lastStage=@"application-create"; [c->lock unlock];
             app=r->create(c->pid);
             if (!zxPointStillLive(c)) return;

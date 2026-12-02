@@ -329,12 +329,15 @@ static NSString *ZXPythonModulePath(void)
         _playIndicator.windowLevel = UIWindowLevelStatusBar;
         [_playIndicator setBackgroundColor:[UIColor clearColor]];
         [_playIndicator setUserInteractionEnabled:NO];
+        _playIndicator.accessibilityElementsHidden = YES;
+        _playIndicator.isAccessibilityElement = NO;
 
         circleView = [[UIView alloc] initWithFrame:indicatorFrame];
 
         //circleView.alpha = 1;
         circleView.layer.cornerRadius = 10;  // half the width/height
         circleView.backgroundColor = [UIColor greenColor];
+        circleView.isAccessibilityElement = NO;
         [_playIndicator addSubview:circleView];
 
         _playIndicator.hidden = NO;

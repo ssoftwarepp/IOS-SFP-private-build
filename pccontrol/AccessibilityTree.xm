@@ -8,6 +8,7 @@
 #import <unistd.h>
 #import <signal.h>
 #import <errno.h>
+#import <math.h>
 #import <time.h>
 
 static double zxAXQueueMonotonicSeconds(void)
@@ -29,6 +30,8 @@ typedef pid_t (*ZXFocusedPID)(void);
 typedef void (*ZXAssociatePID)(pid_t, pid_t, int);
 
 typedef void (*ZXSetRequestingClient)(uint32_t);
+typedef Boolean (*ZXAppAXEnabled)(void);
+typedef void (*ZXAppAXSetEnabled)(Boolean);
 
 static BOOL zxIsLivePID(pid_t pid);
 static pid_t zxPIDFromObject(id object);
@@ -43,10 +46,30 @@ static ZXCreateApplication zxCreateApplication = NULL;
 static ZXAssociatePID zxAssociatePID = NULL;
 static ZXSetTimeout zxSetMessagingTimeout = NULL;
 static ZXFocusedPID zxFocusedPID = NULL;
+static ZXAppAXEnabled zxAppAXEnabled = NULL;
+static ZXAppAXSetEnabled zxAppAXSetEnabled = NULL;
 static dispatch_once_t zxLegacyRuntimeOnce;
 static const NSUInteger zxMaxCandidates = 2000;
 static const NSUInteger zxMaxTreeNodes = 2002;
 static const NSUInteger zxMaxDepth = 16;
+
+static int zxEnsureApplicationAccessibilityEnabled(BOOL forceEnable)
+{
+    ZXAppAXEnabled getEnabled = zxAppAXEnabled;
+    ZXAppAXSetEnabled setEnabled = zxAppAXSetEnabled;
+    if (!setEnabled) return -1;
+    Boolean current = getEnabled ? getEnabled() : false;
+    if (forceEnable || !current) {
+        setEnabled(true);
+        current = getEnabled ? getEnabled() : true;
+    }
+    return current ? 1 : 0;
+}
+
+static float zxLegacyMessagingTimeout(NSTimeInterval budget)
+{
+    return (float)fmin(1.5, fmax(0.5, budget * 0.4));
+}
 
 static NSString *zxString(CFTypeRef value)
 {
@@ -366,7 +389,7 @@ static NSDictionary *zxNode(CFTypeRef application, NSUInteger depth, NSUInteger 
 
 static BOOL zxIsLivePID(pid_t pid)
 {
-    if (pid <= 0) return NO;
+    if (pid <= 0 || pid > 99999) return NO;
     return kill(pid, 0) == 0 || errno == EPERM;
 }
 
@@ -395,6 +418,8 @@ static void zxInitializeLegacyRuntime(void)
 {
     void *frontBoard = dlopen("/System/Library/PrivateFrameworks/AXFrontBoardUtils.framework/AXFrontBoardUtils", RTLD_LAZY);
     if (frontBoard) zxFocusedPID = (ZXFocusedPID)dlsym(frontBoard, "AXFrontBoardFocusedAppPID");
+    zxAppAXEnabled = (ZXAppAXEnabled)dlsym(RTLD_DEFAULT, "_AXSApplicationAccessibilityEnabled");
+    zxAppAXSetEnabled = (ZXAppAXSetEnabled)dlsym(RTLD_DEFAULT, "_AXSApplicationAccessibilitySetEnabled");
     // The successful FrontBoard handle stays open for the lifetime of its symbol.
     const char *frameworks[] = {
         "/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime",
@@ -435,17 +460,22 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
     dispatch_once(&zxLegacyRuntimeOnce, ^{ zxInitializeLegacyRuntime(); });
     ZXFocusedPID focusedPID = zxFocusedPID;
     __block pid_t pid = 0;
+    __block NSString *pidSource = @"none";
+    __block BOOL preferFrontMost = NO;
     __block double foregroundEnteredAt = 0;
     void (^readForegroundPID)(void) = ^{
         if (clientClosed()) { foregroundEnteredAt = zxAXQueueMonotonicSeconds(); return; }
         foregroundEnteredAt = zxAXQueueMonotonicSeconds();
-        pid = focusedPID ? focusedPID() : 0;
+        pid = (!preferFrontMost && focusedPID) ? focusedPID() : 0;
+        pidSource = @"focused";
         if (!zxIsLivePID(pid)) {
             id app = getFrontMostApplication();
             pid = zxPIDFromObject(app);
+            pidSource = @"frontmost";
             if (!pid && [app respondsToSelector:@selector(processState)]) {
                 id state = ((id (*)(id, SEL))objc_msgSend)(app, @selector(processState));
                 pid = zxPIDFromObject(state);
+                pidSource = @"processState";
             }
             NSString *bundleID = nil;
             if ([app respondsToSelector:@selector(bundleIdentifier)]) {
@@ -453,6 +483,7 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
             }
             if (!zxIsLivePID(pid) && (!app || [bundleID isEqualToString:@"com.apple.springboard"])) {
                 pid = getpid();
+                pidSource = @"springboard";
             }
         }
     };
@@ -493,6 +524,7 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
                 failure = @"AX foreground PID unavailable";
                 return;
             }
+            int axState = zxEnsureApplicationAccessibilityEnabled(attempt > 0);
             if (associate) {
                 associate(getpid(), pid, 1);
                 associate(pid, getpid(), 1);
@@ -505,25 +537,36 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
                 failure = @"AX application element unavailable";
                 return;
             }
-            if (setTimeout) setTimeout(application, 0.5f);
+            if (setTimeout) setTimeout(application, zxLegacyMessagingTimeout(budget));
             sourceCounts = [@{@"2095": [NSNull null], @"3015": [NSNull null]} mutableCopy];
             tree = zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts);
             if (count <= 1) {
-                NSMutableArray *details = [NSMutableArray array];
-                const uint32_t numericIDs[] = {3015, 3025, 3022, 3029, 3031, 3032, 5001};
-                CFAbsoluteTime diagnosticDeadline = CFAbsoluteTimeGetCurrent() + 2.0;
-                for (NSUInteger i = 0; i < sizeof(numericIDs) / sizeof(numericIDs[0]) &&
-                                       CFAbsoluteTimeGetCurrent() < diagnosticDeadline; ++i) {
-                    CFTypeRef value = NULL;
-                    if (zxSetRequestingClient) zxSetRequestingClient(2);
-                    int32_t status = zxCopyAttribute(application, (CFStringRef)(uintptr_t)numericIDs[i], &value);
-                    CFIndex size = value && CFGetTypeID(value) == CFArrayGetTypeID()
-                        ? CFArrayGetCount((CFArrayRef)value) : (value ? 1 : 0);
-                    [details addObject:[NSString stringWithFormat:@"%u=%d/%ld", numericIDs[i], status, (long)size]];
-                    if (value) CFRelease(value);
+                if (attempt == 0 && [pidSource isEqualToString:@"focused"]) {
+                    preferFrontMost = YES;
                 }
-                failure = [NSString stringWithFormat:@"AX application pid=%d returned no child elements (%@)",
-                           pid, [details componentsJoinedByString:@", "]];
+                if (attempt == 3) {
+                    NSMutableArray *details = [NSMutableArray array];
+                    [details addObject:[NSString stringWithFormat:@"pidSource=%@", pidSource ?: @"none"]];
+                    [details addObject:[NSString stringWithFormat:@"axEnabled=%d", axState]];
+                    if (setTimeout) setTimeout(application, 0.25f);
+                    const uint32_t numericIDs[] = {3015, 3025, 3022, 3029, 3031, 3032, 5001};
+                    CFAbsoluteTime diagnosticDeadline = CFAbsoluteTimeGetCurrent() + 0.6;
+                    for (NSUInteger i = 0; i < sizeof(numericIDs) / sizeof(numericIDs[0]) &&
+                                           CFAbsoluteTimeGetCurrent() < diagnosticDeadline; ++i) {
+                        CFTypeRef value = NULL;
+                        if (zxSetRequestingClient) zxSetRequestingClient(2);
+                        int32_t status = zxCopyAttribute(application, (CFStringRef)(uintptr_t)numericIDs[i], &value);
+                        CFIndex size = value && CFGetTypeID(value) == CFArrayGetTypeID()
+                            ? CFArrayGetCount((CFArrayRef)value) : (value ? 1 : 0);
+                        [details addObject:[NSString stringWithFormat:@"%u=%d/%ld", numericIDs[i], status, (long)size]];
+                        if (value) CFRelease(value);
+                    }
+                    failure = [NSString stringWithFormat:@"AX application pid=%d returned no child elements (%@)",
+                               pid, [details componentsJoinedByString:@", "]];
+                } else {
+                    failure = [NSString stringWithFormat:@"AX application pid=%d returned no child elements (pidSource=%@, axEnabled=%d)",
+                               pid, pidSource ?: @"none", axState];
+                }
             }
             CFRelease(application);
         };

@@ -120,7 +120,8 @@ static CFTypeRef zxVisibleCopy(ZXVisibleCapture *capture, CFTypeRef element, uin
     }
     if (capture.requestingClient) capture.requestingClient(2);
     if (capture.setTimeout) {
-        float seconds = (float)fmin(0.5, fmax(0.001, capture.deadline - ZX_VISIBLE_NOW()));
+        double maxTimeout = (attribute == 2095 || attribute == 3015) ? 1.2 : 0.5;
+        float seconds = (float)fmin(maxTimeout, fmax(0.001, capture.deadline - ZX_VISIBLE_NOW()));
         capture.diagnostics[@"lastMessagingTimeoutSeconds"] = @(seconds);
         int32_t timeoutStatus = capture.setTimeout(element, seconds);
         if (timeoutStatus) zxVisibleIssue(capture, 205, @"messaging-timeout", @(attribute), @(timeoutStatus), index, nil);
@@ -371,12 +372,23 @@ NSData *zxCopyAccessibilityVisible2095WithBudget(NSTimeInterval budget, NSError 
                 capture.diagnostics[@"messagingTimeoutAvailable"] = @(capture.setTimeout != NULL);
                 capture.stage = @"client-configure";
                 if (!zxVisibleWithinBudget(capture)) { zxVisibleFail(capture, 108, @"client-configure", nil, nil, -1, @"Budget exhausted before AX client configuration"); return; }
+                ZXAppAXEnabled appAXEnabled = (ZXAppAXEnabled)zxVisibleResolve(handles, "_AXSApplicationAccessibilityEnabled");
+                ZXAppAXSetEnabled appAXSetEnabled = (ZXAppAXSetEnabled)zxVisibleResolve(handles, "_AXSApplicationAccessibilitySetEnabled");
+                int appAXState = -1;
+                if (appAXSetEnabled) {
+                    Boolean current = appAXEnabled ? appAXEnabled() : false;
+                    if (!current) {
+                        appAXSetEnabled(true);
+                        current = appAXEnabled ? appAXEnabled() : true;
+                    }
+                    appAXState = current ? 1 : 0;
+                }
                 if (capture.associate) {
                     capture.associate(getpid(), capture.pid, 1); capture.associate(capture.pid, getpid(), 1);
                     capture.associate(getpid(), capture.pid, 0); capture.associate(capture.pid, getpid(), 0);
                 }
                 if (capture.requestingClient) capture.requestingClient(2);
-                zxVisibleCheckpoint(capture, @"client-configure", @"ok", @{@"associateInvoked": @(capture.associate != NULL), @"requestingClientInvoked": @(capture.requestingClient != NULL)});
+                zxVisibleCheckpoint(capture, @"client-configure", @"ok", @{@"associateInvoked": @(capture.associate != NULL), @"requestingClientInvoked": @(capture.requestingClient != NULL), @"appAccessibilityEnabled": @(appAXState)});
                 capture.stage = @"application-create";
                 if (!zxVisibleWithinBudget(capture)) { zxVisibleFail(capture, 108, @"application-create", nil, nil, -1, @"Budget exhausted before application creation"); return; }
                 application = capture.create(capture.pid);

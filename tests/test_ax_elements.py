@@ -119,7 +119,7 @@ class AXProtocolTests(unittest.TestCase):
         self.assertIn("(CFStringRef)(uintptr_t)numericIDs[i]", source)
         self.assertIn("if (zxSetRequestingClient) zxSetRequestingClient(2);", source)
         self.assertIn('stringWithFormat:@"%u=%d/%ld"', source)
-        self.assertIn("if (setTimeout) setTimeout(application, 0.5f);", source)
+        self.assertIn("if (setTimeout) setTimeout(application, zxLegacyMessagingTimeout(budget));", source)
         self.assertIn("if (value) CFRelease(value);", source)
 
     def test_numeric_candidates_preserve_real_duplicate_controls(self):
@@ -128,7 +128,7 @@ class AXProtocolTests(unittest.TestCase):
         self.assertIn("static const NSUInteger zxMaxCandidates = 2000;", source)
         self.assertIn('@"candidateCount": @(candidateCount)', source)
         self.assertIn('@"limitReached": @(limitReached)', source)
-        self.assertIn("if (setTimeout) setTimeout(application, 0.5f);", source)
+        self.assertIn("if (setTimeout) setTimeout(application, zxLegacyMessagingTimeout(budget));", source)
         for attribute in (2001, 2003, 2006, 5003, 5019):
             self.assertIn(f"zxNumericAttribute(element, {attribute})" if attribute in (2003, 5003)
                           else f"zxNumericString(element, {attribute})", source)

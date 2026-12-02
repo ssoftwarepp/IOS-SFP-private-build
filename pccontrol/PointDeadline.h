@@ -19,6 +19,6 @@ static inline float zxPointTimeoutSeconds(uint64_t start, uint64_t now) {
     const uint64_t work = zxPointTotalNS - zxPointReserveNS;
     if (elapsed >= work || work - elapsed <= 25000000ULL) return 0;
     const double seconds = (work - elapsed - 20000000ULL) / 1000000000.0;
-    return (float)fmin(0.5, seconds);
+    return (float)fmin(1.0, seconds);
 }
 #endif

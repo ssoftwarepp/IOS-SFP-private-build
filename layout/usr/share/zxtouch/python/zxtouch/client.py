@@ -746,9 +746,15 @@ class zxtouch:
             print("[hy_flow] find_node elapsedMs={:.1f} mode={} count=None candidateCount=None limitReached=None budgetMs=None requestedBudgetMs={} error={}".format(
                 (time.perf_counter() - started) * 1000, mode, budget_ms, type(error).__name__), flush=True)
             raise
-        print("[hy_flow] find_node elapsedMs={:.1f} mode={} count={} candidateCount={} limitReached={} budgetMs={} requestedBudgetMs={}".format(
-            (time.perf_counter() - started) * 1000, mode, tree.get("count"),
-            tree.get("candidateCount"), tree.get("limitReached"), tree.get("budgetMs"), budget_ms), flush=True)
+        ax_error = tree.get("axError")
+        if ax_error:
+            print("[hy_flow] find_node elapsedMs={:.1f} mode={} count={} candidateCount={} limitReached={} budgetMs={} requestedBudgetMs={} axError={}".format(
+                (time.perf_counter() - started) * 1000, mode, tree.get("count"),
+                tree.get("candidateCount"), tree.get("limitReached"), tree.get("budgetMs"), budget_ms, ax_error), flush=True)
+        else:
+            print("[hy_flow] find_node elapsedMs={:.1f} mode={} count={} candidateCount={} limitReached={} budgetMs={} requestedBudgetMs={}".format(
+                (time.perf_counter() - started) * 1000, mode, tree.get("count"),
+                tree.get("candidateCount"), tree.get("limitReached"), tree.get("budgetMs"), budget_ms), flush=True)
         return tree
 
     def _get_element_tree(self, budget_ms, mode):
@@ -760,7 +766,7 @@ class zxtouch:
         if not fields or fields[0] != b"0":
             detail = fields[1].decode("utf-8", errors="replace") if len(fields) > 1 else "unknown error"
             if mode == "legacy" and detail.startswith("ZXTouchAX: 3: AX application pid=") and " returned no child elements" in detail:
-                return {"count": 0, "root": {"role": "AXApplication", "children": []}}
+                return {"count": 0, "axError": detail, "root": {"role": "AXApplication", "children": []}}
             raise RuntimeError("ZXTouch AX hierarchy failed: {}".format(detail))
         if len(fields) != 3 or fields[1] != b"application/json":
             raise RuntimeError("Malformed ZXTouch AX hierarchy response header")
