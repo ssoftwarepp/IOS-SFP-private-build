@@ -18,6 +18,15 @@ IOS-SFP 是独立维护的 ZXTouch iOS rootless/roothide 中文分支：在触�
 
 ## 目前进度
 
+### v14 手机端原生灰度找图 + 手机层区域截图裁剪（2026-12-02，版本 `1.0.2-sfp19-graycrop20261202`）
+
+- **手机端原生灰度找图（任务 33 + `device.match_templates(..., gray=True)`）**：
+  - `MaskedTemplateMatch.mm` 新增可选 `gray` 布尔参数（默认 `false`），启用后按 BT.601 亮度（`0.299R + 0.587G + 0.114B`）做单通道灰度滑窗匹配，继续保留透明 PNG 与 `masks` 的 Alpha=255 掩模、区域 `region` 与多倍率语义；
+  - Python SDK `device.match_templates(..., gray=False)` 与 HTTP `POST /api/image/matches` 同步透传 `gray`，返回结果附带 `"gray"` 字段。
+- **手机层截图区域裁剪（任务 30 + `device.screenshot(region=...)`）**：
+  - `Task.xm` 的 `TASK_SCREENSHOT = 30` 新增可选参数 `30<x>;;<y>;;<width>;;<height>\r\n`（物理像素，保留无参 `30\r\n` 全屏兼容），在手机原生层完成方向校正后直接用 `CGImageCreateWithImageInRect` 裁剪，仅对局部小图做 PNG 编码并回传；
+  - Python SDK 新增 `device.screenshot(timeout=15, *, region=None)`，HTTP `GET /api/screenshot` 同步支持可选 `x` / `y` / `width` / `height` 查询参数。
+
 ### v13 AX 属性范围与额外探测参数化 + 控制台/日志页稳定性修复（2026-12-02，版本 `1.0.2-sfp18-axparams20261202`）
 
 - **AX 节点属性来源可配置（`attrScope`）**：支持 `numeric`（默认，仅读 iOS 数字属性 `2001/2003/2006/5003/5019/2021/2123` 或 `2003/2007/2004/2001/2006/2002`，单节点 IPC 显著降低）、`string`（仅读 `AX*` 字符串属性）与 `both`（数字 + 字符串全量读取），对单个节点的长文本增加 4096 字符截断保护。

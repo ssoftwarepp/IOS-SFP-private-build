@@ -73,7 +73,7 @@
 
 ### `GET /api/screenshot`
 
-无其他参数。成功 HTTP 200，`Content-Type: image/png`，body 为 PNG 二进制截图；底层失败 HTTP 502 错误 JSON。截图尺寸就是后续图色 ROI 的物理像素边界。源：`DashboardTools.inc:1-8`。
+默认无其他参数返回整屏；支持可选裁剪查询参数 `x`、`y`、`width`、`height`（四个整数必须同时提供，`x,y>=0`、`width,height>0`、范围 `0..10000`，单位截图物理像素），在手机端方向校正后裁剪再编码。成功 HTTP 200，`Content-Type: image/png`，body 为 PNG 二进制截图；参数非法 HTTP 400、底层或越界失败 HTTP 502 错误 JSON。整屏截图尺寸就是后续图色 ROI 的物理像素边界。源：`DashboardTools.inc:1-31`。
 
 ### `GET /api/ax/tree`、`POST /api/ax/point`、`POST /api/ax/tap`
 
@@ -110,8 +110,9 @@ JSON 请求的每个参数如下：
 | `minScale` | 可选 number，默认 1 | 起始模板倍率，范围 `0.25..3`，不大于 `maxScale`。 |
 | `maxScale` | 可选 number，默认 1 | 结束模板倍率，范围 `0.25..3`，不小于 `minScale`。 |
 | `steps` | 可选整数，默认 1 | 从最小到最大倍率采样的尺度数，`1..9`；为 1 时仅使用 `minScale`。 |
+| `gray` | 可选 boolean，默认 `false` | 设为 `true` 时按 BT.601 亮度（`0.299R + 0.587G + 0.114B`）执行单通道灰度匹配，仍保留透明 PNG / `masks` 的 Alpha=255 掩模语义。 |
 
-成功 `{"ok":true,"result":{"matches":[{"index":0,"x":120,"y":240,"width":48,"height":48,"scale":1.0,"score":0.97}],"count":1,"width":750,"height":1334}}`：`x/y/width/height` 和顶层 `width/height` 都是截图物理像素的 **number**；`score` 为 0..1，`scale` 是模板倍率，`count` 等于 `matches` 数量。HTTP 层检查类型和文件，数值范围由设备端校验；输入 HTTP 400、文件缺失 404、底层匹配失败 502。**此接口是原生 RGB 找图，没有 `gray` 参数**；Python OpenCV 的 `gray` 是另一套实现。源：`AdvancedTools.inc:42-104`、`MaskedTemplateMatch.mm:41-204`。
+成功 `{"ok":true,"result":{"matches":[{"index":0,"x":120,"y":240,"width":48,"height":48,"scale":1.0,"score":0.97}],"count":1,"width":750,"height":1334,"gray":false}}`：`x/y/width/height` 和顶层 `width/height` 都是截图物理像素的 **number**；`score` 为 0..1，`scale` 是模板倍率，`count` 等于 `matches` 数量，`gray` 指示本次是否使用灰度匹配。HTTP 层检查类型和文件，数值范围由设备端校验；输入 HTTP 400、文件缺失 404、底层匹配失败 502。源：`AdvancedTools.inc:42-115`、`MaskedTemplateMatch.mm:41-250`。
 
 ### `POST /api/ocr`
 
@@ -137,10 +138,10 @@ curl -X POST "http://$DEVICE_IP:8080/api/ocr?token=$PAIR_TOKEN" -H 'Content-Type
 
 | 任务 | 请求参数 | 成功响应 |
 | --- | --- | --- |
-| 30 截图 | 无；发送 `30\r\n` | `0;;image/png;;N\r\n` + 精确 `N` 字节 PNG。 |
+| 30 截图 | 无（全屏，发送 `30\r\n`）；或可选 `<x>;;<y>;;<width>;;<height>`（物理像素非负整数，`width>0, height>0`，在手机端方向校正后用 `CGImageCreateWithImageInRect` 裁剪再编码） | `0;;image/png;;N\r\n` + 精确 `N` 字节 PNG；越界或非法坐标返回 `-1;;原因\r\n`。 |
 | 31 平面元素 | 无；手机端 ios-mcp 服务需响应 | `0;;application/json;;N\r\n` + `N` 字节 JSON-RPC 结果；客户端解出 `elements` 平面数组。 |
 | 32 AX 树 | `<budgetMs>;;<mode>[;;<attrScope>[;;<probeCounts>]]`；其中 `budgetMs` 100..30000（默认 3000），`mode` 为 `legacy`/`visible2095`（默认 `legacy`），`attrScope` 为 `numeric`/`string`/`both`（默认 `numeric`），`probeCounts` 为 `0`/`1`（默认 `0`）；兼容 1–2 段老请求 | `0;;application/json;;N\r\n` + `N` 字节 `{pid,mode,attrScope,probeCounts,count,candidateCount,sourceCounts,budgetMs,limitReached,root}`。 |
-| 33 原生多图 | 一个参数：UTF-8 JSON 的 Base64 文本，键 `templates` 为 1..12 个设备端 PNG **绝对路径**；其余键 `masks`、`screenshot`（设备端 PNG 绝对路径）、`region`、`threshold`、`maxResults`、`minScale`、`maxScale`、`steps` 同 HTTP 多图参数；`masks` 与模板等长且允许 `null` | `0;;application/json;;N\r\n` + `N` 字节 JSON `{matches,count,width,height}`。 |
+| 33 原生多图 | 一个参数：UTF-8 JSON 的 Base64 文本，键 `templates` 为 1..12 个设备端 PNG **绝对路径**；其余键 `masks`、`screenshot`（设备端 PNG 绝对路径）、`region`、`threshold`、`maxResults`、`minScale`、`maxScale`、`steps`、`gray`（可选 boolean，默认 `false`）同 HTTP 多图参数；`masks` 与模板等长且允许 `null` | `0;;application/json;;N\r\n` + `N` 字节 JSON `{matches,count,width,height,gray}`。 |
 | 34 AX 坐标命中 | 一个参数：Base64(UTF-8 JSON `{"x":逻辑点,"y":逻辑点}`) | `0;;application/json;;N\r\n` + `N` 字节 JSON `{pid,x,y,element}`。 |
 | 35 结束进程 | 一个参数：应用 Bundle ID（不得含 `;;` 和控制字符）；例如 `35com.apple.Preferences\r\n` | `0;;N\r\n`，`N=1` 为确认退出，或运行态不可读但终止请求已发出；`N=0` 为已安装且确认未运行；失败 `-1;;原因\r\n`。 |
 | 42 已安装应用 | 无 | `0;;application/json;;N\r\n` + JSON `{apps:[{bundleId,name,type}]}`，包含系统与用户安装应用。 |
@@ -238,11 +239,11 @@ with urlopen(request, timeout=10) as response:
 
 ### 5.3 截图、图色与原生找图
 
-- `screenshot()`：**截取当前设备屏幕**；无参数，返回原始 **PNG bytes**；头格式/类型/长度错误 `RuntimeError`，连接提前关闭 `ConnectionError`。源：`client.py:58-84`。
+- `screenshot(timeout=15,*,region=None)`：**截取当前设备屏幕或指定矩形区域**，返回原始 **PNG bytes**。`region` 可选 `(x,y,width,height)` 物理像素（非负整数、`width>0, height>0`），省略时发 `30\r\n` 返回整屏；传入时发 `30<x>;;<y>;;<width>;;<height>\r\n` 在手机原生层方向校正后直接裁剪并仅编码该区域 PNG。区域非法抛 `ValueError`（不发包），头格式/类型/长度或设备越界报错抛 `RuntimeError`，连接提前关闭抛 `ConnectionError`，超时关闭连接并抛 `TimeoutError`。源：`client.py:122-170`、`Task.xm:TASK_SCREENSHOT`。
 - `pick_color(x,y)`：**读取截图指定像素的 RGB 颜色**。`x,y` 必填截图物理像素坐标；返回 `(True,{"red":str,"green":str,"blue":str})` 或 `(False,错误字符串)`。
 - `search_color(region,red_min,red_max,green_min,green_max,blue_min,blue_max,pixel_to_skip=0)`：**在指定矩形中寻找首个符合 RGB 三通道范围的像素**。`region` 必填 `(x,y,width,height)` 物理像素；`red_min/red_max`、`green_min/green_max`、`blue_min/blue_max` 分别为 R/G/B 的最小和最大通道值（0..255）；`pixel_to_skip` 为每次取样跳过的像素数，默认 0（逐像素）。找到时 `(True,{"x":str,"y":str,"red":str,"green":str,"blue":str})`；设备错误 `(False,str)`。`region` 不是四项时报 `RuntimeError`。源：`client.py:233-276`。
 - `image_match(template_path,acceptable_value=0.8,max_try_times=2,scaleRation=0.8)`：**在当前屏幕中定位一张模板并返回它的矩形**；旧任务 21。`template_path` 必填设备上单张模板路径；`acceptable_value` 通过阈值；`max_try_times` 最大尺度尝试次数；`scaleRation` 每轮模板缩放倍率（拼写是源码原名）。成功 `(True,{x:str,y:str,width:str,height:str})`；失败 `(False,str)`。与任务 33 的分数、ROI、掩模能力不同。源：`client.py:202-218`。
-- `match_templates(templates,*,masks=None,region=None,threshold=0.85,max_results=30,min_scale=1,max_scale=1,steps=1)`：**在手机端对当前屏幕做多模板、多倍率、可掩模找图**；只抓当前屏，不使用网页。`templates` 必填 1..12 项设备端 PNG **绝对路径**；`masks` 可选对应掩模路径或 `None`，数组须等长；`region` 可选四项像素 ROI，默认全图；负起点按 0 截断，右/下边界截到截图尺寸，最终区域须非空；`threshold` 范围 `(0,1]`；`max_results` 1..100；`min_scale/max_scale` 倍率范围 0.25..3；`steps` 1..9。返回 JSON 解码后的 `{matches,count,width,height}` 字典，结果字段与 HTTP 多图相同；协议/底层错误抛 `RuntimeError`，短包 `ConnectionError`。本地参数由服务端最终校验。源：`client.py:503-533`。
+- `match_templates(templates,*,masks=None,region=None,threshold=0.85,max_results=30,min_scale=1,max_scale=1,steps=1,gray=False,timeout=15)`：**在手机端对当前屏幕做多模板、多倍率、可掩模找图**；只抓当前屏，不使用网页。`templates` 必填 1..12 项设备端 PNG **绝对路径**；`masks` 可选对应掩模路径或 `None`，数组须等长；`region` 可选四项像素 ROI，默认全图；负起点按 0 截断，右/下边界截到截图尺寸，最终区域须非空；`threshold` 范围 `(0,1]`；`max_results` 1..100；`min_scale/max_scale` 倍率范围 0.25..3；`steps` 1..9；`gray` 可选布尔值，默认 `False`（RGB 三通道匹配），设为 `True` 时在手机原生层按 BT.601 单通道灰度匹配且继续支持透明 PNG / `masks`（非布尔值抛 `ValueError`）。返回 JSON 解码后的 `{matches,count,width,height,gray}` 字典，结果字段与 HTTP 多图相同；协议/底层错误抛 `RuntimeError`，短包 `ConnectionError`。本地参数由服务端最终校验。源：`client.py:754-782`。
 
 ### 5.4 AX 与 OCR
 

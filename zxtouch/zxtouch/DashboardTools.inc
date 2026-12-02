@@ -2,7 +2,31 @@
         ZXRemoteDashboardServer *owner = weakSelf;
         if (!owner || ![owner requestIsAuthorized:request]) return [owner unauthorizedResponse];
         NSString *error = nil;
-        NSData *image = [owner framedSocketCommand:@"30" mime:@"image/png" error:&error];
+        NSString *qx = request.query[@"x"];
+        NSString *qy = request.query[@"y"];
+        NSString *qw = request.query[@"width"];
+        NSString *qh = request.query[@"height"];
+        NSData *image = nil;
+        if (qx || qy || qw || qh) {
+            if (![qx isKindOfClass:[NSString class]] || ![qy isKindOfClass:[NSString class]] ||
+                ![qw isKindOfClass:[NSString class]] || ![qh isKindOfClass:[NSString class]])
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪区域必须同时提供 x、y、width、height" } status:400];
+            NSArray<NSString *> *raw = @[qx, qy, qw, qh];
+            NSInteger vals[4] = {0, 0, 0, 0};
+            for (NSUInteger i = 0; i < 4; i++) {
+                NSScanner *scanner = [NSScanner scannerWithString:raw[i]];
+                if (![scanner scanInteger:&vals[i]] || !scanner.isAtEnd)
+                    return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪坐标必须为整数" } status:400];
+            }
+            if (vals[0] < 0 || vals[1] < 0 || vals[2] <= 0 || vals[3] <= 0 ||
+                vals[0] > 10000 || vals[1] > 10000 || vals[2] > 10000 || vals[3] > 10000)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪坐标超出范围" } status:400];
+            NSString *command = [NSString stringWithFormat:@"30%ld;;%ld;;%ld;;%ld",
+                                 (long)vals[0], (long)vals[1], (long)vals[2], (long)vals[3]];
+            image = [owner framedSocketCommand:command mime:@"image/png" error:&error];
+        } else {
+            image = [owner framedSocketCommand:@"30" mime:@"image/png" error:&error];
+        }
         if (!image) return [owner jsonResponse:@{ @"ok": @NO, @"error": error ?: @"截图失败" } status:502];
         return [GCDWebServerDataResponse responseWithData:image contentType:@"image/png"];
     }];

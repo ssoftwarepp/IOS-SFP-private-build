@@ -700,9 +700,35 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
             }
 
             CGImageRef screenshot = NULL;
+            CGImageRef croppedCG = NULL;
             BOOL responseHeaderSent = NO;
 
             @try {
+                BOOL hasRegion = NO;
+                NSInteger rx = 0, ry = 0, rw = 0, rh = 0;
+                if (eventData && eventData[0] != '\0') {
+                    NSString *regionText = [NSString stringWithUTF8String:(const char *)eventData];
+                    NSArray<NSString *> *parts = [regionText componentsSeparatedByString:@";;"];
+                    if (parts.count != 4) {
+                        notifyClient((UInt8 *)"-1;;Screenshot region must be x;;y;;width;;height\r\n", writeStreamRef);
+                        return;
+                    }
+                    NSInteger vals[4] = {0, 0, 0, 0};
+                    for (NSUInteger i = 0; i < 4; i++) {
+                        NSScanner *scanner = [NSScanner scannerWithString:parts[i]];
+                        if (![scanner scanInteger:&vals[i]] || !scanner.isAtEnd) {
+                            notifyClient((UInt8 *)"-1;;Screenshot region coordinates must be integers\r\n", writeStreamRef);
+                            return;
+                        }
+                    }
+                    rx = vals[0]; ry = vals[1]; rw = vals[2]; rh = vals[3];
+                    if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 || rx > 10000 || ry > 10000 || rw > 10000 || rh > 10000) {
+                        notifyClient((UInt8 *)"-1;;Screenshot region coordinates out of range\r\n", writeStreamRef);
+                        return;
+                    }
+                    hasRegion = YES;
+                }
+
                 screenshot = [Screen createScreenShotCGImageRef];
                 if (!screenshot) {
                     notifyClient((UInt8 *)"-1;;Unable to capture screenshot\r\n", writeStreamRef);
@@ -738,6 +764,30 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                     image = orientedImage;
                 }
 
+                if (hasRegion) {
+                    CGImageRef orientedCG = image.CGImage;
+                    if (!orientedCG) {
+                        notifyClient((UInt8 *)"-1;;Unable to crop screenshot\r\n", writeStreamRef);
+                        return;
+                    }
+                    size_t imgW = CGImageGetWidth(orientedCG);
+                    size_t imgH = CGImageGetHeight(orientedCG);
+                    if ((size_t)rx >= imgW || (size_t)ry >= imgH ||
+                        (size_t)rx + (size_t)rw > imgW || (size_t)ry + (size_t)rh > imgH) {
+                        notifyClient((UInt8 *)"-1;;Screenshot region outside screen bounds\r\n", writeStreamRef);
+                        return;
+                    }
+                    CGRect cropRect = CGRectMake((CGFloat)rx, (CGFloat)ry, (CGFloat)rw, (CGFloat)rh);
+                    croppedCG = CGImageCreateWithImageInRect(orientedCG, cropRect);
+                    if (!croppedCG) {
+                        notifyClient((UInt8 *)"-1;;Unable to crop screenshot\r\n", writeStreamRef);
+                        return;
+                    }
+                    image = [UIImage imageWithCGImage:croppedCG
+                                                scale:[Screen getScale]
+                                          orientation:UIImageOrientationUp];
+                }
+
                 NSData *pngData = image ? UIImagePNGRepresentation(image) : nil;
                 if (!pngData || [pngData length] == 0) {
                     notifyClient((UInt8 *)"-1;;Unable to encode screenshot as PNG\r\n", writeStreamRef);
@@ -767,6 +817,9 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 }
             }
             @finally {
+                if (croppedCG) {
+                    CGImageRelease(croppedCG);
+                }
                 if (screenshot) {
                     CGImageRelease(screenshot);
                 }

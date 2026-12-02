@@ -1,8 +1,10 @@
 import os
 import sys
+from pathlib import Path
 import unittest
 
 
+ROOT = Path(__file__).resolve().parent.parent
 PYTHON_CLIENT_ROOT = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "..", "layout", "usr", "share", "zxtouch", "python")
 )
@@ -127,6 +129,32 @@ class ScreenshotProtocolTests(unittest.TestCase):
                 ),
             ],
         )
+
+    def test_region_screenshot_wire_format_and_validation(self):
+        png = b"\x89PNG\r\n\x1a\ncropped-region\x00\x01"
+        device = make_device([b"0;;image/png;;%d\r\n" % len(png), png])
+        self.assertEqual(device.screenshot(region=(40, 120, 300, 200)), png)
+        self.assertEqual(
+            device.s.sent,
+            [datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT, 40, 120, 300, 200)],
+        )
+
+        bad_dev = make_device([])
+        for bad in ((1, 2, 3), (-1, 0, 10, 10), (0, 0, 0, 10), (0, 0, 10, -5),
+                    (True, 0, 10, 10), (0, 0, 10001, 10), (float("nan"), 0, 10, 10)):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    bad_dev.screenshot(region=bad)
+        self.assertEqual(bad_dev.s.sent, [])
+
+    def test_native_region_crop_and_http_route_contracts(self):
+        task_xm = (ROOT / "pccontrol" / "Task.xm").read_text(encoding="utf-8")
+        dash = (ROOT / "zxtouch" / "zxtouch" / "DashboardTools.inc").read_text(encoding="utf-8")
+        self.assertIn("CGImageCreateWithImageInRect(orientedCG, cropRect)", task_xm)
+        self.assertIn("Screenshot region outside screen bounds", task_xm)
+        self.assertIn("CGImageRelease(croppedCG);", task_xm)
+        self.assertIn('request.query[@"x"]', dash)
+        self.assertIn('30%ld;;%ld;;%ld;;%ld', dash)
 
 
 if __name__ == "__main__":

@@ -25,6 +25,28 @@ static unsigned char *zxRGBA(CGImageRef image, size_t *width, size_t *height) {
     return pixels;
 }
 
+// Convert top-left RGBA bitmap into BT.601 luminance (matches OpenCV COLOR_RGB2GRAY).
+static unsigned char *zxGray(const unsigned char *rgba, size_t count, BOOL unpremultiply) {
+    unsigned char *luma = (unsigned char *)malloc(count);
+    if (!luma) return NULL;
+    for (size_t p = 0; p < count; p++) {
+        size_t i = p * 4;
+        double r = rgba[i], g = rgba[i + 1], b = rgba[i + 2];
+        if (unpremultiply) {
+            unsigned char alpha = rgba[i + 3];
+            if (alpha > 0 && alpha < 255) {
+                double inv = 255.0 / alpha;
+                r = MIN(255.0, r * inv);
+                g = MIN(255.0, g * inv);
+                b = MIN(255.0, b * inv);
+            }
+        }
+        long y = llround(0.299 * r + 0.587 * g + 0.114 * b);
+        luma[p] = (unsigned char)(y < 0 ? 0 : (y > 255 ? 255 : y));
+    }
+    return luma;
+}
+
 static BOOL zxOverlap(NSDictionary *a, NSDictionary *b) {
     double x = MAX([a[@"x"] doubleValue], [b[@"x"] doubleValue]);
     double y = MAX([a[@"y"] doubleValue], [b[@"y"] doubleValue]);
@@ -54,6 +76,15 @@ NSData *zxMaskedTemplateMatches(NSDictionary *request, NSError **error) {
     int steps = request[@"steps"] ? [request[@"steps"] intValue] : 1;
     double minScale = request[@"minScale"] ? [request[@"minScale"] doubleValue] : 1;
     double maxScale = request[@"maxScale"] ? [request[@"maxScale"] doubleValue] : 1;
+    BOOL gray = NO;
+    id grayValue = request[@"gray"];
+    if (grayValue && grayValue != [NSNull null]) {
+        if (![grayValue isKindOfClass:[NSNumber class]]) {
+            if (error) *error = zxMatchError(@"gray must be boolean");
+            return nil;
+        }
+        gray = [grayValue boolValue];
+    }
     if (!isfinite(threshold) || threshold <= 0 || threshold > 1 || limit < 1 || limit > 100 ||
         steps < 1 || steps > 9 || !isfinite(minScale) || !isfinite(maxScale) ||
         minScale < .25 || maxScale > 3 || minScale > maxScale) {
@@ -82,29 +113,31 @@ NSData *zxMaskedTemplateMatches(NSDictionary *request, NSError **error) {
     size_t sw = 0, sh = 0;
     unsigned char *screen = image.CGImage ? zxRGBA(image.CGImage, &sw, &sh) : NULL;
     if (!screen) { if (error) *error = zxMatchError(@"screen bitmap unavailable"); return nil; }
+    unsigned char *screenGray = gray ? zxGray(screen, sw * sh, NO) : NULL;
+    if (gray && !screenGray) { free(screen); if (error) *error = zxMatchError(@"screen gray bitmap unavailable"); return nil; }
     int left = 0, top = 0, right = (int)sw, bottom = (int)sh;
     if (roi) {
         for (id value in roi) if (![value isKindOfClass:[NSNumber class]] || !isfinite([value doubleValue])) {
-            free(screen); if (error) *error = zxMatchError(@"region contains a non-number"); return nil;
+            free(screenGray); free(screen); if (error) *error = zxMatchError(@"region contains a non-number"); return nil;
         }
         left = MAX(0, [roi[0] intValue]); top = MAX(0, [roi[1] intValue]);
         right = MIN((int)sw, left + [roi[2] intValue]);
         bottom = MIN((int)sh, top + [roi[3] intValue]);
-        if (left >= right || top >= bottom) { free(screen); if (error) *error = zxMatchError(@"region is empty"); return nil; }
+        if (left >= right || top >= bottom) { free(screenGray); free(screen); if (error) *error = zxMatchError(@"region is empty"); return nil; }
     }
     NSMutableArray *matches = [NSMutableArray array];
     NSArray *masks = request[@"masks"];
     if (masks && (![masks isKindOfClass:[NSArray class]] || masks.count != [request[@"templates"] count])) {
         if (error) *error = zxMatchError(@"masks must match templates count");
-        free(screen); return nil;
+        free(screenGray); free(screen); return nil;
     }
     NSUInteger index = 0;
     for (id entry in request[@"templates"]) {
         if (![entry isKindOfClass:[NSString class]] || ![entry length] || ![[NSFileManager defaultManager] fileExistsAtPath:entry]) {
-            free(screen); if (error) *error = zxMatchError(@"template path does not exist"); return nil;
+            free(screenGray); free(screen); if (error) *error = zxMatchError(@"template path does not exist"); return nil;
         }
         UIImage *original = [UIImage imageWithContentsOfFile:entry];
-        if (!original.CGImage) { free(screen); if (error) *error = zxMatchError(@"template decode failed"); return nil; }
+        if (!original.CGImage) { free(screenGray); free(screen); if (error) *error = zxMatchError(@"template decode failed"); return nil; }
         for (int step = 0; step < steps; step++) {
             double factor = steps == 1 ? minScale : minScale + (maxScale - minScale) * step / (steps - 1);
             size_t width = (size_t)llround(CGImageGetWidth(original.CGImage) * factor);
@@ -125,12 +158,12 @@ NSData *zxMaskedTemplateMatches(NSDictionary *request, NSError **error) {
             id maskEntry = masks ? masks[index] : nil;
             if (maskEntry && maskEntry != [NSNull null]) {
                 if (![maskEntry isKindOfClass:[NSString class]] || ![[NSFileManager defaultManager] fileExistsAtPath:maskEntry]) {
-                    free(pattern); free(screen); if (error) *error = zxMatchError(@"mask path does not exist"); return nil;
+                    free(pattern); free(screenGray); free(screen); if (error) *error = zxMatchError(@"mask path does not exist"); return nil;
                 }
                 UIImage *maskImage = [UIImage imageWithContentsOfFile:maskEntry];
                 if (!maskImage.CGImage || CGImageGetWidth(maskImage.CGImage) != CGImageGetWidth(original.CGImage) ||
                     CGImageGetHeight(maskImage.CGImage) != CGImageGetHeight(original.CGImage)) {
-                    free(pattern); free(screen); if (error) *error = zxMatchError(@"mask dimensions differ from template"); return nil;
+                    free(pattern); free(screenGray); free(screen); if (error) *error = zxMatchError(@"mask dimensions differ from template"); return nil;
                 }
                 if (fabs(factor - 1) > .0001) {
                     UIGraphicsBeginImageContextWithOptions(CGSizeMake(width, height), NO, 1);
@@ -140,7 +173,7 @@ NSData *zxMaskedTemplateMatches(NSDictionary *request, NSError **error) {
                 }
                 mask = zxRGBA(maskImage.CGImage, &mw, &mh);
                 if (!mask || mw != tw || mh != th) {
-                    free(mask); free(pattern); free(screen); if (error) *error = zxMatchError(@"mask decode failed"); return nil;
+                    free(mask); free(pattern); free(screenGray); free(screen); if (error) *error = zxMatchError(@"mask decode failed"); return nil;
                 }
             }
             // Standard PNG alpha: opaque pixels participate, transparent pixels do not.
@@ -150,29 +183,46 @@ NSData *zxMaskedTemplateMatches(NSDictionary *request, NSError **error) {
                 if (alpha == 255) active++;
             }
             if (!active) { free(mask); free(pattern); continue; }
-            double budget = (1 - threshold) * (1 - threshold) * 255 * 255 * 3 * active;
+            unsigned char *patternGray = gray ? zxGray(pattern, tw * th, YES) : NULL;
+            if (gray && !patternGray) { free(mask); free(pattern); continue; }
+            double channels = gray ? 1.0 : 3.0;
+            double budget = (1 - threshold) * (1 - threshold) * 255 * 255 * channels * active;
             for (int y = top; y + (int)th <= bottom; y++) {
                 for (int x = left; x + (int)tw <= right; x++) {
                     double squared = 0;
-                    for (size_t yy = 0; yy < th && squared <= budget; yy++) {
-                        size_t target = ((size_t)y + yy) * sw * 4 + (size_t)x * 4;
-                        size_t source = yy * tw * 4;
-                        for (size_t xx = 0; xx < tw; xx++, target += 4, source += 4) {
-                            unsigned char alpha = pattern[source + 3];
-                            unsigned char maskAlpha = mask ? mask[source + 3] : alpha;
-                            if (maskAlpha != 255) continue;
-                            for (int channel = 0; channel < 3; channel++) {
-                                double color = alpha ? MIN(255.0, pattern[source + channel] * 255.0 / alpha) : pattern[source + channel];
-                                double difference = screen[target + channel] - color;
+                    if (gray) {
+                        for (size_t yy = 0; yy < th && squared <= budget; yy++) {
+                            size_t target = ((size_t)y + yy) * sw + (size_t)x;
+                            size_t source = yy * tw;
+                            for (size_t xx = 0; xx < tw; xx++, target++, source++) {
+                                unsigned char maskAlpha = mask ? mask[source * 4 + 3] : pattern[source * 4 + 3];
+                                if (maskAlpha != 255) continue;
+                                double difference = (double)screenGray[target] - (double)patternGray[source];
                                 squared += difference * difference;
+                                if (squared > budget) break;
                             }
-                            if (squared > budget) break;
+                        }
+                    } else {
+                        for (size_t yy = 0; yy < th && squared <= budget; yy++) {
+                            size_t target = ((size_t)y + yy) * sw * 4 + (size_t)x * 4;
+                            size_t source = yy * tw * 4;
+                            for (size_t xx = 0; xx < tw; xx++, target += 4, source += 4) {
+                                unsigned char alpha = pattern[source + 3];
+                                unsigned char maskAlpha = mask ? mask[source + 3] : alpha;
+                                if (maskAlpha != 255) continue;
+                                for (int channel = 0; channel < 3; channel++) {
+                                    double color = alpha ? MIN(255.0, pattern[source + channel] * 255.0 / alpha) : pattern[source + channel];
+                                    double difference = screen[target + channel] - color;
+                                    squared += difference * difference;
+                                }
+                                if (squared > budget) break;
+                            }
                         }
                     }
                     if (squared > budget) continue;
                     NSDictionary *hit = @{ @"index": @(index), @"x": @(x), @"y": @(y),
                                            @"width": @(tw), @"height": @(th), @"scale": @(factor),
-                                           @"score": @(MAX(0, 1 - sqrt(squared / (3 * active)) / 255.0)) };
+                                           @"score": @(MAX(0, 1 - sqrt(squared / (channels * active)) / 255.0)) };
                     BOOL dominated = NO;
                     for (NSDictionary *prior in matches) {
                         if ([prior[@"index"] isEqual:hit[@"index"]] && zxOverlap(prior, hit) &&
@@ -194,12 +244,14 @@ NSData *zxMaskedTemplateMatches(NSDictionary *request, NSError **error) {
                     if (matches.count > (NSUInteger)limit) [matches removeLastObject];
                 }
             }
+            free(patternGray);
             free(mask);
             free(pattern);
         }
         index++;
     }
+    free(screenGray);
     free(screen);
     return [NSJSONSerialization dataWithJSONObject:@{ @"matches": matches, @"count": @(matches.count),
-                                                     @"width": @(sw), @"height": @(sh) } options:0 error:error];
+                                                     @"width": @(sw), @"height": @(sh), @"gray": @(gray) } options:0 error:error];
 }

@@ -97,6 +97,12 @@
                 parameters[key] = value;
             }
         }
+        id grayValue = body[@"gray"];
+        if (grayValue && grayValue != [NSNull null]) {
+            if (![grayValue isKindOfClass:[NSNumber class]])
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"gray 参数必须是布尔值" } status:400];
+            parameters[@"gray"] = @([grayValue boolValue]);
+        }
         id region = body[@"region"];
         if (region) {
             if (![region isKindOfClass:[NSArray class]] || [region count] != 4)

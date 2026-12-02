@@ -119,13 +119,29 @@ class zxtouch:
     def _recv_response(self):
         return datahandler.decode_socket_data(self._recv_line())
 
-    def screenshot(self, timeout=15) -> bytes:
-        """Capture PNG bytes within one total deadline; never replay a timed-out capture."""
+    def screenshot(self, timeout=15, *, region=None) -> bytes:
+        """Capture PNG bytes within one total deadline; optionally crop on-device to (x, y, width, height) physical pixels."""
+        region_args = None
+        if region is not None:
+            if not isinstance(region, (list, tuple)) or len(region) != 4:
+                raise ValueError("screenshot region must be a 4-item sequence (x, y, width, height)")
+            coords = []
+            for coord in region:
+                if isinstance(coord, bool) or not isinstance(coord, (int, float)) or not math.isfinite(coord):
+                    raise ValueError("screenshot region coordinates must be finite numbers")
+                coords.append(int(coord))
+            x, y, width, height = coords
+            if x < 0 or y < 0 or width <= 0 or height <= 0 or x > 10000 or y > 10000 or width > 10000 or height > 10000:
+                raise ValueError("screenshot region coordinates out of range")
+            region_args = (x, y, width, height)
         with self._ax_deadline(timeout, operation="screenshot"):
-            return self._screenshot()
+            return self._screenshot(region=region_args)
 
-    def _screenshot(self):
-        self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT))
+    def _screenshot(self, region=None):
+        if region is None:
+            self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT))
+        else:
+            self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT, *region))
 
         header = self._recv_line()[:-2]
         fields = header.split(b";;")
@@ -752,8 +768,10 @@ class zxtouch:
             header_limit=65536, response_limit=65536))
 
     def match_templates(self, templates, *, masks=None, region=None, threshold=0.85,
-                        max_results=30, min_scale=1, max_scale=1, steps=1, timeout=15):
+                        max_results=30, min_scale=1, max_scale=1, steps=1, gray=False, timeout=15):
         """Match images on-device; mask PNG alpha 255 participates and 0 is skipped."""
+        if not isinstance(gray, bool):
+            raise ValueError("gray must be a boolean")
         payload = {"templates": [str(path) for path in templates], "threshold": threshold,
                    "maxResults": max_results, "minScale": min_scale,
                    "maxScale": max_scale, "steps": steps}
@@ -761,17 +779,19 @@ class zxtouch:
             payload["masks"] = [str(path) if path is not None else None for path in masks]
         if region is not None:
             payload["region"] = list(region)
+        if gray:
+            payload["gray"] = True
         started = time.perf_counter()
         try:
             with self._ax_deadline(timeout, operation="template match"):
                 result = self._json_query(tasktypes.TASK_MASKED_TEMPLATE_MATCH, payload)
         except Exception as error:
-            print("[hy_flow] find_image elapsedMs={:.1f} templates={} error={}".format(
-                (time.perf_counter() - started) * 1000, len(templates), type(error).__name__), flush=True)
+            print("[hy_flow] find_image elapsedMs={:.1f} templates={} gray={} error={}".format(
+                (time.perf_counter() - started) * 1000, len(templates), int(gray), type(error).__name__), flush=True)
             raise
-        print("[hy_flow] find_image elapsedMs={:.1f} templates={} matches={}".format(
+        print("[hy_flow] find_image elapsedMs={:.1f} templates={} matches={} gray={}".format(
             (time.perf_counter() - started) * 1000, len(templates),
-            len(result.get("matches") or [])), flush=True)
+            len(result.get("matches") or []), int(gray)), flush=True)
         return result
 
     def get_element_tree(self, timeout=None, budget_ms=3000, mode="legacy",
