@@ -14,6 +14,7 @@ class zxtouch:
         self._ip = str(ip)
         self.s = socket.socket()
         self._recv_buffer = bytearray()
+        self._last_frame_id = None
         self.s.connect((self._ip, 6000))
         time.sleep(0.1)
 
@@ -21,6 +22,7 @@ class zxtouch:
         """Replace the connection without retaining bytes from the previous stream."""
         self.s.close()
         self._recv_buffer.clear()
+        self._last_frame_id = None
         connection = socket.socket()
         try:
             connection.connect((self._ip, 6000))
@@ -176,6 +178,7 @@ class zxtouch:
         :param y: y coordinate
         :return: None
         """
+        self._last_frame_id = None
         if int(type) > 19:
             print("Touch index should not be greater than 19.")
         self.s.send(datahandler.format_socket_data(tasktypes.TASK_PERFORM_TOUCH,
@@ -189,6 +192,7 @@ class zxtouch:
         :param touch_list: [{"type": ?, "finger_index": ?, "x": ?, "y": ?}]
         :return: None
         """
+        self._last_frame_id = None
         event_data = ''
         for touch_event in touch_list:
             event_data += '{}{:02d}{:05d}{:05d}'.format(touch_event['type'], touch_event['finger_index'],
@@ -206,6 +210,7 @@ class zxtouch:
         result_tuple[0]: True if no error happens when executing the command on your device. False otherwise
         result_tuple[1]: error info if result_tuple[0] == False. Otherwise ""
         """
+        self._last_frame_id = None
         self.s.send(datahandler.format_socket_data(tasktypes.TASK_PROCESS_BRING_FOREGROUND, bundle_identifier))
         return self._recv_response()
 
@@ -217,6 +222,7 @@ class zxtouch:
 
     def kill_process(self, bundle_id):
         """Terminate a Bundle ID; 1 means exited or request accepted if state is unavailable, 0 means idle."""
+        self._last_frame_id = None
         self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_KILL_PROCESS, self._require_bundle_id(bundle_id)))
         success, result = self._recv_response()
         if not success:
@@ -854,31 +860,83 @@ class zxtouch:
             },
         }
 
-    def match_templates(self, templates, *, masks=None, region=None, threshold=0.85,
-                        max_results=30, min_scale=1, max_scale=1, steps=1, gray=False, timeout=15):
+    def match_templates(self, templates=None, *, masks=None, region=None, threshold=0.85,
+                        max_results=30, min_scale=1, max_scale=1, steps=1, gray=False,
+                        frame_id=None, capture_slot=None, engine=None, items=None, timeout=15):
         """Match images on-device; mask PNG alpha 255 participates and 0 is skipped."""
         if not isinstance(gray, bool):
             raise ValueError("gray must be a boolean")
-        payload = {"templates": [str(path) for path in templates], "threshold": threshold,
-                   "maxResults": max_results, "minScale": min_scale,
-                   "maxScale": max_scale, "steps": steps}
-        if masks is not None:
-            payload["masks"] = [str(path) if path is not None else None for path in masks]
+        if frame_id is not None and (isinstance(frame_id, bool) or not isinstance(frame_id, int) or frame_id <= 0):
+            raise ValueError("frame_id must be a positive integer")
+        if capture_slot is not None and capture_slot not in ("cur", "prev"):
+            raise ValueError("capture_slot must be 'cur' or 'prev'")
+        if engine is not None and engine not in ("opencv", "legacy_ssd"):
+            raise ValueError("engine must be 'opencv' or 'legacy_ssd'")
+        if items is not None:
+            if not isinstance(items, (list, tuple)) or not 1 <= len(items) <= 32:
+                raise ValueError("items must contain 1..32 entries")
+            normalized_items = []
+            for entry in items:
+                if not isinstance(entry, dict) or not entry.get("template"):
+                    raise ValueError("each item must be a dict with 'template'")
+                item_obj = {"template": str(entry["template"])}
+                if entry.get("mask") is not None:
+                    item_obj["mask"] = str(entry["mask"])
+                if entry.get("region") is not None:
+                    item_obj["region"] = list(entry["region"])
+                for py_key, wire_key in (
+                    ("threshold", "threshold"),
+                    ("max_results", "maxResults"),
+                    ("maxResults", "maxResults"),
+                    ("min_scale", "minScale"),
+                    ("minScale", "minScale"),
+                    ("max_scale", "maxScale"),
+                    ("maxScale", "maxScale"),
+                    ("steps", "steps"),
+                ):
+                    if py_key in entry and entry[py_key] is not None:
+                        item_obj[wire_key] = entry[py_key]
+                if "gray" in entry and entry["gray"] is not None:
+                    if not isinstance(entry["gray"], bool):
+                        raise ValueError("item gray must be a boolean")
+                    item_obj["gray"] = entry["gray"]
+                normalized_items.append(item_obj)
+            payload = {"items": normalized_items, "threshold": threshold,
+                       "maxResults": max_results, "minScale": min_scale,
+                       "maxScale": max_scale, "steps": steps}
+            count_for_log = len(normalized_items)
+        else:
+            if templates is None:
+                raise ValueError("templates or items must be provided")
+            payload = {"templates": [str(path) for path in templates], "threshold": threshold,
+                       "maxResults": max_results, "minScale": min_scale,
+                       "maxScale": max_scale, "steps": steps}
+            if masks is not None:
+                payload["masks"] = [str(path) if path is not None else None for path in masks]
+            count_for_log = len(templates)
         if region is not None:
             payload["region"] = list(region)
         if gray:
             payload["gray"] = True
+        if frame_id is not None:
+            payload["frameId"] = frame_id
+        if capture_slot is not None:
+            payload["captureSlot"] = capture_slot
+        if engine is not None:
+            payload["engine"] = engine
         started = time.perf_counter()
         try:
             with self._ax_deadline(timeout, operation="template match"):
                 result = self._json_query(tasktypes.TASK_MASKED_TEMPLATE_MATCH, payload)
         except Exception as error:
             print("[hy_flow] find_image elapsedMs={:.1f} templates={} gray={} error={}".format(
-                (time.perf_counter() - started) * 1000, len(templates), int(gray), type(error).__name__), flush=True)
+                (time.perf_counter() - started) * 1000, count_for_log, int(gray), type(error).__name__), flush=True)
             raise
-        print("[hy_flow] find_image elapsedMs={:.1f} templates={} matches={} gray={}".format(
-            (time.perf_counter() - started) * 1000, len(templates),
-            len(result.get("matches") or []), int(gray)), flush=True)
+        if isinstance(result, dict) and isinstance(result.get("frameId"), int):
+            self._last_frame_id = result["frameId"]
+        print("[hy_flow] find_image elapsedMs={:.1f} templates={} matches={} gray={} frameId={}".format(
+            (time.perf_counter() - started) * 1000, count_for_log,
+            len(result.get("matches") or []), int(gray), result.get("frameId")), flush=True)
         return result
 
     def get_element_tree(self, timeout=None, budget_ms=3000, mode="legacy",

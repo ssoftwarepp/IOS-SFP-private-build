@@ -1,4 +1,5 @@
 #import "PaddleOCR.h"
+#import "TemplateMatchCV.h"
 #import <Foundation/Foundation.h>
 #include <arpa/inet.h>
 #include <poll.h>
@@ -46,6 +47,7 @@ int main(int argc, char **argv) {
             }
         }).detach();
         PaddleOCR *engine = nil;
+        ZXTemplateMatchCV *matcher = nil;
         while (true) {
             @autoreleasepool {
                 uint32_t length;
@@ -57,10 +59,40 @@ int main(int argc, char **argv) {
                 NSDictionary *response;
                 try {
                     @try {
-                        id request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-                        if (![request isKindOfClass:NSDictionary.class]) throw std::runtime_error("invalid request");
-                        if (!engine) engine = [[PaddleOCR alloc] initWithResourceDirectory:resources];
-                        response = [engine recognize:request];
+                        const uint8_t *bytes = (const uint8_t *)data.bytes;
+                        if (length >= 16 && memcmp(bytes, "ZXTM", 4) == 0) {
+                            uint32_t metaLen = 0, imgW = 0, imgH = 0;
+                            memcpy(&metaLen, bytes + 4, 4); metaLen = ntohl(metaLen);
+                            memcpy(&imgW, bytes + 8, 4); imgW = ntohl(imgW);
+                            memcpy(&imgH, bytes + 12, 4); imgH = ntohl(imgH);
+                            if (16ULL + metaLen > length) throw std::runtime_error("invalid ZXTM header");
+                            NSData *metaData = [NSData dataWithBytesNoCopy:(void *)(bytes + 16)
+                                                                    length:metaLen
+                                                              freeWhenDone:NO];
+                            id request = [NSJSONSerialization JSONObjectWithData:metaData options:0 error:nil];
+                            if (![request isKindOfClass:NSDictionary.class]) throw std::runtime_error("invalid match request");
+                            size_t pixelOffset = 16 + metaLen;
+                            size_t pixelBytes = length - pixelOffset;
+                            size_t expectedBytes = (size_t)imgW * (size_t)imgH * 4ULL;
+                            if (expectedBytes > 0 && pixelBytes != expectedBytes) {
+                                throw std::runtime_error("invalid RGBA frame length");
+                            }
+                            if (!matcher) matcher = [ZXTemplateMatchCV new];
+                            response = [matcher matchRequest:request
+                                                        rgba:(expectedBytes > 0 ? (bytes + pixelOffset) : nullptr)
+                                                       width:imgW
+                                                      height:imgH];
+                        } else {
+                            id request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+                            if (![request isKindOfClass:NSDictionary.class]) throw std::runtime_error("invalid request");
+                            if ([request[@"action"] isEqualToString:@"match_templates"]) {
+                                if (!matcher) matcher = [ZXTemplateMatchCV new];
+                                response = [matcher matchRequest:request rgba:nullptr width:0 height:0];
+                            } else {
+                                if (!engine) engine = [[PaddleOCR alloc] initWithResourceDirectory:resources];
+                                response = [engine recognize:request];
+                            }
+                        }
                     } @catch (NSException *e) {
                         response = @{@"error": [@"PaddleOCR: " stringByAppendingString:e.reason ?: e.name]};
                         engine = nil;

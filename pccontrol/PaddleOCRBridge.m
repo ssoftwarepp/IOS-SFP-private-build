@@ -294,4 +294,101 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
         [_lock unlock];
     }
 }
+
+- (NSDictionary *)matchTemplatesRequest:(NSDictionary *)request
+                                   rgba:(const uint8_t *)rgba
+                                  width:(uint32_t)width
+                                 height:(uint32_t)height
+                                  error:(NSString **)error {
+    if (![request isKindOfClass:NSDictionary.class]) {
+        if (error) *error = @"MATCH_REQUEST_INVALID: request must be dictionary";
+        return nil;
+    }
+    [_lock lock];
+    @try {
+        NSString *worker = ZXOCRInstalledPath(@"/usr/libexec/zxtouch/zxtouch-ocr-worker");
+        NSString *resources = ZXOCRInstalledPath(@"/usr/share/zxtouch/paddleocr");
+        if (!zxPathLooksExecutable(worker.fileSystemRepresentation)) {
+            if (error) *error = @"MATCH_WORKER_MISSING: zxtouch-ocr-worker not installed";
+            return nil;
+        }
+        NSData *meta = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
+        if (!meta || meta.length == 0 || meta.length > 2 * 1024 * 1024) {
+            if (error) *error = @"MATCH_REQUEST_INVALID: metadata serialization failed";
+            return nil;
+        }
+        size_t pixelBytes = (rgba && width > 0 && height > 0) ? ((size_t)width * (size_t)height * 4ULL) : 0;
+        uint64_t totalLength = 16ULL + (uint64_t)meta.length + (uint64_t)pixelBytes;
+        if (totalLength > 32ULL * 1024ULL * 1024ULL) {
+            if (error) *error = @"MATCH_REQUEST_INVALID: frame exceeds 32 MiB";
+            return nil;
+        }
+        if (![self startWorker:worker resources:resources error:error]) return nil;
+
+        uint8_t header[16];
+        memcpy(header, "ZXTM", 4);
+        uint32_t netMeta = htonl((uint32_t)meta.length);
+        uint32_t netW = htonl(pixelBytes > 0 ? width : 0);
+        uint32_t netH = htonl(pixelBytes > 0 ? height : 0);
+        memcpy(header + 4, &netMeta, 4);
+        memcpy(header + 8, &netW, 4);
+        memcpy(header + 12, &netH, 4);
+
+        CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 20;
+        uint32_t netTotal = htonl((uint32_t)totalLength), responseLength = 0;
+        int systemError = 0;
+        ZXOCRTransferStatus state = ZXOCRTransfer(_socket, &netTotal, 4, YES, deadline, &systemError);
+        if (state != ZXOCRTransferOK) {
+            if (error) *error = [self failure:@"SEND_HEADER" stage:@"match total length" status:state systemError:systemError];
+            return nil;
+        }
+        state = ZXOCRTransfer(_socket, header, 16, YES, deadline, &systemError);
+        if (state != ZXOCRTransferOK) {
+            if (error) *error = [self failure:@"SEND_BODY" stage:@"ZXTM header" status:state systemError:systemError];
+            return nil;
+        }
+        state = ZXOCRTransfer(_socket, (void *)meta.bytes, meta.length, YES, deadline, &systemError);
+        if (state != ZXOCRTransferOK) {
+            if (error) *error = [self failure:@"SEND_BODY" stage:@"ZXTM metadata" status:state systemError:systemError];
+            return nil;
+        }
+        if (pixelBytes > 0) {
+            state = ZXOCRTransfer(_socket, (void *)rgba, pixelBytes, YES, deadline, &systemError);
+            if (state != ZXOCRTransferOK) {
+                if (error) *error = [self failure:@"SEND_BODY" stage:@"ZXTM RGBA pixels" status:state systemError:systemError];
+                return nil;
+            }
+        }
+        state = ZXOCRTransfer(_socket, &responseLength, 4, NO, deadline, &systemError);
+        if (state != ZXOCRTransferOK) {
+            if (error) *error = [self failure:@"RECV_HEADER" stage:@"match response length" status:state systemError:systemError];
+            return nil;
+        }
+        responseLength = ntohl(responseLength);
+        if (!responseLength || responseLength > 1024 * 1024) {
+            if (error) *error = [self failure:@"HEADER_INVALID" stage:@"match response length outside 1..1048576"
+                                              status:ZXOCRTransferIOError systemError:0];
+            return nil;
+        }
+        NSMutableData *response = [NSMutableData dataWithLength:responseLength];
+        state = ZXOCRTransfer(_socket, response.mutableBytes, responseLength, NO, deadline, &systemError);
+        if (state != ZXOCRTransferOK) {
+            if (error) *error = [self failure:@"RECV_BODY" stage:@"match response JSON" status:state systemError:systemError];
+            return nil;
+        }
+        NSDictionary *result = [NSJSONSerialization JSONObjectWithData:response options:0 error:nil];
+        if (![result isKindOfClass:NSDictionary.class]) {
+            if (error) *error = @"MATCH_RESPONSE_INVALID: invalid JSON";
+            [self resetWorker];
+            return nil;
+        }
+        if ([result[@"error"] isKindOfClass:NSString.class]) {
+            if (error) *error = result[@"error"];
+            return nil;
+        }
+        return result;
+    } @finally {
+        [_lock unlock];
+    }
+}
 @end

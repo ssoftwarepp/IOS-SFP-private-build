@@ -1,4 +1,5 @@
 #import "MaskedTemplateMatch.h"
+#import "PaddleOCRBridge.h"
 #import "Screen.h"
 #import <UIKit/UIKit.h>
 #import <math.h>
@@ -60,8 +61,105 @@ static BOOL zxOverlap(NSDictionary *a, NSDictionary *b) {
     return small > 0 && intersection / small > .45;
 }
 
+static unsigned char *zxCaptureScreenRGBA(NSString *snapshotPath, size_t *outW, size_t *outH, NSError **error) {
+    UIImage *snapshot = snapshotPath ? [UIImage imageWithContentsOfFile:snapshotPath] : nil;
+    if (snapshotPath && !snapshot.CGImage) {
+        if (error) *error = zxMatchError(@"snapshot decode failed");
+        return NULL;
+    }
+    CGImageRef screenshot = snapshotPath ? CGImageRetain(snapshot.CGImage) : [Screen createScreenShotCGImageRef];
+    if (!screenshot) {
+        if (error) *error = zxMatchError(@"screen capture failed");
+        return NULL;
+    }
+    int orientation = snapshotPath ? 1 : [Screen getScreenOrientation];
+    UIImageOrientation turn = orientation == 4 ? UIImageOrientationRight :
+                              orientation == 3 ? UIImageOrientationLeft :
+                              orientation == 2 ? UIImageOrientationDown : UIImageOrientationUp;
+    UIImage *image = [UIImage imageWithCGImage:screenshot scale:1 orientation:turn];
+    CGImageRelease(screenshot);
+    if (turn != UIImageOrientationUp) {
+        CGSize size = CGSizeMake(CGImageGetWidth(image.CGImage), CGImageGetHeight(image.CGImage));
+        if (turn == UIImageOrientationLeft || turn == UIImageOrientationRight) size = CGSizeMake(size.height, size.width);
+        UIGraphicsBeginImageContextWithOptions(size, YES, 1);
+        [image drawInRect:CGRectMake(0, 0, size.width, size.height)];
+        image = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+    }
+    size_t sw = 0, sh = 0;
+    unsigned char *screen = image.CGImage ? zxRGBA(image.CGImage, &sw, &sh) : NULL;
+    if (!screen) {
+        if (error) *error = zxMatchError(@"screen bitmap unavailable");
+        return NULL;
+    }
+    *outW = sw;
+    *outH = sh;
+    return screen;
+}
+
+static NSData *zxMaskedTemplateMatchesOpenCV(NSDictionary *request, NSError **error) {
+    BOOL hasFrameId = [request[@"frameId"] isKindOfClass:[NSNumber class]] &&
+                      [request[@"frameId"] unsignedLongLongValue] > 0;
+    NSString *captureSlot = [request[@"captureSlot"] isKindOfClass:[NSString class]] ? request[@"captureSlot"] : nil;
+    NSString *snapshotPath = [request[@"screenshot"] isKindOfClass:[NSString class]] ? request[@"screenshot"] : nil;
+    BOOL reuseCached = (hasFrameId || [captureSlot isEqualToString:@"prev"]) && !snapshotPath &&
+                       ![captureSlot isEqualToString:@"cur"];
+
+    unsigned char *screen = NULL;
+    size_t sw = 0, sh = 0;
+    if (!reuseCached) {
+        screen = zxCaptureScreenRGBA(snapshotPath, &sw, &sh, error);
+        if (!screen) return nil;
+    }
+
+    NSString *workerError = nil;
+    NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge] matchTemplatesRequest:request
+                                                                              rgba:screen
+                                                                             width:(uint32_t)sw
+                                                                            height:(uint32_t)sh
+                                                                             error:&workerError];
+    free(screen);
+    if (!result) {
+        if (error) *error = zxMatchError(workerError ?: @"opencv template match failed");
+        return nil;
+    }
+    return [NSJSONSerialization dataWithJSONObject:result options:0 error:error];
+}
+
 NSData *zxMaskedTemplateMatches(NSDictionary *request, NSError **error) {
-    if (![request isKindOfClass:[NSDictionary class]] || ![request[@"templates"] isKindOfClass:[NSArray class]] ||
+    if (![request isKindOfClass:[NSDictionary class]]) {
+        if (error) *error = zxMatchError(@"invalid template match request");
+        return nil;
+    }
+    id engineValue = request[@"engine"];
+    NSString *engine = @"opencv";
+    if (engineValue && engineValue != [NSNull null]) {
+        if (![engineValue isKindOfClass:[NSString class]]) {
+            if (error) *error = zxMatchError(@"engine must be opencv or legacy_ssd");
+            return nil;
+        }
+        engine = engineValue;
+        if (![engine isEqualToString:@"opencv"] && ![engine isEqualToString:@"legacy_ssd"]) {
+            if (error) *error = zxMatchError(@"engine must be opencv or legacy_ssd");
+            return nil;
+        }
+    }
+    if ([engine isEqualToString:@"opencv"]) {
+        NSError *cvError = nil;
+        NSData *cvData = zxMaskedTemplateMatchesOpenCV(request, &cvError);
+        if (cvData) return cvData;
+        NSString *msg = cvError.localizedDescription ?: @"";
+        // Only fall back to legacy_ssd when worker binary is absent and caller did not request OpenCV-only features.
+        BOOL canFallback = [msg hasPrefix:@"MATCH_WORKER_MISSING"] &&
+                           ![request[@"items"] isKindOfClass:[NSArray class]] &&
+                           !request[@"frameId"] && !request[@"captureSlot"];
+        if (!canFallback) {
+            if (error) *error = cvError ?: zxMatchError(@"opencv template match failed");
+            return nil;
+        }
+    }
+
+    if (![request[@"templates"] isKindOfClass:[NSArray class]] ||
         [request[@"templates"] count] == 0 || [request[@"templates"] count] > 12) {
         if (error) *error = zxMatchError(@"templates must contain 1..12 image paths");
         return nil;
@@ -253,5 +351,6 @@ NSData *zxMaskedTemplateMatches(NSDictionary *request, NSError **error) {
     free(screenGray);
     free(screen);
     return [NSJSONSerialization dataWithJSONObject:@{ @"matches": matches, @"count": @(matches.count),
-                                                     @"width": @(sw), @"height": @(sh), @"gray": @(gray) } options:0 error:error];
+                                                     @"width": @(sw), @"height": @(sh), @"gray": @(gray),
+                                                     @"engine": @"legacy_ssd" } options:0 error:error];
 }

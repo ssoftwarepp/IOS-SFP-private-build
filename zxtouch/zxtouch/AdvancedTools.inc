@@ -127,6 +127,26 @@
                 return [owner jsonResponse:@{ @"ok": @NO, @"error": @"gray 参数必须是布尔值" } status:400];
             parameters[@"gray"] = @([grayValue boolValue]);
         }
+        id engineValue = body[@"engine"];
+        if (engineValue && engineValue != [NSNull null]) {
+            if (![engineValue isKindOfClass:[NSString class]] ||
+                (![engineValue isEqualToString:@"opencv"] && ![engineValue isEqualToString:@"legacy_ssd"]))
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"engine 参数仅支持 opencv 或 legacy_ssd" } status:400];
+            parameters[@"engine"] = engineValue;
+        }
+        id frameIdValue = body[@"frameId"];
+        if (frameIdValue && frameIdValue != [NSNull null]) {
+            if (![frameIdValue isKindOfClass:[NSNumber class]] || [frameIdValue longLongValue] <= 0)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"frameId 必须是正整数" } status:400];
+            parameters[@"frameId"] = frameIdValue;
+        }
+        id slotValue = body[@"captureSlot"];
+        if (slotValue && slotValue != [NSNull null]) {
+            if (![slotValue isKindOfClass:[NSString class]] ||
+                (![slotValue isEqualToString:@"cur"] && ![slotValue isEqualToString:@"prev"]))
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"captureSlot 仅支持 cur 或 prev" } status:400];
+            parameters[@"captureSlot"] = slotValue;
+        }
         id region = body[@"region"];
         if (region) {
             if (![region isKindOfClass:[NSArray class]] || [region count] != 4)

@@ -18,6 +18,12 @@ IOS-SFP 是独立维护的 ZXTouch iOS rootless/roothide 中文分支：在触�
 
 ## 目前进度
 
+### v17 手机端原生 OpenCV 模板匹配引擎（复用 `zxtouch-ocr-worker` + 模板缓存 + `frameId` 双槽位 + 批查 `items`，2026-12-03，版本 `1.0.2-sfp22-opencvmatch20261203`）
+
+- 架构隔离：规避 `libopencv_*.a` 无 `arm64e` 切片的问题，在现有 `arm64` 常驻进程 `zxtouch-ocr-worker` 中新增 `TemplateMatchCV.mm` 与 `"ZXTM"` 二进制帧协议（零新增静态库、懒加载不触碰 ONNX、`pccontrol` 保持 `arm64 arm64e` 全机型兼容）。
+- 匹配加速：128 项 LRU 模板缓存（`stat` 校验 `mtime`+`size` 自动热更、预反预乘 BGR + 灰度 + 1/2 缩放图）、`cur`/`prev` 双槽位底图复用（`frameId` / `captureSlot`）、大 ROI 两级金字塔（1/2 灰度粗搜 Top-8 + 1x 精搜）、无透明走 `TM_CCOEFF_NORMED` + 彩色均值守卫（`<=35`）、含透明/外部 `mask` 走 `TM_CCORR_NORMED`。
+- 协议与 SDK：Task 33 默认 `engine="opencv"`（保留 `engine="legacy_ssd"` 回退），新增 `frameId`、`captureSlot`、`items`（1..32 项独立区域/阈值/灰度批查）；`zxtouch.client.match_templates` 透传上述参数并在 `touch`/`switch_to_app`/`kill_process` 自动清空 `_last_frame_id`。
+
 ### v16 修复 Task34 后台线程调用 `AXFrontBoardFocusedAppPID` 触发 SpringBoard Safe Mode（2026-12-03，版本 `1.0.2-sfp21-task34mainpid20261203`）
 
 - 根因（iPhone OS 15.8.8 `SpringBoard-2026-12-03-133419.ips`）：`AXFrontBoardFocusedAppPID` 内部调用 `-[FBSDisplayLayoutPublisher currentLayout]`，带 `dispatch_assert_queue(main_queue)` 强断言；v15 在 `com.zxtouch.task34.worker` 后台队列直接调用 `r->focused()` 触发 `EXC_BREAKPOINT (SIGTRAP)` 进入 Safe Mode。
