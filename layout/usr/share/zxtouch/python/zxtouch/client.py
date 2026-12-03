@@ -121,8 +121,8 @@ class zxtouch:
     def _recv_response(self):
         return datahandler.decode_socket_data(self._recv_line())
 
-    def screenshot(self, timeout=15, *, region=None) -> bytes:
-        """Capture PNG bytes within one total deadline; optionally crop on-device to (x, y, width, height) physical pixels."""
+    def screenshot(self, timeout=15, *, region=None, format="png", quality=80) -> bytes:
+        """Capture PNG/JPEG bytes within one total deadline; optionally crop on-device to (x, y, width, height) physical pixels."""
         region_args = None
         if region is not None:
             if not isinstance(region, (list, tuple)) or len(region) != 4:
@@ -136,14 +136,28 @@ class zxtouch:
             if x < 0 or y < 0 or width <= 0 or height <= 0 or x > 10000 or y > 10000 or width > 10000 or height > 10000:
                 raise ValueError("screenshot region coordinates out of range")
             region_args = (x, y, width, height)
+        if not isinstance(format, str):
+            raise ValueError("screenshot format must be 'png' or 'jpeg'")
+        fmt = format.strip().lower()
+        if fmt == "jpg":
+            fmt = "jpeg"
+        if fmt not in ("png", "jpeg"):
+            raise ValueError("screenshot format must be 'png' or 'jpeg'")
+        if isinstance(quality, bool) or not isinstance(quality, int) or quality < 1 or quality > 100:
+            raise ValueError("screenshot quality must be an integer in 1..100")
         with self._ax_deadline(timeout, operation="screenshot"):
-            return self._screenshot(region=region_args)
+            return self._screenshot(region=region_args, format=fmt, quality=quality)
 
-    def _screenshot(self, region=None):
-        if region is None:
+    def _screenshot(self, region=None, format="png", quality=80):
+        expected_mime = "image/jpeg" if format == "jpeg" else "image/png"
+        if region is None and format == "png":
             self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT))
-        else:
+        elif region is None:
+            self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT, format, quality))
+        elif format == "png":
             self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT, *region))
+        else:
+            self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT, *region, format, quality))
 
         header = self._recv_line()[:-2]
         fields = header.split(b";;")
@@ -162,12 +176,69 @@ class zxtouch:
         except (UnicodeDecodeError, ValueError) as error:
             raise RuntimeError("Malformed ZXTouch screenshot response header") from error
 
-        if content_type != "image/png":
+        if content_type != expected_mime:
             raise RuntimeError("Unexpected ZXTouch screenshot content type: {}".format(content_type))
         if content_length <= 0:
             raise RuntimeError("Invalid ZXTouch screenshot content length: {}".format(content_length))
 
         return self._recv_exact(content_length)
+
+    @staticmethod
+    def crop_image(image, region, *, format="jpeg", quality=80) -> bytes:
+        """Crop an existing PNG/JPEG image (bytes, bytearray, or file path) to (x, y, width, height) and re-encode."""
+        import io
+        if not isinstance(region, (list, tuple)) or len(region) != 4:
+            raise ValueError("crop_image region must be a 4-item sequence (x, y, width, height)")
+        coords = []
+        for coord in region:
+            if isinstance(coord, bool) or not isinstance(coord, (int, float)) or not math.isfinite(coord):
+                raise ValueError("crop_image region coordinates must be finite numbers")
+            coords.append(int(coord))
+        x, y, width, height = coords
+        if x < 0 or y < 0 or width <= 0 or height <= 0:
+            raise ValueError("crop_image region coordinates out of range")
+        if not isinstance(format, str):
+            raise ValueError("crop_image format must be 'png' or 'jpeg'")
+        fmt = format.strip().lower()
+        if fmt == "jpg":
+            fmt = "jpeg"
+        if fmt not in ("png", "jpeg"):
+            raise ValueError("crop_image format must be 'png' or 'jpeg'")
+        if isinstance(quality, bool) or not isinstance(quality, int) or quality < 1 or quality > 100:
+            raise ValueError("crop_image quality must be an integer in 1..100")
+
+        if isinstance(image, (bytes, bytearray, memoryview)):
+            raw_bytes = bytes(image)
+        elif isinstance(image, (str, os.PathLike)):
+            with open(image, "rb") as fh:
+                raw_bytes = fh.read()
+        else:
+            raise TypeError("crop_image expects bytes or a file path")
+
+        try:
+            from PIL import Image
+        except ImportError as exc:
+            raise RuntimeError(
+                "crop_image requires Pillow (PIL); use screenshot(region=..., format=...) for zero-dependency on-device cropping"
+            ) from exc
+
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            img_w, img_h = img.size
+            if x >= img_w or y >= img_h or x + width > img_w or y + height > img_h:
+                raise ValueError(
+                    "crop_image region ({}, {}, {}, {}) exceeds image bounds ({}x{})".format(
+                        x, y, width, height, img_w, img_h
+                    )
+                )
+            cropped = img.crop((x, y, x + width, y + height))
+            buf = io.BytesIO()
+            if fmt == "jpeg":
+                if cropped.mode not in ("RGB", "L"):
+                    cropped = cropped.convert("RGB")
+                cropped.save(buf, format="JPEG", quality=quality, optimize=True)
+            else:
+                cropped.save(buf, format="PNG")
+            return buf.getvalue()
 
     def touch(self, type, finger_index, x, y):
         """Perform a touch event

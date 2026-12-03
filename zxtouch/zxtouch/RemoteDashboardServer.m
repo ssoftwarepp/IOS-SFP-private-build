@@ -160,6 +160,9 @@ static NSString *ZXDashboardIPAddress(void)
 @property(nonatomic) NSTimeInterval statusCachedAt;
 @property(nonatomic) NSUInteger cachedScriptCount;
 @property(nonatomic) BOOL lastQuerySucceeded;
+@property(nonatomic, strong) NSLock *logsLock;
+@property(nonatomic, copy) NSString *cachedLogs;
+@property(nonatomic) double cachedLogsAt;
 - (NSString *)sendTapAtPhysicalX:(int)x y:(int)y minDelay:(uint32_t)minDelay maxDelay:(uint32_t)maxDelay;
 - (NSString *)sendSocketCommand:(NSString *)command expectsReply:(BOOL)expectsReply;
 - (NSData *)framedSocketCommand:(NSString *)command mime:(NSString *)mime error:(NSString **)error;
@@ -175,6 +178,7 @@ static NSString *ZXDashboardIPAddress(void)
         _lastAction = @"就绪";
         _cachedScreenScale = [UIScreen mainScreen].scale;
         _cachedScriptCount = [self scripts].count;
+        _logsLock = [[NSLock alloc] init];
     }
     return self;
 }
@@ -443,9 +447,22 @@ static NSString *ZXDashboardIPAddress(void)
 
 - (NSString *)recentLogs
 {
-    NSString *logs = ZXReadRuntimeLogs(ZXDashboardMaximumLogLength);
-    if (logs.length <= ZXDashboardMaximumLogLength) return logs;
-    return [@"[仅显示最新日志。]\n" stringByAppendingString:[logs substringFromIndex:logs.length - ZXDashboardMaximumLogLength]];
+    [self.logsLock lock];
+    @try {
+        double now = ZXStatusClock();
+        if (self.cachedLogs && (now - self.cachedLogsAt) < 1.0) {
+            return self.cachedLogs;
+        }
+        NSString *logs = ZXReadRuntimeLogs(ZXDashboardMaximumLogLength);
+        if (logs.length > ZXDashboardMaximumLogLength) {
+            logs = [@"[仅显示最新日志。]\n" stringByAppendingString:[logs substringFromIndex:logs.length - ZXDashboardMaximumLogLength]];
+        }
+        self.cachedLogs = logs ?: @"";
+        self.cachedLogsAt = ZXStatusClock();
+        return self.cachedLogs;
+    } @finally {
+        [self.logsLock unlock];
+    }
 }
 
 - (BOOL)isSafeAssetFileName:(NSString *)fileName
@@ -498,6 +515,10 @@ static NSString *ZXDashboardIPAddress(void)
         if (!strongSelf || ![strongSelf requestIsAuthorized:request]) return [strongSelf unauthorizedResponse];
         NSError *error = nil;
         if (!ZXClearRuntimeLogs(&error)) return [strongSelf jsonResponse:@{ @"ok": @NO, @"error": error.localizedDescription ?: @"清空日志失败。" } status:500];
+        [strongSelf.logsLock lock];
+        strongSelf.cachedLogs = nil;
+        strongSelf.cachedLogsAt = 0;
+        [strongSelf.logsLock unlock];
         strongSelf.lastAction = @"清空日志";
         return [strongSelf jsonResponse:@{ @"ok": @YES } status:200];
     }];

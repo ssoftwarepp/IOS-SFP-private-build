@@ -77,7 +77,7 @@ class AXProtocolTests(unittest.TestCase):
         source = (Path(__file__).resolve().parent.parent / "pccontrol" /
                   "AccessibilityTree.xm").read_text(encoding="utf-8")
         lookup = source.split("void (^readForegroundPID)(void) = ^{", 1)[1].split("    };", 1)[0]
-        self.assertIn("focusedPID()", lookup)
+        self.assertIn("zxUnpackFocusedPID(focusedPID)", lookup)
         self.assertIn("getFrontMostApplication()", lookup)
         self.assertIn("if ([NSThread isMainThread]) readForegroundPID();", source)
         self.assertIn("dispatch_sync(dispatch_get_main_queue(), readForegroundPID);", source)

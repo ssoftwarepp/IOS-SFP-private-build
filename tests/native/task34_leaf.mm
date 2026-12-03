@@ -16,10 +16,22 @@ typedef int32_t (*ZXSetTimeout)(CFTypeRef, float);
 typedef CFTypeID (*ZXValueTypeID)(void);
 typedef int32_t (*ZXValueType)(CFTypeRef);
 typedef Boolean (*ZXValueGet)(CFTypeRef, int32_t, void *);
-typedef pid_t (*ZXFocusedPID)(void);
+typedef uintptr_t (*ZXFocusedPID)(void);
 typedef void (*ZXAssociatePID)(pid_t,pid_t,int);
 typedef void (*ZXSetRequestingClient)(uint32_t);
 static BOOL zxIsLivePID(pid_t pid) { return pid > 0; }
+static pid_t zxUnpackFocusedPID(ZXFocusedPID focusedFn) {
+    if (!focusedFn) return 0;
+    uintptr_t raw = focusedFn();
+    if (!raw) return 0;
+    if (raw <= 99999) return (pid_t)raw;
+    id obj = (__bridge id)(void *)raw;
+    if ([obj isKindOfClass:[NSNumber class]]) {
+        long long value = [(NSNumber *)obj longLongValue];
+        if (value > 0 && value <= 99999) return (pid_t)value;
+    }
+    return 0;
+}
 static pid_t zxPIDFromObject(id object) { (void)object; return getpid(); }
 static id getFrontMostApplication(void) { return nil; }
 #define ZX_POINT_TEST 1
@@ -100,15 +112,15 @@ static int32_t fixtureFirstStatus(void) {
         fixtureCaptureCase == fixtureRetryPidChangeSuccess) return -25215;
     return -25202;
 }
-static pid_t fixtureFocused(void) {
+static uintptr_t fixtureFocused(void) {
     if (fixtureCaptureCase == fixtureRetryPidChangeSuccess && fixtureDirectHits >= 1) {
-        return fixtureNextFocusedPID;
+        return (uintptr_t)fixtureNextFocusedPID;
     }
-    return fixtureFocusedPID;
+    return (uintptr_t)fixtureFocusedPID;
 }
 static int32_t fixtureGetPID(CFTypeRef element, pid_t *outPid) {
     if (!outPid) return -25201;
-    *outPid = (element == fixtureSystemElement) ? 777 : fixtureFocused();
+    *outPid = (element == fixtureSystemElement) ? 777 : (pid_t)fixtureFocused();
     return 0;
 }
 static CFTypeRef fixtureCreateApp(pid_t pid) {

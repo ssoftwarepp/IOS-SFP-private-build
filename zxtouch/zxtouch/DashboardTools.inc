@@ -6,6 +6,21 @@
         NSString *qy = request.query[@"y"];
         NSString *qw = request.query[@"width"];
         NSString *qh = request.query[@"height"];
+        NSString *qfmt = [request.query[@"format"] isKindOfClass:[NSString class]] ? [request.query[@"format"] lowercaseString] : @"png";
+        NSString *qqual = [request.query[@"quality"] isKindOfClass:[NSString class]] ? request.query[@"quality"] : nil;
+        BOOL useJPEG = NO;
+        NSInteger qualityVal = 80;
+        if ([qfmt isEqualToString:@"jpeg"] || [qfmt isEqualToString:@"jpg"]) {
+            useJPEG = YES;
+        } else if (qfmt.length && ![qfmt isEqualToString:@"png"]) {
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"format 必须为 png 或 jpeg" } status:400];
+        }
+        if (qqual.length) {
+            NSScanner *qScan = [NSScanner scannerWithString:qqual];
+            if (![qScan scanInteger:&qualityVal] || !qScan.isAtEnd || qualityVal < 1 || qualityVal > 100)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"quality 必须为 1 到 100 的整数" } status:400];
+        }
+        NSString *mime = useJPEG ? @"image/jpeg" : @"image/png";
         NSData *image = nil;
         if (qx || qy || qw || qh) {
             if (![qx isKindOfClass:[NSString class]] || ![qy isKindOfClass:[NSString class]] ||
@@ -21,14 +36,20 @@
             if (vals[0] < 0 || vals[1] < 0 || vals[2] <= 0 || vals[3] <= 0 ||
                 vals[0] > 10000 || vals[1] > 10000 || vals[2] > 10000 || vals[3] > 10000)
                 return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪坐标超出范围" } status:400];
-            NSString *command = [NSString stringWithFormat:@"30%ld;;%ld;;%ld;;%ld",
-                                 (long)vals[0], (long)vals[1], (long)vals[2], (long)vals[3]];
-            image = [owner framedSocketCommand:command mime:@"image/png" error:&error];
+            NSString *command = useJPEG
+                ? [NSString stringWithFormat:@"30%ld;;%ld;;%ld;;%ld;;jpeg;;%ld",
+                   (long)vals[0], (long)vals[1], (long)vals[2], (long)vals[3], (long)qualityVal]
+                : [NSString stringWithFormat:@"30%ld;;%ld;;%ld;;%ld",
+                   (long)vals[0], (long)vals[1], (long)vals[2], (long)vals[3]];
+            image = [owner framedSocketCommand:command mime:mime error:&error];
         } else {
-            image = [owner framedSocketCommand:@"30" mime:@"image/png" error:&error];
+            NSString *command = useJPEG
+                ? [NSString stringWithFormat:@"30jpeg;;%ld", (long)qualityVal]
+                : @"30";
+            image = [owner framedSocketCommand:command mime:mime error:&error];
         }
         if (!image) return [owner jsonResponse:@{ @"ok": @NO, @"error": error ?: @"截图失败" } status:502];
-        return [GCDWebServerDataResponse responseWithData:image contentType:@"image/png"];
+        return [GCDWebServerDataResponse responseWithData:image contentType:mime];
     }];
 
     [self.server addHandlerForMethod:@"GET" path:@"/api/ax/tree" requestClass:[GCDWebServerRequest class] processBlock:^GCDWebServerResponse *(GCDWebServerRequest *request) {

@@ -150,11 +150,62 @@ class ScreenshotProtocolTests(unittest.TestCase):
     def test_native_region_crop_and_http_route_contracts(self):
         task_xm = (ROOT / "pccontrol" / "Task.xm").read_text(encoding="utf-8")
         dash = (ROOT / "zxtouch" / "zxtouch" / "DashboardTools.inc").read_text(encoding="utf-8")
+        adv = (ROOT / "zxtouch" / "zxtouch" / "AdvancedTools.inc").read_text(encoding="utf-8")
         self.assertIn("CGImageCreateWithImageInRect(orientedCG, cropRect)", task_xm)
         self.assertIn("Screenshot region outside screen bounds", task_xm)
         self.assertIn("CGImageRelease(croppedCG);", task_xm)
+        self.assertIn("UIImageJPEGRepresentation(image, (CGFloat)jpegQuality / 100.0)", task_xm)
         self.assertIn('request.query[@"x"]', dash)
+        self.assertIn('request.query[@"format"]', dash)
         self.assertIn('30%ld;;%ld;;%ld;;%ld', dash)
+        self.assertIn('30%ld;;%ld;;%ld;;%ld;;jpeg;;%ld', dash)
+        self.assertIn('path:@"/api/image/crop"', adv)
+
+    def test_jpeg_screenshot_wire_format_and_validation(self):
+        jpg = b"\xff\xd8\xff\xe0fake-jpeg-payload\xff\xd9"
+        device = make_device([b"0;;image/jpeg;;%d\r\n" % len(jpg), jpg])
+        self.assertEqual(device.screenshot(format="jpeg", quality=70), jpg)
+        self.assertEqual(
+            device.s.sent,
+            [datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT, "jpeg", 70)],
+        )
+
+        device2 = make_device([b"0;;image/jpeg;;%d\r\n" % len(jpg), jpg])
+        self.assertEqual(device2.screenshot(region=(10, 20, 100, 50), format="jpg", quality=65), jpg)
+        self.assertEqual(
+            device2.s.sent,
+            [datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT, 10, 20, 100, 50, "jpeg", 65)],
+        )
+
+        bad_dev = make_device([])
+        with self.assertRaises(ValueError):
+            bad_dev.screenshot(format="webp")
+        with self.assertRaises(ValueError):
+            bad_dev.screenshot(format="jpeg", quality=0)
+        with self.assertRaises(ValueError):
+            bad_dev.screenshot(format="jpeg", quality=101)
+        self.assertEqual(bad_dev.s.sent, [])
+
+    def test_crop_image_helper(self):
+        try:
+            from PIL import Image
+            import io
+        except ImportError:
+            self.skipTest("Pillow not installed")
+        buf = io.BytesIO()
+        Image.new("RGB", (200, 100), color=(12, 34, 56)).save(buf, format="PNG")
+        png_bytes = buf.getvalue()
+        cropped_jpg = zxtouch.crop_image(png_bytes, (10, 20, 80, 40), format="jpeg", quality=75)
+        self.assertTrue(cropped_jpg.startswith(b"\xff\xd8"))
+        with Image.open(io.BytesIO(cropped_jpg)) as out:
+            self.assertEqual(out.size, (80, 40))
+            self.assertEqual(out.format, "JPEG")
+        cropped_png = zxtouch.crop_image(png_bytes, (0, 0, 50, 30), format="png")
+        self.assertTrue(cropped_png.startswith(b"\x89PNG"))
+        with Image.open(io.BytesIO(cropped_png)) as out:
+            self.assertEqual(out.size, (50, 30))
+        with self.assertRaises(ValueError):
+            zxtouch.crop_image(png_bytes, (150, 0, 60, 20))
 
 
 if __name__ == "__main__":

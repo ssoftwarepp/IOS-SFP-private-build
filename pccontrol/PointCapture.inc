@@ -355,10 +355,10 @@ static NSDictionary *zxPointLeaf(ZXPointContext *c, CFTypeRef e) {
 
 static pid_t zxPointFocusedPIDOnMain(const ZXPointRuntime *r) {
     if (!r || !r->focused) return 0;
-    if ([NSThread isMainThread]) return r->focused();
+    if ([NSThread isMainThread]) return zxUnpackFocusedPID(r->focused);
     __block pid_t pid = 0;
     dispatch_sync(dispatch_get_main_queue(), ^{
-        pid = r->focused();
+        pid = zxUnpackFocusedPID(r->focused);
     });
     return pid;
 }
@@ -366,7 +366,7 @@ static pid_t zxPointFocusedPIDOnMain(const ZXPointRuntime *r) {
 static pid_t zxPointResolveForegroundPID(const ZXPointRuntime *r) {
     __block pid_t resolved = 0;
     void (^lookup)(void) = ^{
-        pid_t selectedPID = (r && r->focused) ? r->focused() : 0;
+        pid_t selectedPID = (r && r->focused) ? zxUnpackFocusedPID(r->focused) : 0;
         if (zxIsLivePID(selectedPID)) {
             resolved = selectedPID;
             return;

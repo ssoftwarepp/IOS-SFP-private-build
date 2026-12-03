@@ -43,9 +43,11 @@ class AXRuntimeStateTests(unittest.TestCase):
         self.assertIn('if ([NSThread isMainThread]) readForegroundPID();', self.capture)
         self.assertIn('dispatch_sync(dispatch_get_main_queue(), readForegroundPID);', self.capture)
         self.assertIn('void (^readForegroundPID)(void) = ^{\n        if (clientClosed())', self.capture)
-        self.assertIn('if ([NSThread isMainThread]) capture();', self.capture)
+        self.assertIn('BOOL isSelfPID = (pid == getpid());', self.capture)
+        self.assertIn('if ([NSThread isMainThread] || !isSelfPID) capture();', self.capture)
         self.assertIn('dispatch_sync(dispatch_get_main_queue(), capture);', self.capture)
         self.assertIn('void (^capture)(void) = ^{\n            if (clientClosed())', self.capture)
+        self.assertIn('zxUnpackFocusedPID(focusedPID)', self.capture)
         self.assertNotIn('@synchronized', self.capture)
         self.assertNotIn('dispatch_sync', self.initializer)
 

@@ -130,14 +130,16 @@ class NativeContract(unittest.TestCase):
         source = NATIVE.read_text(encoding='utf-8')
         capture = source.split('static void zxPointCapture(', 1)[1].split('// The fallback uses', 1)[0]
         self.assertNotIn('r->focused()', capture)
+        self.assertNotIn('zxUnpackFocusedPID(r->focused)', capture)
         self.assertIn('zxPointFocusedPIDOnMain(r)', capture)
         helper = source.split('static pid_t zxPointFocusedPIDOnMain(', 1)[1].split(
             'static pid_t zxPointResolveForegroundPID(', 1)[0]
         self.assertIn('dispatch_sync(dispatch_get_main_queue()', helper)
+        self.assertIn('zxUnpackFocusedPID(r->focused)', helper)
         resolver = source.split('static pid_t zxPointResolveForegroundPID(', 1)[1].split(
             'static void zxPointAssociatePID(', 1)[0]
         lookup_pos = resolver.index('void (^lookup)(void) = ^{')
-        focused_pos = resolver.index('r->focused()')
+        focused_pos = resolver.index('zxUnpackFocusedPID(r->focused)')
         self.assertGreater(focused_pos, lookup_pos)
 
     def test_deadline_and_ownership_paths(self):

@@ -26,8 +26,27 @@ typedef int32_t (*ZXSetTimeout)(CFTypeRef, float);
 typedef CFTypeID (*ZXValueTypeID)(void);
 typedef int32_t (*ZXValueType)(CFTypeRef);
 typedef Boolean (*ZXValueGet)(CFTypeRef, int32_t, void *);
-typedef pid_t (*ZXFocusedPID)(void);
+typedef uintptr_t (*ZXFocusedPID)(void);
 typedef void (*ZXAssociatePID)(pid_t, pid_t, int);
+
+static pid_t zxUnpackFocusedPID(ZXFocusedPID focusedFn)
+{
+    if (!focusedFn) return 0;
+    uintptr_t raw = focusedFn();
+    if (!raw) return 0;
+    if (raw <= 99999) return (pid_t)raw;
+    // AXFrontBoardFocusedAppPID on iOS 15+ returns an NSNumber * (tagged or heap pointer).
+    @try {
+        id obj = (__bridge id)(void *)raw;
+        if ([obj isKindOfClass:[NSNumber class]]) {
+            long long value = [(NSNumber *)obj longLongValue];
+            if (value > 0 && value <= 99999) return (pid_t)value;
+        }
+    } @catch (NSException *exception) {
+        return 0;
+    }
+    return 0;
+}
 
 typedef void (*ZXSetRequestingClient)(uint32_t);
 typedef Boolean (*ZXAppAXEnabled)(void);
@@ -515,7 +534,7 @@ NSData *zxCopyAccessibilityTreeWithOptions(NSTimeInterval budget, ZXAXAttributeS
     void (^readForegroundPID)(void) = ^{
         if (clientClosed()) { foregroundEnteredAt = zxAXQueueMonotonicSeconds(); return; }
         foregroundEnteredAt = zxAXQueueMonotonicSeconds();
-        pid = (!preferFrontMost && focusedPID) ? focusedPID() : 0;
+        pid = (!preferFrontMost && focusedPID) ? zxUnpackFocusedPID(focusedPID) : 0;
         pidSource = @"focused";
         if (!zxIsLivePID(pid)) {
             id app = getFrontMostApplication();
@@ -562,12 +581,15 @@ NSData *zxCopyAccessibilityTreeWithOptions(NSTimeInterval budget, ZXAXAttributeS
     const useconds_t delays[] = {150000, 450000, 900000};
     for (NSUInteger attempt = 0; attempt < 4; ++attempt) {
         if (clientClosed()) return nil;
+        if (attempt > 0) {
+            if ([NSThread isMainThread]) readForegroundPID();
+            else dispatch_sync(dispatch_get_main_queue(), readForegroundPID);
+            if (clientClosed()) return nil;
+        }
         __block double captureEnteredAt = 0;
         void (^capture)(void) = ^{
             if (clientClosed()) { captureEnteredAt = zxAXQueueMonotonicSeconds(); return; }
             captureEnteredAt = zxAXQueueMonotonicSeconds();
-            readForegroundPID();
-            if (clientClosed()) return;
             failure = nil;
             if (!zxIsLivePID(pid)) {
                 failure = @"AX foreground PID unavailable";
@@ -619,7 +641,8 @@ NSData *zxCopyAccessibilityTreeWithOptions(NSTimeInterval budget, ZXAXAttributeS
             }
             CFRelease(application);
         };
-        if ([NSThread isMainThread]) capture();
+        BOOL isSelfPID = (pid == getpid());
+        if ([NSThread isMainThread] || !isSelfPID) capture();
         else {
             double submittedAt = zxAXQueueMonotonicSeconds();
             dispatch_sync(dispatch_get_main_queue(), capture);

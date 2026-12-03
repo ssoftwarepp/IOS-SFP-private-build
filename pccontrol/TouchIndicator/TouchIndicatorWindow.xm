@@ -677,7 +677,7 @@ static void IOHIDEventCallbackForTouchIndicator(void* target, void* refcon, IOHI
             [self updateWindowFrameForOrientation:cachedOrientation];
 
             __weak TouchIndicatorWindow *weakSelf = self;
-            orientationRefreshTimer = [NSTimer scheduledTimerWithTimeInterval:0.2
+            orientationRefreshTimer = [NSTimer scheduledTimerWithTimeInterval:0.5
                                                                         repeats:YES
                                                                           block:^(NSTimer *timer) {
                 [weakSelf refreshOrientationState];

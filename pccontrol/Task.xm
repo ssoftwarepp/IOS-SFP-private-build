@@ -742,27 +742,54 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
             @try {
                 BOOL hasRegion = NO;
                 NSInteger rx = 0, ry = 0, rw = 0, rh = 0;
+                BOOL useJPEG = NO;
+                NSInteger jpegQuality = 80;
                 if (eventData && eventData[0] != '\0') {
                     NSString *regionText = [NSString stringWithUTF8String:(const char *)eventData];
                     NSArray<NSString *> *parts = [regionText componentsSeparatedByString:@";;"];
-                    if (parts.count != 4) {
+                    NSUInteger fmtIdx = NSNotFound;
+                    if (parts.count == 1 || parts.count == 2) {
+                        fmtIdx = 0;
+                    } else if (parts.count == 4) {
+                        hasRegion = YES;
+                    } else if (parts.count == 5 || parts.count == 6) {
+                        hasRegion = YES;
+                        fmtIdx = 4;
+                    } else {
                         notifyClient((UInt8 *)"-1;;Screenshot region must be x;;y;;width;;height\r\n", writeStreamRef);
                         return;
                     }
-                    NSInteger vals[4] = {0, 0, 0, 0};
-                    for (NSUInteger i = 0; i < 4; i++) {
-                        NSScanner *scanner = [NSScanner scannerWithString:parts[i]];
-                        if (![scanner scanInteger:&vals[i]] || !scanner.isAtEnd) {
-                            notifyClient((UInt8 *)"-1;;Screenshot region coordinates must be integers\r\n", writeStreamRef);
+                    if (hasRegion) {
+                        NSInteger vals[4] = {0, 0, 0, 0};
+                        for (NSUInteger i = 0; i < 4; i++) {
+                            NSScanner *scanner = [NSScanner scannerWithString:parts[i]];
+                            if (![scanner scanInteger:&vals[i]] || !scanner.isAtEnd) {
+                                notifyClient((UInt8 *)"-1;;Screenshot region coordinates must be integers\r\n", writeStreamRef);
+                                return;
+                            }
+                        }
+                        rx = vals[0]; ry = vals[1]; rw = vals[2]; rh = vals[3];
+                        if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 || rx > 10000 || ry > 10000 || rw > 10000 || rh > 10000) {
+                            notifyClient((UInt8 *)"-1;;Screenshot region coordinates out of range\r\n", writeStreamRef);
                             return;
                         }
                     }
-                    rx = vals[0]; ry = vals[1]; rw = vals[2]; rh = vals[3];
-                    if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 || rx > 10000 || ry > 10000 || rw > 10000 || rh > 10000) {
-                        notifyClient((UInt8 *)"-1;;Screenshot region coordinates out of range\r\n", writeStreamRef);
-                        return;
+                    if (fmtIdx != NSNotFound) {
+                        NSString *fmt = [parts[fmtIdx] lowercaseString];
+                        if ([fmt isEqualToString:@"jpeg"] || [fmt isEqualToString:@"jpg"]) {
+                            useJPEG = YES;
+                        } else if (![fmt isEqualToString:@"png"]) {
+                            notifyClient((UInt8 *)"-1;;Screenshot format must be png or jpeg\r\n", writeStreamRef);
+                            return;
+                        }
+                        if (fmtIdx + 1 < parts.count) {
+                            NSScanner *qScanner = [NSScanner scannerWithString:parts[fmtIdx + 1]];
+                            if (![qScanner scanInteger:&jpegQuality] || !qScanner.isAtEnd || jpegQuality < 1 || jpegQuality > 100) {
+                                notifyClient((UInt8 *)"-1;;Screenshot quality must be an integer in 1..100\r\n", writeStreamRef);
+                                return;
+                            }
+                        }
                     }
-                    hasRegion = YES;
                 }
 
                 screenshot = [Screen createScreenShotCGImageRef];
@@ -824,14 +851,21 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                                           orientation:UIImageOrientationUp];
                 }
 
-                NSData *pngData = image ? UIImagePNGRepresentation(image) : nil;
-                if (!pngData || [pngData length] == 0) {
-                    notifyClient((UInt8 *)"-1;;Unable to encode screenshot as PNG\r\n", writeStreamRef);
+                NSData *encodedData = nil;
+                NSString *mimeType = useJPEG ? @"image/jpeg" : @"image/png";
+                if (image) {
+                    encodedData = useJPEG
+                        ? UIImageJPEGRepresentation(image, (CGFloat)jpegQuality / 100.0)
+                        : UIImagePNGRepresentation(image);
+                }
+                if (!encodedData || [encodedData length] == 0) {
+                    notifyClient((UInt8 *)(useJPEG ? "-1;;Unable to encode screenshot as JPEG\r\n" : "-1;;Unable to encode screenshot as PNG\r\n"), writeStreamRef);
                     return;
                 }
 
-                NSString *header = [NSString stringWithFormat:@"0;;image/png;;%lu\r\n",
-                                                             (unsigned long)[pngData length]];
+                NSString *header = [NSString stringWithFormat:@"0;;%@;;%lu\r\n",
+                                                             mimeType,
+                                                             (unsigned long)[encodedData length]];
                 NSData *headerData = [header dataUsingEncoding:NSUTF8StringEncoding];
                 if (!headerData || notifyClientData((const UInt8 *)[headerData bytes],
                                                     (CFIndex)[headerData length],
@@ -840,10 +874,10 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 }
                 responseHeaderSent = YES;
 
-                if (notifyClientData((const UInt8 *)[pngData bytes],
-                                     (CFIndex)[pngData length],
+                if (notifyClientData((const UInt8 *)[encodedData bytes],
+                                     (CFIndex)[encodedData length],
                                      writeStreamRef) != 0) {
-                    NSLog(@"com.zjx.springboard: Failed to send screenshot PNG payload.");
+                    NSLog(@"com.zjx.springboard: Failed to send screenshot payload.");
                 }
             }
             @catch (NSException *exception) {

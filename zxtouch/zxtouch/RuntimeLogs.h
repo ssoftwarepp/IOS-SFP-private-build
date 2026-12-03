@@ -3,6 +3,45 @@
 
 #import <Foundation/Foundation.h>
 #import <string.h>
+#import <time.h>
+
+static inline BOOL ZXParseLogTimestampKey(const char *line, size_t len, int64_t *outKey) {
+    if (len < 20 || line[2] != '-' || line[5] != '-' || line[10] != ' ' ||
+        line[13] != ':' || line[16] != ':' || line[19] != ':') {
+        return NO;
+    }
+    static const int pos[14] = {0, 1, 3, 4, 6, 7, 8, 9, 11, 12, 14, 15, 17, 18};
+    int d[14];
+    for (int i = 0; i < 14; ++i) {
+        unsigned char c = (unsigned char)line[pos[i]];
+        if (c < '0' || c > '9') return NO;
+        d[i] = c - '0';
+    }
+    int64_t month = d[0] * 10 + d[1];
+    int64_t day = d[2] * 10 + d[3];
+    int64_t year = d[4] * 1000 + d[5] * 100 + d[6] * 10 + d[7];
+    int64_t hour = d[8] * 10 + d[9];
+    int64_t minute = d[10] * 10 + d[11];
+    int64_t second = d[12] * 10 + d[13];
+    if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+        return NO;
+    }
+    *outKey = year * 10000000000LL + month * 100000000LL + day * 1000000LL +
+              hour * 10000LL + minute * 100LL + second;
+    return YES;
+}
+
+static inline int64_t ZXCutoffTimestampKey(NSDate *cutoff) {
+    time_t ts = (time_t)[cutoff timeIntervalSince1970];
+    struct tm lt;
+    localtime_r(&ts, &lt);
+    return (int64_t)(lt.tm_year + 1900) * 10000000000LL +
+           (int64_t)(lt.tm_mon + 1) * 100000000LL +
+           (int64_t)lt.tm_mday * 1000000LL +
+           (int64_t)lt.tm_hour * 10000LL +
+           (int64_t)lt.tm_min * 100LL +
+           (int64_t)lt.tm_sec;
+}
 
 static NSString *ZXRuntimeLogDirectory(void) {
     return @"/var/mobile/Library/ZXTouch/coreutils/ScriptRuntime";
@@ -66,19 +105,31 @@ static NSArray<NSString *> *ZXReadableRuntimeLogPaths(NSDate *cutoff) {
 }
 
 static NSString *ZXFilterRuntimeLogContent(NSString *content, NSDate *cutoff, BOOL legacy) {
-    NSDateFormatter *formatter = [NSDateFormatter new];
-    formatter.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
-    formatter.dateFormat = @"MM-dd-yyyy HH:mm:ss";
-    NSMutableString *filtered = [NSMutableString string];
+    NSData *utf8 = [content dataUsingEncoding:NSUTF8StringEncoding];
+    if (!utf8.length) return @"";
+    const char *bytes = (const char *)utf8.bytes;
+    size_t total = utf8.length;
+    int64_t cutoffKey = ZXCutoffTimestampKey(cutoff);
+    NSMutableData *filtered = [NSMutableData dataWithCapacity:total];
     BOOL include = legacy;
-    for (NSString *line in [content componentsSeparatedByString:@"\n"]) {
-        if (line.length >= 20 && [line characterAtIndex:19] == ':') {
-            NSDate *stamp = [formatter dateFromString:[line substringToIndex:19]];
-            if (stamp) include = [stamp compare:cutoff] != NSOrderedAscending;
+    size_t offset = 0;
+    while (offset < total) {
+        const char *nl = (const char *)memchr(bytes + offset, '\n', total - offset);
+        size_t lineLen = nl ? (size_t)(nl - (bytes + offset)) : (total - offset);
+        if (lineLen >= 20 && bytes[offset + 19] == ':') {
+            int64_t key = 0;
+            if (ZXParseLogTimestampKey(bytes + offset, lineLen, &key)) {
+                include = (key >= cutoffKey);
+            }
         }
-        if (include && line.length) [filtered appendFormat:@"%@\n",line];
+        if (include && lineLen > 0) {
+            [filtered appendBytes:bytes + offset length:lineLen];
+            [filtered appendBytes:"\n" length:1];
+        }
+        offset += lineLen + (nl ? 1 : 0);
     }
-    return filtered;
+    NSString *result = [[NSString alloc] initWithData:filtered encoding:NSUTF8StringEncoding];
+    return result ?: @"";
 }
 
 static NSString *ZXReadRuntimeLogs(NSUInteger maximumLength) {
@@ -89,13 +140,16 @@ static NSString *ZXReadRuntimeLogs(NSUInteger maximumLength) {
     NSDate *cutoff = [NSDate dateWithTimeIntervalSinceNow:-48 * 60 * 60];
     if (modified && [modified compare:cutoff] != NSOrderedAscending) [paths addObject:legacy];
     [paths addObjectsFromArray:ZXReadableRuntimeLogPaths(cutoff)];
-    NSMutableString *logs = [NSMutableString string];
-    for (NSString *path in paths) {
+    NSMutableArray<NSString *> *chunks = [NSMutableArray array];
+    NSUInteger collectedLength = 0;
+    unsigned long long perFileReadCap = (unsigned long long)maximumLength + 65536ULL;
+    for (NSInteger idx = (NSInteger)paths.count - 1; idx >= 0 && collectedLength < maximumLength; --idx) {
+        NSString *path = paths[(NSUInteger)idx];
         NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:path];
         if (!handle) continue;
         @try {
             unsigned long long length = [handle seekToEndOfFile];
-            unsigned long long start = length > maximumLength * 4 ? length - maximumLength * 4 : 0;
+            unsigned long long start = length > perFileReadCap ? length - perFileReadCap : 0;
             [handle seekToFileOffset:start];
             NSMutableData *data = [[handle readDataToEndOfFile] mutableCopy];
             if (start && data.length) {
@@ -111,14 +165,24 @@ static NSString *ZXReadRuntimeLogs(NSUInteger maximumLength) {
                                                encoding:NSUTF8StringEncoding];
                 if (content) break;
             }
-            if (content) [logs appendString:ZXFilterRuntimeLogContent(content,cutoff,
-                [path isEqualToString:legacy])];
+            if (content) {
+                NSString *filtered = ZXFilterRuntimeLogContent(content,cutoff,
+                    [path isEqualToString:legacy]);
+                if (filtered.length) {
+                    [chunks addObject:filtered];
+                    collectedLength += filtered.length;
+                }
+            }
         } @catch (NSException *exception) {
             NSLog(@"ZXTouch: read runtime log failed: %@", exception.reason);
         } @finally { [handle closeFile]; }
-        if (logs.length > maximumLength)
-            [logs deleteCharactersInRange:NSMakeRange(0, logs.length - maximumLength)];
     }
+    NSMutableString *logs = [NSMutableString stringWithCapacity:MIN(collectedLength, maximumLength + 4096)];
+    for (NSInteger i = (NSInteger)chunks.count - 1; i >= 0; --i) {
+        [logs appendString:chunks[(NSUInteger)i]];
+    }
+    if (logs.length > maximumLength)
+        [logs deleteCharactersInRange:NSMakeRange(0, logs.length - maximumLength)];
     return logs;
 }
 

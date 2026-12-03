@@ -214,3 +214,50 @@
         }
         return [owner jsonResponse:@{ @"ok": @YES, @"texts": texts } status:200];
     }];
+
+    [self.server addHandlerForMethod:@"POST" path:@"/api/image/crop" requestClass:[GCDWebServerMultiPartFormRequest class] processBlock:^GCDWebServerResponse *(GCDWebServerMultiPartFormRequest *request) {
+        ZXRemoteDashboardServer *owner = weakSelf;
+        if (!owner || ![owner requestIsAuthorized:request]) return [owner unauthorizedResponse];
+        GCDWebServerMultiPartFile *upload = [request firstFileForControlName:@"image"];
+        if (!upload || !upload.temporaryPath.length)
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"请提供 image 文件字段" } status:400];
+        NSArray<NSString *> *keys = @[@"x", @"y", @"width", @"height"];
+        NSInteger vals[4] = {0, 0, 0, 0};
+        for (NSUInteger i = 0; i < 4; i++) {
+            NSString *raw = [[request firstArgumentForControlName:keys[i]] string];
+            if (!raw.length)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪区域必须同时提供 x、y、width、height" } status:400];
+            NSScanner *scanner = [NSScanner scannerWithString:raw];
+            if (![scanner scanInteger:&vals[i]] || !scanner.isAtEnd)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪坐标必须为整数" } status:400];
+        }
+        if (vals[0] < 0 || vals[1] < 0 || vals[2] <= 0 || vals[3] <= 0 ||
+            vals[0] > 10000 || vals[1] > 10000 || vals[2] > 10000 || vals[3] > 10000)
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪坐标超出范围" } status:400];
+        NSString *fmt = [[[request firstArgumentForControlName:@"format"] string] lowercaseString] ?: @"jpeg";
+        BOOL useJPEG = [fmt isEqualToString:@"jpeg"] || [fmt isEqualToString:@"jpg"];
+        if (!useJPEG && ![fmt isEqualToString:@"png"])
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"format 必须为 png 或 jpeg" } status:400];
+        NSInteger qualityVal = 80;
+        NSString *qStr = [[request firstArgumentForControlName:@"quality"] string];
+        if (qStr.length) {
+            NSScanner *qScan = [NSScanner scannerWithString:qStr];
+            if (![qScan scanInteger:&qualityVal] || !qScan.isAtEnd || qualityVal < 1 || qualityVal > 100)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"quality 必须为 1 到 100 的整数" } status:400];
+        }
+        NSData *srcData = [NSData dataWithContentsOfFile:upload.temporaryPath];
+        UIImage *srcImage = srcData.length ? [UIImage imageWithData:srcData] : nil;
+        CGImageRef cg = srcImage.CGImage;
+        if (!cg) return [owner jsonResponse:@{ @"ok": @NO, @"error": @"无法解码源图片" } status:400];
+        size_t imgW = CGImageGetWidth(cg), imgH = CGImageGetHeight(cg);
+        if ((size_t)vals[0] >= imgW || (size_t)vals[1] >= imgH ||
+            (size_t)vals[0] + (size_t)vals[2] > imgW || (size_t)vals[1] + (size_t)vals[3] > imgH)
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪区域超出图片范围" } status:400];
+        CGImageRef croppedCG = CGImageCreateWithImageInRect(cg, CGRectMake((CGFloat)vals[0], (CGFloat)vals[1], (CGFloat)vals[2], (CGFloat)vals[3]));
+        if (!croppedCG) return [owner jsonResponse:@{ @"ok": @NO, @"error": @"图片裁剪失败" } status:500];
+        UIImage *outImage = [UIImage imageWithCGImage:croppedCG scale:1.0 orientation:UIImageOrientationUp];
+        CGImageRelease(croppedCG);
+        NSData *outData = useJPEG ? UIImageJPEGRepresentation(outImage, (CGFloat)qualityVal / 100.0) : UIImagePNGRepresentation(outImage);
+        if (!outData.length) return [owner jsonResponse:@{ @"ok": @NO, @"error": @"图片编码失败" } status:500];
+        return [GCDWebServerDataResponse responseWithData:outData contentType:(useJPEG ? @"image/jpeg" : @"image/png")];
+    }];
