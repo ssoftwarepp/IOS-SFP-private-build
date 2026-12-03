@@ -126,6 +126,20 @@ class NativeContract(unittest.TestCase):
         self.assertIn('zxPointClaim(c,3405,nil)', capture)
         self.assertIn('AXPOINT-20261203-01/task34/v7', source)
 
+    def test_frontboard_focused_pid_always_runs_on_main_queue(self):
+        source = NATIVE.read_text(encoding='utf-8')
+        capture = source.split('static void zxPointCapture(', 1)[1].split('// The fallback uses', 1)[0]
+        self.assertNotIn('r->focused()', capture)
+        self.assertIn('zxPointFocusedPIDOnMain(r)', capture)
+        helper = source.split('static pid_t zxPointFocusedPIDOnMain(', 1)[1].split(
+            'static pid_t zxPointResolveForegroundPID(', 1)[0]
+        self.assertIn('dispatch_sync(dispatch_get_main_queue()', helper)
+        resolver = source.split('static pid_t zxPointResolveForegroundPID(', 1)[1].split(
+            'static void zxPointAssociatePID(', 1)[0]
+        lookup_pos = resolver.index('void (^lookup)(void) = ^{')
+        focused_pos = resolver.index('r->focused()')
+        self.assertGreater(focused_pos, lookup_pos)
+
     def test_deadline_and_ownership_paths(self):
         source = NATIVE.read_text(encoding='utf-8')
         header = (ROOT / 'pccontrol/PointDeadline.h').read_text(encoding='utf-8')

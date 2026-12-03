@@ -18,6 +18,11 @@ IOS-SFP 是独立维护的 ZXTouch iOS rootless/roothide 中文分支：在触�
 
 ## 目前进度
 
+### v16 修复 Task34 后台线程调用 `AXFrontBoardFocusedAppPID` 触发 SpringBoard Safe Mode（2026-12-03，版本 `1.0.2-sfp21-task34mainpid20261203`）
+
+- 根因（iPhone OS 15.8.8 `SpringBoard-2026-12-03-133419.ips`）：`AXFrontBoardFocusedAppPID` 内部调用 `-[FBSDisplayLayoutPublisher currentLayout]`，带 `dispatch_assert_queue(main_queue)` 强断言；v15 在 `com.zxtouch.task34.worker` 后台队列直接调用 `r->focused()` 触发 `EXC_BREAKPOINT (SIGTRAP)` 进入 Safe Mode。
+- 修复：将 `PointCapture.inc` 中全部 3 处 `r->focused()`（`zxPointResolveForegroundPID` 以及直连/重试后的诊断采样）全部收口到主线程 `dispatch_sync(dispatch_get_main_queue(), ...)` 执行，同时保持跨进程 `AXUIElement` 命中与属性读取继续在 `com.zxtouch.task34.worker` 后台队列执行。
+
 ### v15 Task34 指定位置取元素稳定性修复 + 控制台测点测试面板（2026-12-03，版本 `1.0.2-sfp20-task34point20261203`）
 
 - **Task34 原生负值报错修复（`-25202`/`-25204`/`-25215`/`3411`/`3412`）**：

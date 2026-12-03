@@ -353,11 +353,24 @@ static NSDictionary *zxPointLeaf(ZXPointContext *c, CFTypeRef e) {
     return zxPointStillLive(c) ? [node copy] : nil;
 }
 
+static pid_t zxPointFocusedPIDOnMain(const ZXPointRuntime *r) {
+    if (!r || !r->focused) return 0;
+    if ([NSThread isMainThread]) return r->focused();
+    __block pid_t pid = 0;
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        pid = r->focused();
+    });
+    return pid;
+}
+
 static pid_t zxPointResolveForegroundPID(const ZXPointRuntime *r) {
-    pid_t selectedPID = r->focused ? r->focused() : 0;
-    if (zxIsLivePID(selectedPID)) return selectedPID;
     __block pid_t resolved = 0;
     void (^lookup)(void) = ^{
+        pid_t selectedPID = (r && r->focused) ? r->focused() : 0;
+        if (zxIsLivePID(selectedPID)) {
+            resolved = selectedPID;
+            return;
+        }
         id foreground = getFrontMostApplication();
         pid_t pid = zxPIDFromObject(foreground);
         if (!zxIsLivePID(pid) && [foreground respondsToSelector:@selector(processState)]) {
@@ -425,7 +438,7 @@ static void zxPointCapture(ZXPointContext *c) {
         [c->lock lock]; c->appHitStatus=hitStatus; c->axStatus=hitStatus;
         c->directElapsedMs=(zxPointNow()-directStart)/1000000ULL; [c->lock unlock];
         if (!zxPointStillLive(c)) return;
-        pid_t focusedAfterDirect = r->focused ? r->focused() : 0;
+        pid_t focusedAfterDirect = zxPointFocusedPIDOnMain(r);
         BOOL pidLiveAfterDirect = zxIsLivePID(c->pid);
         [c->lock lock]; c->focusedAfterDirect=focusedAfterDirect;
         c->pidLiveAfterDirect=pidLiveAfterDirect; c->directContextChecked=YES; [c->lock unlock];
@@ -469,7 +482,7 @@ static void zxPointCapture(ZXPointContext *c) {
             [c->lock lock]; c->directRetryStatus=hitStatus; c->axStatus=hitStatus;
             c->directRetryElapsedMs=(zxPointNow()-retryStart)/1000000ULL; [c->lock unlock];
             if (!zxPointStillLive(c)) return;
-            pid_t focusedAfterRetry = r->focused ? r->focused() : 0;
+            pid_t focusedAfterRetry = zxPointFocusedPIDOnMain(r);
             BOOL pidLiveAfterRetry = zxIsLivePID(c->pid);
             [c->lock lock]; c->focusedAfterRetry=focusedAfterRetry;
             c->pidLiveAfterRetry=pidLiveAfterRetry; c->retryContextChecked=YES; [c->lock unlock];
