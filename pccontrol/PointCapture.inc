@@ -244,14 +244,18 @@ static BOOL zxPointStillLive(ZXPointContext *c) {
     if (!alive && deadline) zxPointClaim(c, deadline, nil);
     return alive;
 }
-static BOOL zxPointSetTimeout(ZXPointContext *c, CFTypeRef e) {
+static BOOL zxPointSetTimeoutCapped(ZXPointContext *c, CFTypeRef e, double capSeconds) {
     if (!zxPointStillLive(c)) return NO;
-    float budget = zxPointTimeoutSecondsForBudget(c->start, zxPointNow(), c->totalNS, c->maxCallTimeoutSec);
+    double effectiveCap = (capSeconds > 0.0 && capSeconds < c->maxCallTimeoutSec) ? capSeconds : c->maxCallTimeoutSec;
+    float budget = zxPointTimeoutSecondsForBudget(c->start, zxPointNow(), c->totalNS, effectiveCap);
     if (!budget) { zxPointClaim(c, 3412, nil); return NO; }
     if (!c->runtime->timeout || c->runtime->timeout(e, budget) != 0) {
         zxPointClaim(c, 3413, nil); return NO;
     }
     return zxPointStillLive(c);
+}
+static BOOL zxPointSetTimeout(ZXPointContext *c, CFTypeRef e) {
+    return zxPointSetTimeoutCapped(c, e, c->maxCallTimeoutSec);
 }
 static NSString *zxPointString(CFTypeRef raw, NSUInteger cap) {
     if (!raw) return nil;
@@ -301,12 +305,8 @@ static void zxPointAddPositiveID(ZXPointContext *c, CFTypeRef e, uint32_t attrib
     } @finally { if (raw) CFRelease(raw); }
 }
 static NSDictionary *zxPointLeaf(ZXPointContext *c, CFTypeRef e) {
-    if (!zxPointSetTimeout(c, e)) return nil;
-    // Cap per-attribute IPC timeout so a slow WebContent child cannot exhaust the remaining budget on one optional attribute.
-    if (c->runtime->timeout) {
-        float leafTimeout = zxPointTimeoutSecondsForBudget(c->start, zxPointNow(), c->totalNS, 0.45);
-        if (leafTimeout > 0.0f) c->runtime->timeout(e, leafTimeout);
-    }
+    // Cap per-attribute IPC timeout in one call so a slow WebContent child cannot exhaust the remaining budget.
+    if (!zxPointSetTimeoutCapped(c, e, 0.45)) return nil;
     NSMutableDictionary *node = [@{@"role":@"AXElement", @"children":@[]} mutableCopy];
     BOOL readNumeric = (c->attrScope & ZXAXAttributeScopeNumeric) != 0;
     BOOL readString = (c->attrScope & ZXAXAttributeScopeString) != 0;

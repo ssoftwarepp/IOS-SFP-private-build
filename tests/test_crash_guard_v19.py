@@ -22,7 +22,7 @@ class CrashGuardAndPointSelectTests(unittest.TestCase):
 
     def test_task34_leaf_caps_attribute_timeout_and_preserves_partial(self):
         point = (ROOT / "pccontrol" / "PointCapture.inc").read_text(encoding="utf-8")
-        self.assertIn("zxPointTimeoutSecondsForBudget(c->start, zxPointNow(), c->totalNS, 0.45)", point)
+        self.assertIn("zxPointSetTimeoutCapped(c, e, 0.45)", point)
         self.assertIn('node[@"partial"] = @YES;', point)
 
     def test_dashboard_point_test_selects_matching_tree_node(self):
