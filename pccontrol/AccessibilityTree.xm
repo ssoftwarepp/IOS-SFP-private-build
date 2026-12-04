@@ -104,6 +104,19 @@ static float zxLegacyMessagingTimeout(NSTimeInterval budget)
     return (float)fmin(1.5, fmax(0.5, budget * 0.4));
 }
 
+static void zxAssociatePIDOnMain(ZXAssociatePID associate, pid_t pid)
+{
+    if (!associate || !zxIsLivePID(pid)) return;
+    void (^work)(void) = ^{
+        associate(getpid(), pid, 1);
+        associate(pid, getpid(), 1);
+        associate(getpid(), pid, 0);
+        associate(pid, getpid(), 0);
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_sync(dispatch_get_main_queue(), work);
+}
+
 static NSString *zxString(CFTypeRef value)
 {
     if (!value) return nil;
@@ -627,12 +640,7 @@ NSData *zxCopyAccessibilityTreeWithOptions(NSTimeInterval budget, ZXAXAttributeS
                 return;
             }
             int axState = zxEnsureApplicationAccessibilityEnabled(attempt > 0);
-            if (associate) {
-                associate(getpid(), pid, 1);
-                associate(pid, getpid(), 1);
-                associate(getpid(), pid, 0);
-                associate(pid, getpid(), 0);
-            }
+            zxAssociatePIDOnMain(associate, pid);
             if (zxSetRequestingClient) zxSetRequestingClient(2);
             CFTypeRef application = create(pid);
             if (!application) {

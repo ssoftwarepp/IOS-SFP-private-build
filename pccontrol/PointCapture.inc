@@ -405,11 +405,111 @@ static pid_t zxPointResolveForegroundPID(const ZXPointRuntime *r) {
 }
 
 static void zxPointAssociatePID(const ZXPointRuntime *r, pid_t pid) {
-    if (r->associate && zxIsLivePID(pid)) {
-        r->associate(getpid(), pid, 1); r->associate(pid, getpid(), 1);
-        r->associate(getpid(), pid, 0); r->associate(pid, getpid(), 0);
-    }
+    if (!r || !r->associate || !zxIsLivePID(pid)) return;
+    ZXAssociatePID associate = r->associate;
+    void (^work)(void) = ^{
+        pid_t selfPID = getpid();
+        associate(selfPID, pid, 1); associate(pid, selfPID, 1);
+        associate(selfPID, pid, 0); associate(pid, selfPID, 0);
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_sync(dispatch_get_main_queue(), work);
 }
+
+#if TARGET_OS_IPHONE
+static NSDictionary *zxPointLocalSpringBoardHit(CGPoint point) {
+    __block NSDictionary *result = nil;
+    void (^work)(void) = ^{
+        @try {
+            Class appClass = NSClassFromString(@"UIApplication");
+            if (!appClass) return;
+            id app = ((id (*)(id, SEL))objc_msgSend)(appClass, sel_registerName("sharedApplication"));
+            if (!app || ![app respondsToSelector:sel_registerName("windows")]) return;
+            NSArray *windows = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
+            if (![windows isKindOfClass:[NSArray class]] || !windows.count) return;
+            NSArray *sorted = [windows sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+                double la = [a respondsToSelector:sel_registerName("windowLevel")] ?
+                    ((double (*)(id, SEL))objc_msgSend)(a, sel_registerName("windowLevel")) : 0.0;
+                double lb = [b respondsToSelector:sel_registerName("windowLevel")] ?
+                    ((double (*)(id, SEL))objc_msgSend)(b, sel_registerName("windowLevel")) : 0.0;
+                if (la > lb) return NSOrderedAscending;
+                if (la < lb) return NSOrderedDescending;
+                return NSOrderedSame;
+            }];
+            id hitView = nil;
+            for (id window in sorted) {
+                NSString *className = NSStringFromClass([window class]) ?: @"";
+                if ([className containsString:@"TouchIndicator"] || [className containsString:@"Toast"]) continue;
+                BOOL hidden = [window respondsToSelector:sel_registerName("isHidden")] ?
+                    ((BOOL (*)(id, SEL))objc_msgSend)(window, sel_registerName("isHidden")) : NO;
+                double alpha = [window respondsToSelector:sel_registerName("alpha")] ?
+                    ((double (*)(id, SEL))objc_msgSend)(window, sel_registerName("alpha")) : 1.0;
+                if (hidden || alpha <= 0.01) continue;
+                CGPoint localPt = point;
+                if ([window respondsToSelector:sel_registerName("convertPoint:fromWindow:")]) {
+                    localPt = ((CGPoint (*)(id, SEL, CGPoint, id))objc_msgSend)(
+                        window, sel_registerName("convertPoint:fromWindow:"), point, nil);
+                }
+                id candidate = [window respondsToSelector:sel_registerName("hitTest:withEvent:")] ?
+                    ((id (*)(id, SEL, CGPoint, id))objc_msgSend)(
+                        window, sel_registerName("hitTest:withEvent:"), localPt, nil) : nil;
+                if (candidate) {
+                    hitView = candidate;
+                    break;
+                }
+            }
+            if (!hitView) return;
+            id target = hitView;
+            for (int depth = 0; depth < 6 && target; ++depth) {
+                NSString *lbl = [target respondsToSelector:sel_registerName("accessibilityLabel")] ?
+                    ((id (*)(id, SEL))objc_msgSend)(target, sel_registerName("accessibilityLabel")) : nil;
+                NSString *ident = [target respondsToSelector:sel_registerName("accessibilityIdentifier")] ?
+                    ((id (*)(id, SEL))objc_msgSend)(target, sel_registerName("accessibilityIdentifier")) : nil;
+                if (([lbl isKindOfClass:[NSString class]] && lbl.length) ||
+                    ([ident isKindOfClass:[NSString class]] && ident.length)) break;
+                id parent = [target respondsToSelector:sel_registerName("superview")] ?
+                    ((id (*)(id, SEL))objc_msgSend)(target, sel_registerName("superview")) : nil;
+                if (!parent) break;
+                target = parent;
+            }
+            id view = target ?: hitView;
+            NSMutableDictionary *node = [@{@"role": @"AXElement", @"children": @[]} mutableCopy];
+            NSString *lbl = [view respondsToSelector:sel_registerName("accessibilityLabel")] ?
+                ((id (*)(id, SEL))objc_msgSend)(view, sel_registerName("accessibilityLabel")) : nil;
+            NSString *ident = [view respondsToSelector:sel_registerName("accessibilityIdentifier")] ?
+                ((id (*)(id, SEL))objc_msgSend)(view, sel_registerName("accessibilityIdentifier")) : nil;
+            NSString *val = [view respondsToSelector:sel_registerName("accessibilityValue")] ?
+                ((id (*)(id, SEL))objc_msgSend)(view, sel_registerName("accessibilityValue")) : nil;
+            NSString *cls = NSStringFromClass([view class]);
+            if ([lbl isKindOfClass:[NSString class]] && lbl.length) node[@"label"] = lbl;
+            if ([ident isKindOfClass:[NSString class]] && ident.length) node[@"identifier"] = ident;
+            if ([val isKindOfClass:[NSString class]] && val.length) node[@"value"] = val;
+            if (cls.length) {
+                node[@"elementType"] = cls;
+                if ([cls containsString:@"Icon"] || [cls containsString:@"Button"]) node[@"role"] = @"AXButton";
+            }
+            if ([view respondsToSelector:sel_registerName("bounds")] &&
+                [view respondsToSelector:sel_registerName("convertRect:toView:")]) {
+                CGRect bounds = ((CGRect (*)(id, SEL))objc_msgSend)(view, sel_registerName("bounds"));
+                CGRect rect = ((CGRect (*)(id, SEL, CGRect, id))objc_msgSend)(
+                    view, sel_registerName("convertRect:toView:"), bounds, nil);
+                if (isfinite(rect.origin.x) && isfinite(rect.origin.y) &&
+                    isfinite(rect.size.width) && isfinite(rect.size.height) &&
+                    rect.size.width > 0 && rect.size.height > 0) {
+                    node[@"frame"] = @{@"x": @(rect.origin.x), @"y": @(rect.origin.y),
+                                       @"width": @(rect.size.width), @"height": @(rect.size.height)};
+                }
+            }
+            result = [node copy];
+        } @catch (NSException *exception) {
+            result = nil;
+        }
+    };
+    if ([NSThread isMainThread]) work();
+    else dispatch_sync(dispatch_get_main_queue(), work);
+    return result;
+}
+#endif
 
 static BOOL zxPointIsRetryableStatus(int32_t status) {
     return status == -25202 || status == -25204 || status == -25215;
@@ -542,6 +642,22 @@ static void zxPointCapture(ZXPointContext *c) {
                 }
             }
         }
+
+#if TARGET_OS_IPHONE
+        if (hitStatus != 0 && c->pid == getpid() && zxPointStillLive(c)) {
+            NSDictionary *localLeaf = zxPointLocalSpringBoardHit(c->point);
+            if (localLeaf && zxPointStillLive(c)) {
+                [c->lock lock];
+                c->axStatus = 0;
+                c->hitMode = @"springboard-local-hittest";
+                c->hitPid = getpid();
+                c->lastStage = @"node-build";
+                c->leaf = localLeaf;
+                [c->lock unlock];
+                return;
+            }
+        }
+#endif
 
         if (hitStatus != 0) { zxPointClaim(c,3407,nil); return; }
         if (!element) { zxPointClaim(c,3408,nil); return; }

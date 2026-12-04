@@ -501,10 +501,7 @@ NSData *zxCopyAccessibilityVisible2095WithOptions(NSTimeInterval budget, ZXAXAtt
                     }
                     appAXState = current ? 1 : 0;
                 }
-                if (capture.associate) {
-                    capture.associate(getpid(), capture.pid, 1); capture.associate(capture.pid, getpid(), 1);
-                    capture.associate(getpid(), capture.pid, 0); capture.associate(capture.pid, getpid(), 0);
-                }
+                zxAssociatePIDOnMain(capture.associate, capture.pid);
                 if (capture.requestingClient) capture.requestingClient(2);
                 zxVisibleCheckpoint(capture, @"client-configure", @"ok", @{@"associateInvoked": @(capture.associate != NULL), @"requestingClientInvoked": @(capture.requestingClient != NULL), @"appAccessibilityEnabled": @(appAXState)});
                 capture.stage = @"application-create";
