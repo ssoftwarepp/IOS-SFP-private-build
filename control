@@ -1,6 +1,6 @@
 Package: com.zjx.ioscontrol
 Name: IOS-SFP
-Version: 1.0.2-sfp23-lagfixcrop20261204
+Version: 1.0.2-sfp24-crashguard20261205
 Depends: mobilesubstrate | ellekit, firmware (>= 15.0), python3
 Architecture: iphoneos-arm64
 Description: ZXTouch rootless with AX queries and Chinese dashboard (iOS 15-18)

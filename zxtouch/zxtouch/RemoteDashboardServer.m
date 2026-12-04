@@ -190,9 +190,16 @@ static NSString *ZXDashboardIPAddress(void)
 
 - (GCDWebServerDataResponse *)jsonResponse:(NSDictionary *)payload status:(NSInteger)status
 {
-    GCDWebServerDataResponse *response = [GCDWebServerDataResponse responseWithJSONObject:payload];
-    response.statusCode = status;
-    return response;
+    @try {
+        GCDWebServerDataResponse *response = [GCDWebServerDataResponse responseWithJSONObject:payload];
+        response.statusCode = status;
+        return response;
+    } @catch (NSException *exception) {
+        NSData *fallback = [@"{\"ok\":false,\"error\":\"响应序列化失败\"}" dataUsingEncoding:NSUTF8StringEncoding];
+        GCDWebServerDataResponse *response = [GCDWebServerDataResponse responseWithData:fallback contentType:@"application/json"];
+        response.statusCode = 500;
+        return response;
+    }
 }
 
 - (GCDWebServerDataResponse *)unauthorizedResponse

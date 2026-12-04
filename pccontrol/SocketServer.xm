@@ -322,6 +322,10 @@ static void zxProcessPendingCommands(CFReadStreamRef readStream)
                     [NSThread currentThread].threadDictionary[zxRequestClosedKey] = requestClosed;
                     @try {
                         processTask((UInt8 *)[nullTerminatedCommand mutableBytes], clientWriteStream);
+                    } @catch (NSException *exception) {
+                        zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP task=%d uncaught exception=%@ reason=%@",
+                                            taskCode, exception.name, exception.reason]);
+                        notifyClient((UInt8 *)"-1;;Internal exception\r\n", clientWriteStream);
                     } @finally {
                         [[NSThread currentThread].threadDictionary removeObjectForKey:zxRequestClosedKey];
                     }

@@ -171,9 +171,40 @@ static NSDictionary *zxFrame(CFTypeRef element, ZXAXAttributeScope attrScope)
         }
     }
     CFRelease(raw);
-    if (!valid) return nil;
+    if (!valid || !isfinite(frame.origin.x) || !isfinite(frame.origin.y) ||
+        !isfinite(frame.size.width) || !isfinite(frame.size.height)) return nil;
     return @{@"x": @(frame.origin.x), @"y": @(frame.origin.y),
              @"width": @(frame.size.width), @"height": @(frame.size.height)};
+}
+
+static id zxSanitizeJSONValue(id value)
+{
+    if (!value || value == [NSNull null]) return [NSNull null];
+    if ([value isKindOfClass:[NSString class]]) return value;
+    if ([value isKindOfClass:[NSNumber class]]) {
+        double number = [(NSNumber *)value doubleValue];
+        return isfinite(number) ? value : [NSNull null];
+    }
+    if ([value isKindOfClass:[NSArray class]]) {
+        NSMutableArray *clean = [NSMutableArray arrayWithCapacity:[(NSArray *)value count]];
+        for (id item in (NSArray *)value) {
+            [clean addObject:zxSanitizeJSONValue(item)];
+        }
+        return clean;
+    }
+    if ([value isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *clean = [NSMutableDictionary dictionaryWithCapacity:[(NSDictionary *)value count]];
+        [(NSDictionary *)value enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
+            (void)stop;
+            NSString *keyString = [key isKindOfClass:[NSString class]] ? key : [key description];
+            if (keyString.length) clean[keyString] = zxSanitizeJSONValue(obj);
+        }];
+        return clean;
+    }
+    if ([value isKindOfClass:[NSAttributedString class]]) {
+        return [(NSAttributedString *)value string] ?: @"";
+    }
+    return [value description] ?: @"";
 }
 
 static NSMutableDictionary *zxLeafNode(CFTypeRef element, ZXAXAttributeScope attrScope)
@@ -660,15 +691,25 @@ NSData *zxCopyAccessibilityTreeWithOptions(NSTimeInterval budget, ZXAXAttributeS
                                             userInfo:@{NSLocalizedDescriptionKey: failure ?: @"AX candidates empty"}];
         return nil;
     }
-    return [NSJSONSerialization dataWithJSONObject:@{@"pid": @(pid), @"count": @(count),
-                                                     @"candidateCount": @(candidateCount),
-                                                     @"sourceCounts": sourceCounts ?: @{},
-                                                     @"mode": @"legacy",
-                                                     @"attrScope": zxAttrScopeName(attrScope),
-                                                     @"probeCounts": @(probeCounts),
-                                                     @"budgetMs": @(budget * 1000),
-                                                     @"limitReached": @(limitReached),
-                                                     @"root": tree} options:0 error:error];
+    NSDictionary *payload = @{@"pid": @(pid), @"count": @(count),
+                              @"candidateCount": @(candidateCount),
+                              @"sourceCounts": sourceCounts ?: @{},
+                              @"mode": @"legacy",
+                              @"attrScope": zxAttrScopeName(attrScope),
+                              @"probeCounts": @(probeCounts),
+                              @"budgetMs": @(budget * 1000),
+                              @"limitReached": @(limitReached),
+                              @"root": tree ?: @{}};
+    @try {
+        id safePayload = [NSJSONSerialization isValidJSONObject:payload] ? payload : zxSanitizeJSONValue(payload);
+        return [NSJSONSerialization dataWithJSONObject:safePayload options:0 error:error];
+    } @catch (NSException *exception) {
+        zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP task=32 jsonSerialize exception=%@ reason=%@",
+                            exception.name, exception.reason]);
+        if (error) *error = [NSError errorWithDomain:@"ZXTouchAX" code:4
+                                            userInfo:@{NSLocalizedDescriptionKey: exception.reason ?: @"AX JSON serialization exception"}];
+        return nil;
+    }
 }
 
 // Task34 has its own pinned runtime, request context and absolute deadline.

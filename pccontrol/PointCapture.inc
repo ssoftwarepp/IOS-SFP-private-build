@@ -302,18 +302,34 @@ static void zxPointAddPositiveID(ZXPointContext *c, CFTypeRef e, uint32_t attrib
 }
 static NSDictionary *zxPointLeaf(ZXPointContext *c, CFTypeRef e) {
     if (!zxPointSetTimeout(c, e)) return nil;
+    // Cap per-attribute IPC timeout so a slow WebContent child cannot exhaust the remaining budget on one optional attribute.
+    if (c->runtime->timeout) {
+        float leafTimeout = zxPointTimeoutSecondsForBudget(c->start, zxPointNow(), c->totalNS, 0.45);
+        if (leafTimeout > 0.0f) c->runtime->timeout(e, leafTimeout);
+    }
     NSMutableDictionary *node = [@{@"role":@"AXElement", @"children":@[]} mutableCopy];
     BOOL readNumeric = (c->attrScope & ZXAXAttributeScopeNumeric) != 0;
     BOOL readString = (c->attrScope & ZXAXAttributeScopeString) != 0;
+    CFTypeRef frame = readNumeric ? zxPointAttribute(c, e, (CFStringRef)(uintptr_t)2003) : NULL;
+    if (!frame && readString) frame = zxPointAttribute(c, e, CFSTR("AXFrame"));
+    @try {
+        CGRect rect = CGRectZero;
+        if (frame && c->runtime->valueTypeID && c->runtime->valueType && c->runtime->valueGet &&
+            CFGetTypeID(frame) == c->runtime->valueTypeID() && c->runtime->valueType(frame) == 3 &&
+            c->runtime->valueGet(frame, 3, &rect) && isfinite(rect.origin.x) && isfinite(rect.origin.y) &&
+            isfinite(rect.size.width) && isfinite(rect.size.height))
+            node[@"frame"] = @{@"x":@(rect.origin.x),@"y":@(rect.origin.y),
+                                @"width":@(rect.size.width),@"height":@(rect.size.height)};
+    } @finally { if (frame) CFRelease(frame); }
     if (readNumeric) {
-        zxPointAddText(c, e, (CFStringRef)(uintptr_t)5019, @"identifier", node);
         zxPointAddText(c, e, (CFStringRef)(uintptr_t)2001, @"label", node);
-        zxPointAddText(c, e, (CFStringRef)(uintptr_t)2006, @"value", node);
+        zxPointAddText(c, e, (CFStringRef)(uintptr_t)5019, @"identifier", node);
         zxPointAddText(c, e, (CFStringRef)(uintptr_t)5003, @"elementType", node);
+        zxPointAddText(c, e, (CFStringRef)(uintptr_t)2006, @"value", node);
         zxPointAddPositiveID(c, e, 2021, @"windowContextId", node);
         zxPointAddPositiveID(c, e, 2123, @"displayId", node);
     }
-    if (readString) {
+    if (readString && zxPointStillLive(c)) {
         if (!node[@"identifier"]) zxPointAddText(c, e, CFSTR("AXIdentifier"), @"identifier", node);
         if (!node[@"label"]) zxPointAddText(c, e, CFSTR("AXLabel"), @"label", node);
         NSDictionary *fields = @{@"AXRole":@"role", @"AXSubrole":@"subrole", @"AXHelp":@"hint",
@@ -324,7 +340,7 @@ static NSDictionary *zxPointLeaf(ZXPointContext *c, CFTypeRef e) {
         if ([node[@"elementType"] isEqualToString:@"WebAccessibilityObjectWrapper"])
             [keys addObjectsFromArray:@[@"AXRoleDescription",@"AXDOMIdentifier",@"AXURL",@"AXPlaceholderValue"]];
         for (NSString *key in keys) {
-            if (!zxPointStillLive(c)) return nil;
+            if (!zxPointStillLive(c)) break;
             CFTypeRef raw = zxPointAttribute(c, e, (__bridge CFStringRef)key);
             @try {
                 if ([key isEqualToString:@"AXEnabled"] || [key isEqualToString:@"AXFocused"]) {
@@ -339,18 +355,16 @@ static NSDictionary *zxPointLeaf(ZXPointContext *c, CFTypeRef e) {
             } @finally { if (raw) CFRelease(raw); }
         }
     }
-    CFTypeRef frame = readNumeric ? zxPointAttribute(c, e, (CFStringRef)(uintptr_t)2003) : NULL;
-    if (!frame && readString) frame = zxPointAttribute(c, e, CFSTR("AXFrame"));
-    @try {
-        CGRect rect = CGRectZero;
-        if (frame && c->runtime->valueTypeID && c->runtime->valueType && c->runtime->valueGet &&
-            CFGetTypeID(frame) == c->runtime->valueTypeID() && c->runtime->valueType(frame) == 3 &&
-            c->runtime->valueGet(frame, 3, &rect) && isfinite(rect.origin.x) && isfinite(rect.origin.y) &&
-            isfinite(rect.size.width) && isfinite(rect.size.height))
-            node[@"frame"] = @{@"x":@(rect.origin.x),@"y":@(rect.origin.y),
-                                @"width":@(rect.size.width),@"height":@(rect.size.height)};
-    } @finally { if (frame) CFRelease(frame); }
-    return zxPointStillLive(c) ? [node copy] : nil;
+    BOOL hasCore = (node[@"frame"] != nil || node[@"label"] != nil ||
+                    node[@"identifier"] != nil || node[@"elementType"] != nil);
+    if (!zxPointStillLive(c)) {
+        if (hasCore) {
+            node[@"partial"] = @YES;
+            return [node copy];
+        }
+        return nil;
+    }
+    return [node copy];
 }
 
 static pid_t zxPointFocusedPIDOnMain(const ZXPointRuntime *r) {
