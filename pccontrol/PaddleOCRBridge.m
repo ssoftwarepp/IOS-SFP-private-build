@@ -275,7 +275,7 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
     return YES;
 }
 - (void)warmWorkerAsync {
-    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_UTILITY, 0), ^{
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
         if (![_lock tryLock]) return;
         @try {
             if (_socket >= 0 && _pid > 0) return;
