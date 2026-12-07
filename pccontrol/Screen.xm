@@ -313,11 +313,15 @@ OBJC_EXTERN UIImage *_UICreateScreenUIImage(void);
     IOSurfaceRef screenSurface = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
     if (!screenSurface) return NO;
 
-    if (IOSurfaceLock(screenSurface, 0, NULL) != KERN_SUCCESS) {
+    CARenderServerRenderDisplay(0, CFSTR("LCD"), screenSurface, 0, 0);
+
+    // Lock read-only after GPU/WindowServer rendering completes so the kernel
+    // waits for the IOSurface write fence and invalidates CPU cache lines.
+    const uint32_t readOnly = 1; // kIOSurfaceLockReadOnly
+    if (IOSurfaceLock(screenSurface, readOnly, NULL) != KERN_SUCCESS) {
         CFRelease(screenSurface);
         return NO;
     }
-    CARenderServerRenderDisplay(0, CFSTR("LCD"), screenSurface, 0, 0);
 
     const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(screenSurface);
     size_t surfStride = IOSurfaceGetBytesPerRow(screenSurface);
@@ -335,7 +339,7 @@ OBJC_EXTERN UIImage *_UICreateScreenUIImage(void);
         *outWidth = (size_t)width;
         *outHeight = (size_t)height;
     }
-    IOSurfaceUnlock(screenSurface, 0, NULL);
+    IOSurfaceUnlock(screenSurface, readOnly, NULL);
     CFRelease(screenSurface);
     return ok;
 }

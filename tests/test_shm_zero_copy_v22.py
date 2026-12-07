@@ -29,7 +29,13 @@ class ShmZeroCopyMatchTests(unittest.TestCase):
         self.assertIn("IOSurfaceGetBaseAddress(screenSurface)", self.screen_xm)
         self.assertIn("IOSurfaceGetBytesPerRow(screenSurface)", self.screen_xm)
         self.assertIn("if ([self getScreenOrientation] != 1) return NO;", self.screen_xm)
-        self.assertIn("IOSurfaceUnlock(screenSurface, 0, NULL);", self.screen_xm)
+        # Lock read-only AFTER CARenderServerRenderDisplay so GPU fence & CPU cache sync before memcpy.
+        render_idx = self.screen_xm.index('CARenderServerRenderDisplay(0, CFSTR("LCD"), screenSurface, 0, 0);',
+                                          self.screen_xm.index("capturePortraitBGRAInto:(uint8_t *)dest"))
+        lock_idx = self.screen_xm.index("IOSurfaceLock(screenSurface, readOnly, NULL)", render_idx)
+        unlock_idx = self.screen_xm.index("IOSurfaceUnlock(screenSurface, readOnly, NULL);", lock_idx)
+        self.assertGreater(lock_idx, render_idx)
+        self.assertGreater(unlock_idx, lock_idx)
 
     def test_bridge_mmap_shm_and_socket_buffers_and_warmup(self):
         self.assertIn("ZXMatchPixelFormatBGRA = 1", self.bridge_h)
