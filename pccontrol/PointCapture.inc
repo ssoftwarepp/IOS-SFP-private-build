@@ -367,22 +367,41 @@ static NSDictionary *zxPointLeaf(ZXPointContext *c, CFTypeRef e) {
     return [node copy];
 }
 
+static const uint64_t zxPointMainHopTimeoutNS = 500000000ULL;
+
+static BOOL zxPointRunOnMainBounded(uint64_t timeoutNS, dispatch_block_t work) {
+    if ([NSThread isMainThread]) {
+        work();
+        return YES;
+    }
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        work();
+        dispatch_semaphore_signal(sem);
+    });
+    return dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)timeoutNS)) == 0;
+}
+
 static pid_t zxPointFocusedPIDOnMain(const ZXPointRuntime *r) {
     if (!r || !r->focused) return 0;
     if ([NSThread isMainThread]) return zxUnpackFocusedPID(r->focused);
-    __block pid_t pid = 0;
-    dispatch_sync(dispatch_get_main_queue(), ^{
-        pid = zxUnpackFocusedPID(r->focused);
+    ZXFocusedPID focusedFn = r->focused;
+    NSMutableArray *box = [NSMutableArray arrayWithObject:@(0)];
+    BOOL ok = zxPointRunOnMainBounded(zxPointMainHopTimeoutNS, ^{
+        pid_t p = zxUnpackFocusedPID(focusedFn);
+        @synchronized(box) { box[0] = @(p); }
     });
-    return pid;
+    if (!ok) return 0;
+    @synchronized(box) { return (pid_t)[box[0] intValue]; }
 }
 
 static pid_t zxPointResolveForegroundPID(const ZXPointRuntime *r) {
-    __block pid_t resolved = 0;
+    ZXFocusedPID focusedFn = r ? r->focused : NULL;
+    NSMutableArray *box = [NSMutableArray arrayWithObject:@(0)];
     void (^lookup)(void) = ^{
-        pid_t selectedPID = (r && r->focused) ? zxUnpackFocusedPID(r->focused) : 0;
+        pid_t selectedPID = focusedFn ? zxUnpackFocusedPID(focusedFn) : 0;
         if (zxIsLivePID(selectedPID)) {
-            resolved = selectedPID;
+            @synchronized(box) { box[0] = @(selectedPID); }
             return;
         }
         id foreground = getFrontMostApplication();
@@ -397,11 +416,10 @@ static pid_t zxPointResolveForegroundPID(const ZXPointRuntime *r) {
         if (!zxIsLivePID(pid) && (!foreground || [bundle isEqualToString:@"com.apple.springboard"])) {
             pid = getpid();
         }
-        resolved = pid;
+        @synchronized(box) { box[0] = @(pid); }
     };
-    if ([NSThread isMainThread]) lookup();
-    else dispatch_sync(dispatch_get_main_queue(), lookup);
-    return resolved;
+    if (!zxPointRunOnMainBounded(zxPointMainHopTimeoutNS, lookup)) return 0;
+    @synchronized(box) { return (pid_t)[box[0] intValue]; }
 }
 
 static void zxPointAssociatePID(const ZXPointRuntime *r, pid_t pid) {
@@ -412,13 +430,12 @@ static void zxPointAssociatePID(const ZXPointRuntime *r, pid_t pid) {
         associate(selfPID, pid, 1); associate(pid, selfPID, 1);
         associate(selfPID, pid, 0); associate(pid, selfPID, 0);
     };
-    if ([NSThread isMainThread]) work();
-    else dispatch_sync(dispatch_get_main_queue(), work);
+    zxPointRunOnMainBounded(zxPointMainHopTimeoutNS, work);
 }
 
 #if TARGET_OS_IPHONE
 static NSDictionary *zxPointLocalSpringBoardHit(CGPoint point) {
-    __block NSDictionary *result = nil;
+    NSMutableArray *box = [NSMutableArray array];
     void (^work)(void) = ^{
         @try {
             Class appClass = NSClassFromString(@"UIApplication");
@@ -500,14 +517,15 @@ static NSDictionary *zxPointLocalSpringBoardHit(CGPoint point) {
                                        @"width": @(rect.size.width), @"height": @(rect.size.height)};
                 }
             }
-            result = [node copy];
+            NSDictionary *copied = [node copy];
+            if (copied) {
+                @synchronized(box) { [box addObject:copied]; }
+            }
         } @catch (NSException *exception) {
-            result = nil;
         }
     };
-    if ([NSThread isMainThread]) work();
-    else dispatch_sync(dispatch_get_main_queue(), work);
-    return result;
+    if (!zxPointRunOnMainBounded(zxPointMainHopTimeoutNS, work)) return nil;
+    @synchronized(box) { return box.count ? box[0] : nil; }
 }
 #endif
 

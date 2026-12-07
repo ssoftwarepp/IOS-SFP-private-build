@@ -1,7 +1,10 @@
 #include "Screen.h"
 #include "Common.h"
 #include "SocketServer.h"
+#include <stdatomic.h>
 #include <time.h>
+
+static atomic_int zxLastScreenOrientation = ATOMIC_VAR_INIT(1);
 
 static double zxScreenMonotonicSeconds(void)
 {
@@ -55,36 +58,54 @@ Get the size of the screen and set them.
 
 + (int)getScreenOrientation
 {
-    __block int screenOrientation = -1;
     ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();
 
-    void (^readOrientation)(void) = ^{
-        if (clientClosed()) return;
-        @try{
+    if ([NSThread isMainThread]) {
+        if (clientClosed()) return atomic_load_explicit(&zxLastScreenOrientation, memory_order_acquire);
+        @try {
             SpringBoard *springboard = (SpringBoard*)[%c(SpringBoard) sharedApplication];
-            screenOrientation = [springboard _frontMostAppOrientation];
-            //NSLog(@"com.zjx.springboard: orientation %d", screenOrientation);
+            int orientation = [springboard _frontMostAppOrientation];
+            if (orientation >= 1 && orientation <= 4) {
+                atomic_store_explicit(&zxLastScreenOrientation, orientation, memory_order_release);
+            }
+            return orientation;
         }
         @catch (NSException *exception) {
             NSLog(@"com.zjx.springboard: Debug: %@", exception.reason);
+            return atomic_load_explicit(&zxLastScreenOrientation, memory_order_acquire);
         }
-    };
-
-    if ([NSThread isMainThread]) {
-        readOrientation();
-    } else {
-        double submittedAt = zxScreenMonotonicSeconds();
-        __block double enteredAt = 0;
-        dispatch_sync(dispatch_get_main_queue(), ^{
-            enteredAt = zxScreenMonotonicSeconds();
-            readOrientation();
-        });
-        double queueSeconds = enteredAt - submittedAt;
-        if (queueSeconds > 1.0)
-            zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue screenOrientation wait=%.3fs", queueSeconds]);
     }
 
-    return screenOrientation;
+    double submittedAt = zxScreenMonotonicSeconds();
+    dispatch_semaphore_t done = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!clientClosed()) {
+            @try {
+                SpringBoard *springboard = (SpringBoard*)[%c(SpringBoard) sharedApplication];
+                int orientation = [springboard _frontMostAppOrientation];
+                if (orientation >= 1 && orientation <= 4) {
+                    atomic_store_explicit(&zxLastScreenOrientation, orientation, memory_order_release);
+                }
+            }
+            @catch (NSException *exception) {
+                NSLog(@"com.zjx.springboard: Debug: %@", exception.reason);
+            }
+        }
+        dispatch_semaphore_signal(done);
+    });
+
+    dispatch_time_t limit = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(300 * NSEC_PER_MSEC));
+    if (dispatch_semaphore_wait(done, limit) != 0) {
+        int fallback = atomic_load_explicit(&zxLastScreenOrientation, memory_order_acquire);
+        zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue screenOrientation timeout=0.300s fallback=%d", fallback]);
+        return fallback;
+    }
+
+    double queueSeconds = zxScreenMonotonicSeconds() - submittedAt;
+    if (queueSeconds > 1.0)
+        zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue screenOrientation wait=%.3fs", queueSeconds]);
+
+    return atomic_load_explicit(&zxLastScreenOrientation, memory_order_acquire);
 }
 
 + (CGFloat)getScreenWidth
@@ -106,8 +127,12 @@ Get the size of the screen and set them.
 }
 
 + (CGFloat)getScale
-{    
-    return [[UIScreen mainScreen] scale];
+{
+    static CGFloat cachedScale = 0;
+    if (cachedScale > 0) return cachedScale;
+    CGFloat s = [[UIScreen mainScreen] scale];
+    if (s > 0 && isfinite(s)) cachedScale = s;
+    return s > 0 ? s : 1.0;
 }
 
 + (CGRect)getBounds

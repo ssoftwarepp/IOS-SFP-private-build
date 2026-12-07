@@ -15,9 +15,11 @@ class RequestCancellationTests(unittest.TestCase):
     def test_screen_main_block_uses_worker_captured_client_token(self):
         method = self.screen.split('+ (int)getScreenOrientation', 1)[1].split('+ (CGFloat)getScreenWidth', 1)[0]
         self.assertIn('ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();', method)
-        self.assertLess(method.index('if (clientClosed()) return;'), method.index('SpringBoard *springboard'))
+        self.assertLess(method.index('if (!clientClosed())'), method.index('SpringBoard *springboard', method.index('dispatch_async')))
         self.assertEqual(method.count('zxSocketCurrentRequestClosedCheck()'), 1)
-        self.assertIn('dispatch_sync(dispatch_get_main_queue(), ^{', method)
+        self.assertIn('dispatch_async(dispatch_get_main_queue(), ^{', method)
+        self.assertIn('dispatch_semaphore_wait(done, limit)', method)
+        self.assertIn('mainQueue screenOrientation timeout=0.300s fallback=', method)
         self.assertIn('mainQueue screenOrientation wait=', method)
 
     def test_objcpp_calloc_has_explicit_pointer_cast(self):

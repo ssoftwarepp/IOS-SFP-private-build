@@ -13,7 +13,7 @@ class AXAssociateMainAndGrayFindTests(unittest.TestCase):
         vis = (ROOT / "pccontrol" / "Visible2095Capture.inc").read_text(encoding="utf-8")
         self.assertIn("zxAssociatePIDOnMain(capture.associate, capture.pid);", vis)
         point = (ROOT / "pccontrol" / "PointCapture.inc").read_text(encoding="utf-8")
-        self.assertIn("dispatch_sync(dispatch_get_main_queue(), work);", point)
+        self.assertIn("zxPointRunOnMainBounded(zxPointMainHopTimeoutNS, work);", point)
 
     def test_springboard_local_hittest_fallback_present(self):
         point = (ROOT / "pccontrol" / "PointCapture.inc").read_text(encoding="utf-8")
