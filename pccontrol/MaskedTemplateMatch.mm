@@ -97,6 +97,43 @@ static unsigned char *zxCaptureScreenRGBA(NSString *snapshotPath, size_t *outW, 
     return screen;
 }
 
+static BOOL zxCaptureScreenIntoBuffer(NSString *snapshotPath,
+                                      uint8_t *dest,
+                                      size_t capacity,
+                                      uint32_t *outW,
+                                      uint32_t *outH,
+                                      ZXMatchPixelFormat *outFmt,
+                                      NSString **outError) {
+    if (!snapshotPath) {
+        size_t bw = 0, bh = 0;
+        if ([Screen capturePortraitBGRAInto:dest capacity:capacity width:&bw height:&bh]) {
+            *outW = (uint32_t)bw;
+            *outH = (uint32_t)bh;
+            *outFmt = ZXMatchPixelFormatBGRA;
+            return YES;
+        }
+    }
+    NSError *capErr = nil;
+    size_t sw = 0, sh = 0;
+    unsigned char *screen = zxCaptureScreenRGBA(snapshotPath, &sw, &sh, &capErr);
+    if (!screen) {
+        if (outError) *outError = capErr.localizedDescription ?: @"screen capture failed";
+        return NO;
+    }
+    size_t bytes = sw * sh * 4ULL;
+    if (bytes > capacity) {
+        free(screen);
+        if (outError) *outError = @"screen frame exceeds shared buffer capacity";
+        return NO;
+    }
+    memcpy(dest, screen, bytes);
+    free(screen);
+    *outW = (uint32_t)sw;
+    *outH = (uint32_t)sh;
+    *outFmt = ZXMatchPixelFormatRGBA;
+    return YES;
+}
+
 static NSData *zxMaskedTemplateMatchesOpenCV(NSDictionary *request, NSError **error) {
     BOOL hasFrameId = [request[@"frameId"] isKindOfClass:[NSNumber class]] &&
                       [request[@"frameId"] unsignedLongLongValue] > 0;
@@ -105,20 +142,17 @@ static NSData *zxMaskedTemplateMatchesOpenCV(NSDictionary *request, NSError **er
     BOOL reuseCached = (hasFrameId || [captureSlot isEqualToString:@"prev"]) && !snapshotPath &&
                        ![captureSlot isEqualToString:@"cur"];
 
-    unsigned char *screen = NULL;
-    size_t sw = 0, sh = 0;
-    if (!reuseCached) {
-        screen = zxCaptureScreenRGBA(snapshotPath, &sw, &sh, error);
-        if (!screen) return nil;
-    }
-
     NSString *workerError = nil;
-    NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge] matchTemplatesRequest:request
-                                                                              rgba:screen
-                                                                             width:(uint32_t)sw
-                                                                            height:(uint32_t)sh
-                                                                             error:&workerError];
-    free(screen);
+    NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge]
+        matchTemplatesRequest:request
+                  captureSlot:!reuseCached
+                 fillFrameBuf:^BOOL(uint8_t *buffer, size_t capacity,
+                                    uint32_t *outW, uint32_t *outH,
+                                    ZXMatchPixelFormat *outFmt,
+                                    NSString **fillErr) {
+                     return zxCaptureScreenIntoBuffer(snapshotPath, buffer, capacity, outW, outH, outFmt, fillErr);
+                 }
+                        error:&workerError];
     if (!result) {
         if (error) *error = zxMatchError(workerError ?: @"opencv template match failed");
         return nil;

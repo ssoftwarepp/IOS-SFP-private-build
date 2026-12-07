@@ -3,13 +3,31 @@
 #import <Foundation/Foundation.h>
 #include <arpa/inet.h>
 #include <poll.h>
+#include <sys/mman.h>
 #include <sys/select.h>
+#include <sys/stat.h>
 #include <signal.h>
 #include <unistd.h>
 #include <mach/mach.h>
 #include <thread>
 #include <chrono>
 #include <stdexcept>
+
+static constexpr int kShmInheritedFD = 3;
+static constexpr size_t kShmSlotCount = 2;
+static constexpr size_t kShmSlotBytes = 16ULL * 1024ULL * 1024ULL;
+static constexpr size_t kShmTotalBytes = kShmSlotCount * kShmSlotBytes;
+
+static const uint8_t *mapInheritedShm(size_t *mappedSize) {
+    struct stat st{};
+    if (fstat(kShmInheritedFD, &st) != 0 || !S_ISREG(st.st_mode) || (size_t)st.st_size < kShmTotalBytes) {
+        return nullptr;
+    }
+    void *addr = mmap(nullptr, (size_t)st.st_size, PROT_READ, MAP_SHARED, kShmInheritedFD, 0);
+    if (addr == MAP_FAILED) return nullptr;
+    *mappedSize = (size_t)st.st_size;
+    return (const uint8_t *)addr;
+}
 
 static bool transfer(int fd, void *bytes, size_t length, bool writing) {
     auto *p = (uint8_t *)bytes;
@@ -48,6 +66,8 @@ int main(int argc, char **argv) {
         }).detach();
         PaddleOCR *engine = nil;
         ZXTemplateMatchCV *matcher = nil;
+        size_t shmSize = 0;
+        const uint8_t *shmBase = mapInheritedShm(&shmSize);
         while (true) {
             @autoreleasepool {
                 uint32_t length;
@@ -60,7 +80,36 @@ int main(int argc, char **argv) {
                 try {
                     @try {
                         const uint8_t *bytes = (const uint8_t *)data.bytes;
-                        if (length >= 16 && memcmp(bytes, "ZXTM", 4) == 0) {
+                        if (length >= 24 && memcmp(bytes, "ZXTS", 4) == 0) {
+                            uint32_t metaLen = 0, imgW = 0, imgH = 0, slotIdx = 0, pixFmt = 0;
+                            memcpy(&metaLen, bytes + 4, 4); metaLen = ntohl(metaLen);
+                            memcpy(&imgW, bytes + 8, 4); imgW = ntohl(imgW);
+                            memcpy(&imgH, bytes + 12, 4); imgH = ntohl(imgH);
+                            memcpy(&slotIdx, bytes + 16, 4); slotIdx = ntohl(slotIdx);
+                            memcpy(&pixFmt, bytes + 20, 4); pixFmt = ntohl(pixFmt);
+                            if (24ULL + metaLen != length) throw std::runtime_error("invalid ZXTS header");
+                            NSData *metaData = [NSData dataWithBytesNoCopy:(void *)(bytes + 24)
+                                                                    length:metaLen
+                                                              freeWhenDone:NO];
+                            id request = [NSJSONSerialization JSONObjectWithData:metaData options:0 error:nil];
+                            if (![request isKindOfClass:NSDictionary.class]) throw std::runtime_error("invalid match request");
+                            const uint8_t *pixelPtr = nullptr;
+                            if (imgW > 0 && imgH > 0) {
+                                size_t expectedBytes = (size_t)imgW * (size_t)imgH * 4ULL;
+                                size_t slotOffset = (size_t)slotIdx * kShmSlotBytes;
+                                if (!shmBase || slotIdx >= kShmSlotCount ||
+                                    expectedBytes > kShmSlotBytes || slotOffset + expectedBytes > shmSize) {
+                                    throw std::runtime_error("invalid shared memory frame slot");
+                                }
+                                pixelPtr = shmBase + slotOffset;
+                            }
+                            if (!matcher) matcher = [ZXTemplateMatchCV new];
+                            response = [matcher matchRequest:request
+                                                      pixels:pixelPtr
+                                                       width:imgW
+                                                      height:imgH
+                                                      isBGRA:(pixFmt == 1)];
+                        } else if (length >= 16 && memcmp(bytes, "ZXTM", 4) == 0) {
                             uint32_t metaLen = 0, imgW = 0, imgH = 0;
                             memcpy(&metaLen, bytes + 4, 4); metaLen = ntohl(metaLen);
                             memcpy(&imgW, bytes + 8, 4); imgW = ntohl(imgW);

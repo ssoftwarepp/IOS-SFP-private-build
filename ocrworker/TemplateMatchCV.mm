@@ -444,21 +444,29 @@ static NSDictionary *hitToDict(const MatchHit &h) {
                           rgba:(const uint8_t *)rgba
                          width:(uint32_t)width
                         height:(uint32_t)height {
+    return [self matchRequest:request pixels:rgba width:width height:height isBGRA:NO];
+}
+
+- (NSDictionary *)matchRequest:(NSDictionary *)request
+                        pixels:(const uint8_t *)pixels
+                         width:(uint32_t)width
+                        height:(uint32_t)height
+                        isBGRA:(BOOL)isBGRA {
     if (![request isKindOfClass:NSDictionary.class]) {
         return @{@"error": @"invalid template match request"};
     }
 
     const CachedFrame *activeFrame = nullptr;
-    if (rgba && width > 0 && height > 0) {
+    if (pixels && width > 0 && height > 0) {
         if (width > 8192 || height > 8192) {
             return @{@"error": @"screen dimensions out of range"};
         }
-        cv::Mat rgbaMat((int)height, (int)width, CV_8UC4, (void *)rgba);
+        cv::Mat rawMat((int)height, (int)width, CV_8UC4, (void *)pixels);
         CachedFrame next;
         next.frame_id = ++_nextFrameId;
         next.width = (int)width;
         next.height = (int)height;
-        cv::cvtColor(rgbaMat, next.bgr_1x, cv::COLOR_RGBA2BGR);
+        cv::cvtColor(rawMat, next.bgr_1x, isBGRA ? cv::COLOR_BGRA2BGR : cv::COLOR_RGBA2BGR);
         cv::cvtColor(next.bgr_1x, next.gray_1x, cv::COLOR_BGR2GRAY);
         if (width >= 2 && height >= 2) {
             cv::resize(next.gray_1x, next.gray_half, cv::Size((int)width / 2, (int)height / 2),

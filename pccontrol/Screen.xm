@@ -272,6 +272,74 @@ OBJC_EXTERN UIImage *_UICreateScreenUIImage(void);
     return cgImageRef;
 }
 
++ (BOOL)capturePortraitBGRAInto:(uint8_t *)dest
+                       capacity:(size_t)capacity
+                          width:(size_t *)outWidth
+                         height:(size_t *)outHeight
+{
+    if (!dest || !outWidth || !outHeight) return NO;
+    if ([self getScreenOrientation] != 1) return NO;
+
+    NSString *searchText = getDeviceName();
+    NSRange range = [searchText rangeOfString:@"^iPad[8-9]|iPad[1-9][0-9]+" options:NSRegularExpressionSearch];
+    if (range.location != NSNotFound) return NO;
+
+    CGFloat scale = [self getScale];
+    CGSize screenSize = [UIScreen mainScreen].bounds.size;
+    int width = (int)(screenSize.width * scale);
+    int height = (int)(screenSize.height * scale);
+    if (width > height) {
+        int temp = width;
+        width = height;
+        height = temp;
+    }
+    if (width <= 0 || height <= 0 || width > 8192 || height > 8192) return NO;
+
+    size_t packedRow = (size_t)width * 4ULL;
+    size_t needed = packedRow * (size_t)height;
+    if (needed > capacity) return NO;
+
+    int bytesPerElement = 4;
+    int bytesPerRow = roundUp(bytesPerElement * width, 32);
+    NSDictionary *properties = @{
+        @"IOSurfaceAllocSize": @(bytesPerRow * height),
+        @"IOSurfaceBytesPerElement": @(bytesPerElement),
+        @"IOSurfaceBytesPerRow": @(bytesPerRow),
+        @"IOSurfaceHeight": @(height),
+        @"IOSurfaceIsGlobal": @1,
+        @"IOSurfacePixelFormat": @1111970369,
+        @"IOSurfaceWidth": @(width),
+    };
+    IOSurfaceRef screenSurface = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+    if (!screenSurface) return NO;
+
+    if (IOSurfaceLock(screenSurface, 0, NULL) != KERN_SUCCESS) {
+        CFRelease(screenSurface);
+        return NO;
+    }
+    CARenderServerRenderDisplay(0, CFSTR("LCD"), screenSurface, 0, 0);
+
+    const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(screenSurface);
+    size_t surfStride = IOSurfaceGetBytesPerRow(screenSurface);
+    size_t surfW = IOSurfaceGetWidth(screenSurface);
+    size_t surfH = IOSurfaceGetHeight(screenSurface);
+    BOOL ok = (base != NULL && surfW == (size_t)width && surfH == (size_t)height && surfStride >= packedRow);
+    if (ok) {
+        if (surfStride == packedRow) {
+            memcpy(dest, base, needed);
+        } else {
+            for (size_t y = 0; y < (size_t)height; ++y) {
+                memcpy(dest + y * packedRow, base + y * surfStride, packedRow);
+            }
+        }
+        *outWidth = (size_t)width;
+        *outHeight = (size_t)height;
+    }
+    IOSurfaceUnlock(screenSurface, 0, NULL);
+    CFRelease(screenSurface);
+    return ok;
+}
+
 
 + (NSString*)screenShotAlwaysUp
 {

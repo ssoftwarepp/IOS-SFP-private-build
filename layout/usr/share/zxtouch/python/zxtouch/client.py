@@ -933,7 +933,7 @@ class zxtouch:
 
     def match_templates(self, templates=None, *, masks=None, region=None, threshold=0.85,
                         max_results=30, min_scale=1, max_scale=1, steps=1, gray=False,
-                        frame_id=None, capture_slot=None, engine=None, items=None, timeout=15):
+                        frame_id=None, capture_slot=None, engine=None, items=None, timeout=25):
         """Match images on-device; mask PNG alpha 255 participates and 0 is skipped."""
         if not isinstance(gray, bool):
             raise ValueError("gray must be a boolean")

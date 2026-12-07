@@ -9,4 +9,9 @@
                           rgba:(const uint8_t *)rgba
                          width:(uint32_t)width
                         height:(uint32_t)height;
+- (NSDictionary *)matchRequest:(NSDictionary *)request
+                        pixels:(const uint8_t *)pixels
+                         width:(uint32_t)width
+                        height:(uint32_t)height
+                        isBGRA:(BOOL)isBGRA;
 @end

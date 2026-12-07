@@ -20,6 +20,10 @@
 + (UIImage*)screenShotUIImage;
 + (void)releaseUIImage:(UIImage**)img;
 + (CGImageRef)createScreenShotCGImageRef;
++ (BOOL)capturePortraitBGRAInto:(uint8_t *)dest
+                       capacity:(size_t)capacity
+                          width:(size_t *)outWidth
+                         height:(size_t *)outHeight;
 
 @end
 
