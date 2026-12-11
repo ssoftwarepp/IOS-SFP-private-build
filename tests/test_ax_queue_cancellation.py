@@ -33,9 +33,9 @@ class AXQueueCancellationTests(unittest.TestCase):
                 self.assertNotIn('zxSocketCurrentRequestClosedCheck()', body.split('};', 1)[0])
 
     def test_legacy_retry_ends_on_closed_without_ax_failure(self):
-        self.assertRegex(self.legacy, r'for \(NSUInteger attempt = 0; attempt < 4; \+\+attempt\) \{\s*if \(clientClosed\(\)\) return nil;')
+        self.assertRegex(self.legacy, r'for \(NSUInteger attempt = 0; attempt < maxAttempts; \+\+attempt\) \{\s*if \(clientClosed\(\)\) return nil;')
         self.assertRegex(self.legacy, r'if \(clientClosed\(\)\) return nil;\s*if \(count > 1')
-        self.assertIn('if (attempt < 3 && ![NSThread isMainThread]) usleep(delays[attempt]);', self.legacy)
+        self.assertIn('if (attempt + 1 < maxAttempts && ![NSThread isMainThread]) usleep(delays[attempt < 3 ? attempt : 2]);', self.legacy)
         self.assertIn('const useconds_t delays[] = {150000, 450000, 900000};', self.legacy)
 
     def test_wait_measures_dispatch_entry_and_logs_on_worker(self):

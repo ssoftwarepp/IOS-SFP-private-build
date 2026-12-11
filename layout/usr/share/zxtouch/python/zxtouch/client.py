@@ -933,7 +933,9 @@ class zxtouch:
 
     def match_templates(self, templates=None, *, masks=None, region=None, threshold=0.85,
                         max_results=30, min_scale=1, max_scale=1, steps=1, gray=False,
-                        frame_id=None, capture_slot=None, engine=None, items=None, timeout=25):
+                        frame_id=None, capture_slot=None, engine=None, items=None,
+                        orientation_mode=None, lazy_convert=None, include_frame_diff=None,
+                        diff_region=None, timeout=25):
         """Match images on-device; mask PNG alpha 255 participates and 0 is skipped."""
         if not isinstance(gray, bool):
             raise ValueError("gray must be a boolean")
@@ -943,6 +945,15 @@ class zxtouch:
             raise ValueError("capture_slot must be 'cur' or 'prev'")
         if engine is not None and engine not in ("opencv", "legacy_ssd"):
             raise ValueError("engine must be 'opencv' or 'legacy_ssd'")
+        if orientation_mode is not None and orientation_mode not in ("auto", "portrait_fast", "raw"):
+            raise ValueError("orientation_mode must be 'auto', 'portrait_fast', or 'raw'")
+        if lazy_convert is not None and not isinstance(lazy_convert, bool):
+            raise ValueError("lazy_convert must be a boolean")
+        if include_frame_diff is not None and not isinstance(include_frame_diff, bool):
+            raise ValueError("include_frame_diff must be a boolean")
+        if diff_region is not None:
+            if not isinstance(diff_region, (list, tuple)) or len(diff_region) != 4:
+                raise ValueError("diff_region must be a 4-item [x, y, width, height] sequence")
         if items is not None:
             if not isinstance(items, (list, tuple)) or not 1 <= len(items) <= 32:
                 raise ValueError("items must contain 1..32 entries")
@@ -995,6 +1006,14 @@ class zxtouch:
             payload["captureSlot"] = capture_slot
         if engine is not None:
             payload["engine"] = engine
+        if orientation_mode is not None:
+            payload["orientationMode"] = orientation_mode
+        if lazy_convert is not None:
+            payload["lazyConvert"] = lazy_convert
+        if include_frame_diff is not None:
+            payload["includeFrameDiff"] = include_frame_diff
+        if diff_region is not None:
+            payload["diffRegion"] = list(diff_region)
         started = time.perf_counter()
         try:
             with self._ax_deadline(timeout, operation="template match"):
@@ -1011,7 +1030,8 @@ class zxtouch:
         return result
 
     def get_element_tree(self, timeout=None, budget_ms=3000, mode="legacy",
-                         attr_scope="numeric", probe_counts=False):
+                         attr_scope="numeric", probe_counts=False,
+                         compact_attrs=False, max_attempts=None, filter=None):
         """Return the frontmost application's AX hierarchy within timeout seconds."""
         if isinstance(budget_ms, bool) or not isinstance(budget_ms, int) or not 100 <= budget_ms <= 30000:
             raise ValueError("AX budget_ms must be an integer from 100 to 30000")
@@ -1021,12 +1041,20 @@ class zxtouch:
             raise ValueError("AX attr_scope must be numeric, string, or both")
         if not isinstance(probe_counts, bool):
             raise ValueError("AX probe_counts must be a bool")
+        if not isinstance(compact_attrs, bool):
+            raise ValueError("AX compact_attrs must be a bool")
+        if max_attempts is not None and (isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or not 1 <= max_attempts <= 4):
+            raise ValueError("AX max_attempts must be an integer from 1 to 4")
+        if filter is not None and not isinstance(filter, dict):
+            raise ValueError("AX filter must be a dict")
         if timeout is None:
             timeout = max(10, budget_ms / 1000.0 + 5)
         started = time.perf_counter()
         try:
             tree = self._retry_ax_query(
-                timeout, lambda: self._get_element_tree(budget_ms, mode, attr_scope, probe_counts))
+                timeout, lambda: self._get_element_tree(
+                    budget_ms, mode, attr_scope, probe_counts,
+                    compact_attrs=compact_attrs, max_attempts=max_attempts, ax_filter=filter))
         except Exception as error:
             print("[hy_flow] find_node elapsedMs={:.1f} mode={} attrScope={} probeCounts={} count=None candidateCount=None limitReached=None budgetMs=None requestedBudgetMs={} error={}".format(
                 (time.perf_counter() - started) * 1000, mode, attr_scope, int(probe_counts), budget_ms, type(error).__name__), flush=True)
@@ -1042,10 +1070,24 @@ class zxtouch:
                 tree.get("candidateCount"), tree.get("limitReached"), tree.get("budgetMs"), budget_ms), flush=True)
         return tree
 
-    def _get_element_tree(self, budget_ms, mode, attr_scope="numeric", probe_counts=False):
+    def _get_element_tree(self, budget_ms, mode, attr_scope="numeric", probe_counts=False,
+                          compact_attrs=False, max_attempts=None, ax_filter=None):
+        import base64
         import json
 
-        if attr_scope == "numeric" and not probe_counts:
+        extra = {}
+        if compact_attrs:
+            extra["compactAttrs"] = True
+        if max_attempts is not None:
+            extra["maxAttempts"] = max_attempts
+        if ax_filter is not None:
+            extra["filter"] = ax_filter
+        if extra:
+            extra_b64 = base64.b64encode(json.dumps(extra, ensure_ascii=False).encode("utf-8")).decode("ascii")
+            packet = datahandler.format_socket_data(tasktypes.TASK_ACCESSIBILITY_HIERARCHY,
+                                                    budget_ms, mode, attr_scope,
+                                                    1 if probe_counts else 0, extra_b64)
+        elif attr_scope == "numeric" and not probe_counts:
             packet = datahandler.format_socket_data(tasktypes.TASK_ACCESSIBILITY_HIERARCHY,
                                                     budget_ms, mode)
         else:
@@ -1073,15 +1115,24 @@ class zxtouch:
 
     def find_tree_elements(self, *, identifier=None, label=None, value=None,
                            role=None, tree=None, timeout=None, budget_ms=3000, mode="legacy",
-                           attr_scope="numeric", probe_counts=False):
+                           attr_scope="numeric", probe_counts=False,
+                           compact_attrs=False, max_attempts=None, filter=None):
         """Find nodes recursively by their native AX attributes."""
         from zxtouch.ax import find_tree_elements
         if tree is None:
-            if attr_scope == "numeric" and not probe_counts:
+            extra_kwargs = {}
+            if compact_attrs:
+                extra_kwargs["compact_attrs"] = True
+            if max_attempts is not None:
+                extra_kwargs["max_attempts"] = max_attempts
+            if filter is not None:
+                extra_kwargs["filter"] = filter
+            if attr_scope == "numeric" and not probe_counts and not extra_kwargs:
                 tree = self.get_element_tree(timeout=timeout, budget_ms=budget_ms, mode=mode)
             else:
                 tree = self.get_element_tree(timeout=timeout, budget_ms=budget_ms, mode=mode,
-                                             attr_scope=attr_scope, probe_counts=probe_counts)
+                                             attr_scope=attr_scope, probe_counts=probe_counts,
+                                             **extra_kwargs)
         return find_tree_elements(tree, identifier=identifier, label=label,
                                   value=value, role=role)
 

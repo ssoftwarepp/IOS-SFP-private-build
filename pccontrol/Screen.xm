@@ -1,10 +1,19 @@
 #include "Screen.h"
 #include "Common.h"
 #include "SocketServer.h"
+#include <pthread.h>
 #include <stdatomic.h>
 #include <time.h>
 
 static atomic_int zxLastScreenOrientation = ATOMIC_VAR_INIT(1);
+static atomic_int zxOrientationRefreshInFlight = ATOMIC_VAR_INIT(0);
+static atomic_int zxOrientationEverSynced = ATOMIC_VAR_INIT(0);
+static double zxLastOrientationRefreshSec = 0.0;
+
+static pthread_mutex_t zxSurfaceMutex = PTHREAD_MUTEX_INITIALIZER;
+static IOSurfaceRef zxPersistentSurface = NULL;
+static int zxPersistentSurfaceW = 0;
+static int zxPersistentSurfaceH = 0;
 
 static double zxScreenMonotonicSeconds(void)
 {
@@ -67,6 +76,8 @@ Get the size of the screen and set them.
             int orientation = [springboard _frontMostAppOrientation];
             if (orientation >= 1 && orientation <= 4) {
                 atomic_store_explicit(&zxLastScreenOrientation, orientation, memory_order_release);
+                atomic_store_explicit(&zxOrientationEverSynced, 1, memory_order_release);
+                zxLastOrientationRefreshSec = zxScreenMonotonicSeconds();
             }
             return orientation;
         }
@@ -85,6 +96,8 @@ Get the size of the screen and set them.
                 int orientation = [springboard _frontMostAppOrientation];
                 if (orientation >= 1 && orientation <= 4) {
                     atomic_store_explicit(&zxLastScreenOrientation, orientation, memory_order_release);
+                    atomic_store_explicit(&zxOrientationEverSynced, 1, memory_order_release);
+                    zxLastOrientationRefreshSec = zxScreenMonotonicSeconds();
                 }
             }
             @catch (NSException *exception) {
@@ -105,6 +118,37 @@ Get the size of the screen and set them.
     if (queueSeconds > 1.0)
         zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue screenOrientation wait=%.3fs", queueSeconds]);
 
+    return atomic_load_explicit(&zxLastScreenOrientation, memory_order_acquire);
+}
+
++ (int)getCachedScreenOrientation
+{
+    if ([NSThread isMainThread]) {
+        return [self getScreenOrientation];
+    }
+    if (!atomic_load_explicit(&zxOrientationEverSynced, memory_order_acquire)) {
+        return [self getScreenOrientation];
+    }
+    double now = zxScreenMonotonicSeconds();
+    if (now - zxLastOrientationRefreshSec >= 0.25) {
+        int expected = 0;
+        if (atomic_compare_exchange_strong_explicit(&zxOrientationRefreshInFlight, &expected, 1,
+                                                    memory_order_acq_rel, memory_order_relaxed)) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                @try {
+                    SpringBoard *springboard = (SpringBoard*)[%c(SpringBoard) sharedApplication];
+                    int orientation = [springboard _frontMostAppOrientation];
+                    if (orientation >= 1 && orientation <= 4) {
+                        atomic_store_explicit(&zxLastScreenOrientation, orientation, memory_order_release);
+                    }
+                } @catch (NSException *exception) {
+                    NSLog(@"com.zjx.springboard: Debug: %@", exception.reason);
+                }
+                zxLastOrientationRefreshSec = zxScreenMonotonicSeconds();
+                atomic_store_explicit(&zxOrientationRefreshInFlight, 0, memory_order_release);
+            });
+        }
+    }
     return atomic_load_explicit(&zxLastScreenOrientation, memory_order_acquire);
 }
 
@@ -272,6 +316,36 @@ OBJC_EXTERN UIImage *_UICreateScreenUIImage(void);
     return cgImageRef;
 }
 
+static IOSurfaceRef zxEnsurePersistentSurfaceLocked(int width, int height) {
+    if (zxPersistentSurface && zxPersistentSurfaceW == width && zxPersistentSurfaceH == height) {
+        return zxPersistentSurface;
+    }
+    if (zxPersistentSurface) {
+        CFRelease(zxPersistentSurface);
+        zxPersistentSurface = NULL;
+        zxPersistentSurfaceW = 0;
+        zxPersistentSurfaceH = 0;
+    }
+    int bytesPerElement = 4;
+    int bytesPerRow = roundUp(bytesPerElement * width, 32);
+    NSDictionary *properties = @{
+        @"IOSurfaceAllocSize": @(bytesPerRow * height),
+        @"IOSurfaceBytesPerElement": @(bytesPerElement),
+        @"IOSurfaceBytesPerRow": @(bytesPerRow),
+        @"IOSurfaceHeight": @(height),
+        @"IOSurfaceIsGlobal": @1,
+        @"IOSurfacePixelFormat": @1111970369,
+        @"IOSurfaceWidth": @(width),
+    };
+    IOSurfaceRef created = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
+    if (created) {
+        zxPersistentSurface = created;
+        zxPersistentSurfaceW = width;
+        zxPersistentSurfaceH = height;
+    }
+    return zxPersistentSurface;
+}
+
 + (BOOL)capturePortraitBGRAInto:(uint8_t *)dest
                        capacity:(size_t)capacity
                           width:(size_t *)outWidth
@@ -299,19 +373,12 @@ OBJC_EXTERN UIImage *_UICreateScreenUIImage(void);
     size_t needed = packedRow * (size_t)height;
     if (needed > capacity) return NO;
 
-    int bytesPerElement = 4;
-    int bytesPerRow = roundUp(bytesPerElement * width, 32);
-    NSDictionary *properties = @{
-        @"IOSurfaceAllocSize": @(bytesPerRow * height),
-        @"IOSurfaceBytesPerElement": @(bytesPerElement),
-        @"IOSurfaceBytesPerRow": @(bytesPerRow),
-        @"IOSurfaceHeight": @(height),
-        @"IOSurfaceIsGlobal": @1,
-        @"IOSurfacePixelFormat": @1111970369,
-        @"IOSurfaceWidth": @(width),
-    };
-    IOSurfaceRef screenSurface = IOSurfaceCreate((__bridge CFDictionaryRef)properties);
-    if (!screenSurface) return NO;
+    pthread_mutex_lock(&zxSurfaceMutex);
+    IOSurfaceRef screenSurface = zxEnsurePersistentSurfaceLocked(width, height);
+    if (!screenSurface) {
+        pthread_mutex_unlock(&zxSurfaceMutex);
+        return NO;
+    }
 
     CARenderServerRenderDisplay(0, CFSTR("LCD"), screenSurface, 0, 0);
 
@@ -319,7 +386,7 @@ OBJC_EXTERN UIImage *_UICreateScreenUIImage(void);
     // waits for the IOSurface write fence and invalidates CPU cache lines.
     const uint32_t readOnly = 1; // kIOSurfaceLockReadOnly
     if (IOSurfaceLock(screenSurface, readOnly, NULL) != KERN_SUCCESS) {
-        CFRelease(screenSurface);
+        pthread_mutex_unlock(&zxSurfaceMutex);
         return NO;
     }
 
@@ -340,7 +407,79 @@ OBJC_EXTERN UIImage *_UICreateScreenUIImage(void);
         *outHeight = (size_t)height;
     }
     IOSurfaceUnlock(screenSurface, readOnly, NULL);
-    CFRelease(screenSurface);
+    pthread_mutex_unlock(&zxSurfaceMutex);
+    return ok;
+}
+
++ (BOOL)capturePhysicalBGRAInto:(uint8_t *)dest
+                       capacity:(size_t)capacity
+                          width:(size_t *)outWidth
+                         height:(size_t *)outHeight
+                orientationMode:(NSString *)orientationMode
+                 outOrientation:(int *)outOrientation
+{
+    if (!dest || !outWidth || !outHeight) return NO;
+    NSString *searchText = getDeviceName();
+    NSRange range = [searchText rangeOfString:@"^iPad[8-9]|iPad[1-9][0-9]+" options:NSRegularExpressionSearch];
+    if (range.location != NSNotFound) return NO;
+
+    int orientation = 1;
+    if ([orientationMode isEqualToString:@"raw"] || [orientationMode isEqualToString:@"portrait_fast"]) {
+        orientation = 1;
+    } else {
+        orientation = [self getCachedScreenOrientation];
+        if (orientation < 1 || orientation > 4) orientation = 1;
+    }
+    if (outOrientation) *outOrientation = orientation;
+
+    CGFloat scale = [self getScale];
+    CGSize screenSize = [UIScreen mainScreen].bounds.size;
+    int width = (int)(screenSize.width * scale);
+    int height = (int)(screenSize.height * scale);
+    if (width > height) {
+        int temp = width;
+        width = height;
+        height = temp;
+    }
+    if (width <= 0 || height <= 0 || width > 8192 || height > 8192) return NO;
+
+    size_t packedRow = (size_t)width * 4ULL;
+    size_t needed = packedRow * (size_t)height;
+    if (needed > capacity) return NO;
+
+    pthread_mutex_lock(&zxSurfaceMutex);
+    IOSurfaceRef screenSurface = zxEnsurePersistentSurfaceLocked(width, height);
+    if (!screenSurface) {
+        pthread_mutex_unlock(&zxSurfaceMutex);
+        return NO;
+    }
+
+    CARenderServerRenderDisplay(0, CFSTR("LCD"), screenSurface, 0, 0);
+
+    const uint32_t readOnly = 1; // kIOSurfaceLockReadOnly
+    if (IOSurfaceLock(screenSurface, readOnly, NULL) != KERN_SUCCESS) {
+        pthread_mutex_unlock(&zxSurfaceMutex);
+        return NO;
+    }
+
+    const uint8_t *base = (const uint8_t *)IOSurfaceGetBaseAddress(screenSurface);
+    size_t surfStride = IOSurfaceGetBytesPerRow(screenSurface);
+    size_t surfW = IOSurfaceGetWidth(screenSurface);
+    size_t surfH = IOSurfaceGetHeight(screenSurface);
+    BOOL ok = (base != NULL && surfW == (size_t)width && surfH == (size_t)height && surfStride >= packedRow);
+    if (ok) {
+        if (surfStride == packedRow) {
+            memcpy(dest, base, needed);
+        } else {
+            for (size_t y = 0; y < (size_t)height; ++y) {
+                memcpy(dest + y * packedRow, base + y * surfStride, packedRow);
+            }
+        }
+        *outWidth = (size_t)width;
+        *outHeight = (size_t)height;
+    }
+    IOSurfaceUnlock(screenSurface, readOnly, NULL);
+    pthread_mutex_unlock(&zxSurfaceMutex);
     return ok;
 }
 

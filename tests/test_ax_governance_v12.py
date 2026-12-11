@@ -34,7 +34,7 @@ class AXGovernanceV12Tests(unittest.TestCase):
     def test_g2_dynamic_timeouts_and_bounded_final_attempt_diagnostics(self):
         self.assertIn('return (float)fmin(1.5, fmax(0.5, budget * 0.4));', self.tree)
         self.assertIn('if (setTimeout) setTimeout(application, zxLegacyMessagingTimeout(budget));', self.tree)
-        self.assertIn('if (attempt == 3) {', self.tree)
+        self.assertIn('if (attempt + 1 == maxAttempts) {', self.tree)
         self.assertIn('if (setTimeout) setTimeout(application, 0.25f);', self.tree)
         self.assertIn('CFAbsoluteTime diagnosticDeadline = CFAbsoluteTimeGetCurrent() + 0.6;', self.tree)
         self.assertIn('double maxTimeout = (attribute == 2095 || attribute == 3015) ? 1.2 : 0.5;', self.visible)

@@ -549,6 +549,12 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
             zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP match slow total=%.3fs spawn=%.3fs cap=%.3fs send=%.3fs worker=%.3fs shm=%d fmt=%u",
                                 tDone - t0, tSpawn - t0, tCap - tSpawn, tSend - tCap, tDone - tSend, useShm ? 1 : 0, (unsigned)pixFmt]);
         }
+        if (result) {
+            NSMutableDictionary *enriched = [result mutableCopy];
+            enriched[@"captureMs"] = @(needCapture ? (tCap - tSpawn) * 1000.0 : 0.0);
+            enriched[@"workerMs"] = @((tDone - tSend) * 1000.0);
+            return enriched;
+        }
         return result;
     } @finally {
         [_lock unlock];

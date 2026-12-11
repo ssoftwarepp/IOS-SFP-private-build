@@ -374,9 +374,19 @@ NSData *zxCopyAccessibilityVisible2095WithBudget(NSTimeInterval budget, NSError 
 
 NSData *zxCopyAccessibilityVisible2095WithOptions(NSTimeInterval budget, ZXAXAttributeScope attrScope, BOOL probeCounts, NSError **error)
 {
+    return zxCopyAccessibilityVisible2095WithExtras(budget, attrScope, probeCounts, nil, error);
+}
+
+NSData *zxCopyAccessibilityVisible2095WithExtras(NSTimeInterval budget, ZXAXAttributeScope attrScope, BOOL probeCounts, NSDictionary *extraOptions, NSError **error)
+{
     ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();
     if (clientClosed()) return nil;
     if ((attrScope & ZXAXAttributeScopeBoth) == 0) attrScope = ZXAXAttributeScopeNumeric;
+    NSDictionary *filterDict = [extraOptions[@"filter"] isKindOfClass:[NSDictionary class]] ? extraOptions[@"filter"] : nil;
+    NSUInteger filterIndex = 0;
+    if ([filterDict[@"index"] isKindOfClass:[NSNumber class]] && [filterDict[@"index"] integerValue] > 0) {
+        filterIndex = (NSUInteger)[filterDict[@"index"] integerValue];
+    }
     ZXVisibleCapture *capture = [ZXVisibleCapture new];
     capture.attrScope = attrScope;
     capture.probeCounts = probeCounts;
@@ -546,6 +556,7 @@ NSData *zxCopyAccessibilityVisible2095WithOptions(NSTimeInterval budget, ZXAXAtt
                     zxVisibleCheckpoint(capture, @"count-skip-3015", @"skipped", @{@"reason": @"probeCounts=false"});
                 }
                 NSMutableArray *children = [NSMutableArray array];
+                ZXAXFilterState filterState = { filterDict, filterIndex, 0, NO };
                 for (NSUInteger index = 0; index < length; ++index) {
                     capture.nodeIndex = index;
                     capture.attribute = nil;
@@ -563,8 +574,10 @@ NSData *zxCopyAccessibilityVisible2095WithOptions(NSTimeInterval budget, ZXAXAtt
                             continue;
                         }
                         NSDictionary *node = zxVisibleNodeC(capture, element, index);
-                        if (node) [children addObject:node];
-                        else if (capture.readBudgetSkipped || !zxVisibleWithinBudget(capture)) {
+                        if (node) {
+                            [children addObject:node];
+                            if (filterDict.count && zxAXCheckFilterHit(node, &filterState)) break;
+                        } else if (capture.readBudgetSkipped || !zxVisibleWithinBudget(capture)) {
                             zxVisibleLimit(capture, @"budget", 230, @"node-budget"); break;
                         } else ++capture.skipped;
                     }
@@ -579,11 +592,13 @@ NSData *zxCopyAccessibilityVisible2095WithOptions(NSTimeInterval budget, ZXAXAtt
                 capture.diagnostics[@"captureMs"] = @((ZX_VISIBLE_NOW() - capture.captureStarted) * 1000);
                 if (length && !children.count && !capture.limited) { zxVisibleFail(capture, 130, @"node-build", nil, nil, -1, @"Nonempty 2095 list produced no valid nodes"); return; }
                 zxVisibleCheckpoint(capture, @"node-build", capture.limited ? @"partial" : @"ok", @{@"returned": @(children.count), @"skipped": @(capture.skipped)});
-                snapshot = @{@"pid": @(capture.pid), @"mode": @"visible2095", @"backend": @"c-ax",
+                NSMutableDictionary *mutableSnapshot = [@{@"pid": @(capture.pid), @"mode": @"visible2095", @"backend": @"c-ax",
                     @"attrScope": zxAttrScopeName(capture.attrScope), @"probeCounts": @(capture.probeCounts),
                     @"count": @(children.count + 1), @"candidateCount": @(children.count), @"sourceCounts": sourceCounts,
                     @"budgetMs": @(budget * 1000), @"limitReached": @(capture.limited), @"diagnostics": capture.diagnostics,
-                    @"root": @{@"role": @"AXApplication", @"source": @"application", @"snapshotPath": @"root", @"children": children}};
+                    @"root": @{@"role": @"AXApplication", @"source": @"application", @"snapshotPath": @"root", @"children": children}} mutableCopy];
+                if (filterDict.count) mutableSnapshot[@"filterMatched"] = @(filterState.matched);
+                snapshot = mutableSnapshot;
             } @catch (NSException *exception) {
                 zxVisibleFail(capture, 190, capture.stage, capture.attribute, capture.axStatus, capture.nodeIndex,
                     [NSString stringWithFormat:@"%@: %@", exception.name, exception.reason ?: @""]);
@@ -594,16 +609,21 @@ NSData *zxCopyAccessibilityVisible2095WithOptions(NSTimeInterval budget, ZXAXAtt
                 if (frontboard) dlclose(frontboard);
             }
         };
+        double mainQueueWaitMs = 0.0;
         if ([NSThread isMainThread]) runCapture();
         else {
             double submittedAt = zxAXQueueMonotonicSeconds();
             dispatch_sync(dispatch_get_main_queue(), runCapture);
             double queueWait = enteredAt - submittedAt;
+            if (queueWait > 0) mainQueueWaitMs = queueWait * 1000.0;
             if (queueWait > 1.0)
                 zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue AX visible2095 wait=%.3fs", queueWait]);
         }
         if (clientClosed()) return nil;
         if (capture.failure) { if (error) *error = capture.failure; return nil; }
+        if ([snapshot isKindOfClass:[NSMutableDictionary class]]) {
+            ((NSMutableDictionary *)snapshot)[@"mainQueueWaitMs"] = @(mainQueueWaitMs);
+        }
         @try {
             capture.stage = @"json-serialize";
             NSError *jsonError = nil;
@@ -613,7 +633,11 @@ NSData *zxCopyAccessibilityVisible2095WithOptions(NSTimeInterval budget, ZXAXAtt
             } else {
                 zxVisibleCheckpoint(capture, @"json-serialize", @"ok", nil);
                 capture.diagnostics[@"stage"] = @"complete";
-                capture.diagnostics[@"elapsedMs"] = @((ZX_VISIBLE_NOW() - capture.started) * 1000);
+                double elapsedMs = (ZX_VISIBLE_NOW() - capture.started) * 1000;
+                capture.diagnostics[@"elapsedMs"] = @(elapsedMs);
+                if ([snapshot isKindOfClass:[NSMutableDictionary class]]) {
+                    ((NSMutableDictionary *)snapshot)[@"elapsedMs"] = @(elapsedMs);
+                }
                 NSData *data = ZX_VISIBLE_SERIALIZE(snapshot, &jsonError);
                 if (data) return data;
                 zxVisibleFail(capture, 140, @"json-serialize", nil, nil, -1, jsonError.localizedDescription ?: @"Final JSON encoding failed");

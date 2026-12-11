@@ -64,7 +64,7 @@ class AXParamsAndStabilityV13Tests(unittest.TestCase):
         self.assertIn('@"probeCounts": @(capture.probeCounts)', self.visible)
 
     def test_task32_and_http_validate_attr_scope_and_probe_counts(self):
-        self.assertIn("if (parts.count > 4 ||", self.task)
+        self.assertIn("if (parts.count > 5 ||", self.task)
         self.assertIn("AX attrScope must be numeric, string, or both", self.task)
         self.assertIn("AX probeCounts must be 0 or 1", self.task)
         self.assertIn("zxCopyAccessibilityVisible2095WithOptions(budget, attrScope, probeCounts, &error)", self.task)

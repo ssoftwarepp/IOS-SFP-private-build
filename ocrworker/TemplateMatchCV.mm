@@ -45,10 +45,40 @@ struct CachedFrame {
     uint64_t frame_id = 0;
     int width = 0;
     int height = 0;
+    int orientation = 1;
+    bool lazy = false;
+    bool raw_is_bgra = false;
+    cv::Mat raw_4ch;
     cv::Mat bgr_1x;
     cv::Mat gray_1x;
     cv::Mat gray_half;
 };
+
+static cv::Mat extractGrayPatch(const CachedFrame &frame, const cv::Rect &rect) {
+    if (!frame.gray_1x.empty()) {
+        return frame.gray_1x(rect);
+    }
+    if (!frame.raw_4ch.empty()) {
+        cv::Mat patch;
+        cv::cvtColor(frame.raw_4ch(rect), patch,
+                     frame.raw_is_bgra ? cv::COLOR_BGRA2GRAY : cv::COLOR_RGBA2GRAY);
+        return patch;
+    }
+    return cv::Mat();
+}
+
+static cv::Mat extractBgrPatch(const CachedFrame &frame, const cv::Rect &rect) {
+    if (!frame.bgr_1x.empty()) {
+        return frame.bgr_1x(rect);
+    }
+    if (!frame.raw_4ch.empty()) {
+        cv::Mat patch;
+        cv::cvtColor(frame.raw_4ch(rect), patch,
+                     frame.raw_is_bgra ? cv::COLOR_BGRA2BGR : cv::COLOR_RGBA2BGR);
+        return patch;
+    }
+    return cv::Mat();
+}
 
 struct MatchHit {
     int index = 0;
@@ -133,15 +163,31 @@ static void runExactWindow(const CachedFrame &frame, const CachedTemplate &tpl,
                            bool gray, int limit, std::vector<MatchHit> &hits) {
     if (winW < tpl.width || winH < tpl.height) return;
     cv::Rect rect(winX, winY, winW, winH);
+    cv::Mat srcStorage;
+    const cv::Mat *srcPtr = nullptr;
+    if (gray) {
+        if (!frame.gray_1x.empty()) {
+            srcStorage = frame.gray_1x(rect);
+        } else {
+            srcStorage = extractGrayPatch(frame, rect);
+        }
+        srcPtr = &srcStorage;
+    } else {
+        if (!frame.bgr_1x.empty()) {
+            srcStorage = frame.bgr_1x(rect);
+        } else {
+            srcStorage = extractBgrPatch(frame, rect);
+        }
+        srcPtr = &srcStorage;
+    }
+    if (srcPtr->empty()) return;
     cv::Mat res;
     if (!tpl.has_alpha) {
-        const cv::Mat &src = gray ? frame.gray_1x(rect) : frame.bgr_1x(rect);
         const cv::Mat &pat = gray ? tpl.gray_1x : tpl.bgr_1x;
-        cv::matchTemplate(src, pat, res, cv::TM_CCOEFF_NORMED);
+        cv::matchTemplate(*srcPtr, pat, res, cv::TM_CCOEFF_NORMED);
     } else {
-        const cv::Mat &src = gray ? frame.gray_1x(rect) : frame.bgr_1x(rect);
         const cv::Mat &pat = gray ? tpl.gray_1x : tpl.bgr_1x;
-        cv::matchTemplate(src, pat, res, cv::TM_CCORR_NORMED, tpl.mask_1x);
+        cv::matchTemplate(*srcPtr, pat, res, cv::TM_CCORR_NORMED, tpl.mask_1x);
     }
     for (int r = 0; r < res.rows; ++r) {
         const float *row = res.ptr<float>(r);
@@ -151,7 +197,13 @@ static void runExactWindow(const CachedFrame &frame, const CachedTemplate &tpl,
             double score = std::min(1.0, std::max(0.0, (double)val));
             int gx = winX + c;
             int gy = winY + r;
-            if (!gray && !passColorMeanGuard(frame.bgr_1x, gx, gy, tpl)) continue;
+            if (!gray) {
+                if (!frame.bgr_1x.empty()) {
+                    if (!passColorMeanGuard(frame.bgr_1x, gx, gy, tpl)) continue;
+                } else {
+                    if (!passColorMeanGuard(*srcPtr, c, r, tpl)) continue;
+                }
+            }
             MatchHit hit;
             hit.index = itemIndex;
             hit.x = gx;
@@ -170,27 +222,45 @@ static void matchOneTemplate(const CachedFrame &frame, const CachedTemplate &tpl
                              int itemIndex, double scale, double threshold,
                              bool gray, int limit, std::vector<MatchHit> &hits) {
     if (tpl.active_pixels == 0 || roiW < tpl.width || roiH < tpl.height) return;
-    const bool usePyramid = ((int64_t)roiW * roiH > 260LL * 260LL) &&
+    const bool canPyramid = ((int64_t)roiW * roiH > 260LL * 260LL) &&
                             tpl.width >= 24 && tpl.height >= 24 &&
-                            !tpl.gray_half.empty() && !frame.gray_half.empty();
-    if (!usePyramid) {
+                            !tpl.gray_half.empty();
+    if (!canPyramid) {
         runExactWindow(frame, tpl, roiX, roiY, roiW, roiH, itemIndex, scale, threshold, gray, limit, hits);
         return;
     }
 
+    cv::Mat coarseSrc;
     int cX = roiX / 2;
     int cY = roiY / 2;
-    int cRight = std::min(frame.gray_half.cols, (roiX + roiW + 1) / 2);
-    int cBottom = std::min(frame.gray_half.rows, (roiY + roiH + 1) / 2);
-    int cW = cRight - cX;
-    int cH = cBottom - cY;
-    if (cW < tpl.gray_half.cols || cH < tpl.gray_half.rows) {
+    if (!frame.gray_half.empty()) {
+        int cRight = std::min(frame.gray_half.cols, (roiX + roiW + 1) / 2);
+        int cBottom = std::min(frame.gray_half.rows, (roiY + roiH + 1) / 2);
+        int cW = cRight - cX;
+        int cH = cBottom - cY;
+        if (cW < tpl.gray_half.cols || cH < tpl.gray_half.rows) {
+            runExactWindow(frame, tpl, roiX, roiY, roiW, roiH, itemIndex, scale, threshold, gray, limit, hits);
+            return;
+        }
+        coarseSrc = frame.gray_half(cv::Rect(cX, cY, cW, cH));
+    } else if (!frame.raw_4ch.empty()) {
+        cv::Mat roiGray = extractGrayPatch(frame, cv::Rect(roiX, roiY, roiW, roiH));
+        int cW = roiW / 2;
+        int cH = roiH / 2;
+        if (roiGray.empty() || cW < tpl.gray_half.cols || cH < tpl.gray_half.rows) {
+            runExactWindow(frame, tpl, roiX, roiY, roiW, roiH, itemIndex, scale, threshold, gray, limit, hits);
+            return;
+        }
+        cv::resize(roiGray, coarseSrc, cv::Size(cW, cH), 0, 0, cv::INTER_AREA);
+        cX = roiX / 2;
+        cY = roiY / 2;
+    } else {
         runExactWindow(frame, tpl, roiX, roiY, roiW, roiH, itemIndex, scale, threshold, gray, limit, hits);
         return;
     }
 
     cv::Mat coarseRes;
-    cv::matchTemplate(frame.gray_half(cv::Rect(cX, cY, cW, cH)), tpl.gray_half, coarseRes, cv::TM_CCOEFF_NORMED);
+    cv::matchTemplate(coarseSrc, tpl.gray_half, coarseRes, cv::TM_CCOEFF_NORMED);
     double coarseMin = std::max(0.55, threshold - 0.22);
 
     struct CoarsePeak {
@@ -457,20 +527,41 @@ static NSDictionary *hitToDict(const MatchHit &h) {
     }
 
     const CachedFrame *activeFrame = nullptr;
+    BOOL lazyConvert = [request[@"lazyConvert"] isKindOfClass:NSNumber.class] &&
+                       [request[@"lazyConvert"] boolValue];
+    int frameOrientation = [request[@"frameOrientation"] isKindOfClass:NSNumber.class]
+                           ? [request[@"frameOrientation"] intValue] : 1;
+    if (frameOrientation < 1 || frameOrientation > 4) frameOrientation = 1;
+
     if (pixels && width > 0 && height > 0) {
         if (width > 8192 || height > 8192) {
             return @{@"error": @"screen dimensions out of range"};
         }
         cv::Mat rawMat((int)height, (int)width, CV_8UC4, (void *)pixels);
+        cv::Mat orientedMat;
+        if (isBGRA && frameOrientation != 1) {
+            int rotCode = (frameOrientation == 4) ? cv::ROTATE_90_CLOCKWISE :
+                          (frameOrientation == 3) ? cv::ROTATE_90_COUNTERCLOCKWISE : cv::ROTATE_180;
+            cv::rotate(rawMat, orientedMat, rotCode);
+        } else {
+            orientedMat = rawMat;
+        }
         CachedFrame next;
         next.frame_id = ++_nextFrameId;
-        next.width = (int)width;
-        next.height = (int)height;
-        cv::cvtColor(rawMat, next.bgr_1x, isBGRA ? cv::COLOR_BGRA2BGR : cv::COLOR_RGBA2BGR);
-        cv::cvtColor(next.bgr_1x, next.gray_1x, cv::COLOR_BGR2GRAY);
-        if (width >= 2 && height >= 2) {
-            cv::resize(next.gray_1x, next.gray_half, cv::Size((int)width / 2, (int)height / 2),
-                       0, 0, cv::INTER_AREA);
+        next.width = orientedMat.cols;
+        next.height = orientedMat.rows;
+        next.orientation = frameOrientation;
+        next.lazy = (bool)lazyConvert;
+        next.raw_is_bgra = (bool)isBGRA;
+        if (lazyConvert) {
+            next.raw_4ch = orientedMat.clone();
+        } else {
+            cv::cvtColor(orientedMat, next.bgr_1x, isBGRA ? cv::COLOR_BGRA2BGR : cv::COLOR_RGBA2BGR);
+            cv::cvtColor(next.bgr_1x, next.gray_1x, cv::COLOR_BGR2GRAY);
+            if (next.width >= 2 && next.height >= 2) {
+                cv::resize(next.gray_1x, next.gray_half, cv::Size(next.width / 2, next.height / 2),
+                           0, 0, cv::INTER_AREA);
+            }
         }
         _prevFrame = std::move(_curFrame);
         _curFrame = std::move(next);
@@ -684,8 +775,34 @@ static NSDictionary *hitToDict(const MatchHit &h) {
         @"height": @(sh),
         @"gray": @(defaultGray),
         @"frameId": @(activeFrame->frame_id),
+        @"orientation": @(activeFrame->orientation),
         @"engine": @"opencv",
     } mutableCopy];
+    if ([request[@"includeFrameDiff"] isKindOfClass:NSNumber.class] && [request[@"includeFrameDiff"] boolValue]) {
+        cv::Rect diffRect(0, 0, sw, sh);
+        NSArray *diffRoi = request[@"diffRegion"];
+        if ([diffRoi isKindOfClass:NSArray.class] && diffRoi.count == 4) {
+            int dl = std::max(0, [diffRoi[0] intValue]);
+            int dt = std::max(0, [diffRoi[1] intValue]);
+            int dr = std::min(sw, dl + [diffRoi[2] intValue]);
+            int db = std::min(sh, dt + [diffRoi[3] intValue]);
+            if (dl < dr && dt < db) diffRect = cv::Rect(dl, dt, dr - dl, db - dt);
+        }
+        if (activeFrame == &_curFrame && _prevFrame.frame_id > 0 &&
+            _prevFrame.width == sw && _prevFrame.height == sh) {
+            cv::Mat curGray = extractGrayPatch(*activeFrame, diffRect);
+            cv::Mat prevGray = extractGrayPatch(_prevFrame, diffRect);
+            if (!curGray.empty() && !prevGray.empty() && curGray.size() == prevGray.size()) {
+                cv::Mat diffMat;
+                cv::absdiff(curGray, prevGray, diffMat);
+                response[@"frameDiff"] = @(cv::mean(diffMat)[0] / 255.0);
+            } else {
+                response[@"frameDiff"] = [NSNull null];
+            }
+        } else {
+            response[@"frameDiff"] = [NSNull null];
+        }
+    }
     if (isBatchItems) {
         response[@"results"] = itemResults;
     }

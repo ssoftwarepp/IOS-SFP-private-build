@@ -98,6 +98,8 @@ static unsigned char *zxCaptureScreenRGBA(NSString *snapshotPath, size_t *outW, 
 }
 
 static BOOL zxCaptureScreenIntoBuffer(NSString *snapshotPath,
+                                      NSString *orientationMode,
+                                      int *outOrientation,
                                       uint8_t *dest,
                                       size_t capacity,
                                       uint32_t *outW,
@@ -106,11 +108,32 @@ static BOOL zxCaptureScreenIntoBuffer(NSString *snapshotPath,
                                       NSString **outError) {
     if (!snapshotPath) {
         size_t bw = 0, bh = 0;
-        if ([Screen capturePortraitBGRAInto:dest capacity:capacity width:&bw height:&bh]) {
-            *outW = (uint32_t)bw;
-            *outH = (uint32_t)bh;
-            *outFmt = ZXMatchPixelFormatBGRA;
-            return YES;
+        int capturedOrient = 1;
+        if (orientationMode.length) {
+            if ([Screen capturePhysicalBGRAInto:dest capacity:capacity width:&bw height:&bh
+                                orientationMode:orientationMode outOrientation:&capturedOrient]) {
+                *outW = (uint32_t)bw;
+                *outH = (uint32_t)bh;
+                *outFmt = ZXMatchPixelFormatBGRA;
+                if (outOrientation) *outOrientation = capturedOrient;
+                return YES;
+            }
+        } else {
+            if ([Screen capturePortraitBGRAInto:dest capacity:capacity width:&bw height:&bh]) {
+                *outW = (uint32_t)bw;
+                *outH = (uint32_t)bh;
+                *outFmt = ZXMatchPixelFormatBGRA;
+                if (outOrientation) *outOrientation = 1;
+                return YES;
+            }
+            if ([Screen capturePhysicalBGRAInto:dest capacity:capacity width:&bw height:&bh
+                                orientationMode:@"auto" outOrientation:&capturedOrient]) {
+                *outW = (uint32_t)bw;
+                *outH = (uint32_t)bh;
+                *outFmt = ZXMatchPixelFormatBGRA;
+                if (outOrientation) *outOrientation = capturedOrient;
+                return YES;
+            }
         }
     }
     NSError *capErr = nil;
@@ -131,6 +154,7 @@ static BOOL zxCaptureScreenIntoBuffer(NSString *snapshotPath,
     *outW = (uint32_t)sw;
     *outH = (uint32_t)sh;
     *outFmt = ZXMatchPixelFormatRGBA;
+    if (outOrientation) *outOrientation = snapshotPath ? 1 : [Screen getCachedScreenOrientation];
     return YES;
 }
 
@@ -139,23 +163,52 @@ static NSData *zxMaskedTemplateMatchesOpenCV(NSDictionary *request, NSError **er
                       [request[@"frameId"] unsignedLongLongValue] > 0;
     NSString *captureSlot = [request[@"captureSlot"] isKindOfClass:[NSString class]] ? request[@"captureSlot"] : nil;
     NSString *snapshotPath = [request[@"screenshot"] isKindOfClass:[NSString class]] ? request[@"screenshot"] : nil;
+    NSString *orientationMode = nil;
+    id omVal = request[@"orientationMode"];
+    if (omVal && omVal != [NSNull null]) {
+        if (![omVal isKindOfClass:[NSString class]] ||
+            ![@[@"auto", @"portrait_fast", @"raw"] containsObject:omVal]) {
+            if (error) *error = zxMatchError(@"orientationMode must be auto, portrait_fast, or raw");
+            return nil;
+        }
+        orientationMode = (NSString *)omVal;
+    }
     BOOL reuseCached = (hasFrameId || [captureSlot isEqualToString:@"prev"]) && !snapshotPath &&
                        ![captureSlot isEqualToString:@"cur"];
 
+    NSMutableDictionary *wireRequest = [request mutableCopy];
+    int targetOrientation = 1;
+    if (!reuseCached && !snapshotPath) {
+        if ([orientationMode isEqualToString:@"raw"] || [orientationMode isEqualToString:@"portrait_fast"]) {
+            targetOrientation = 1;
+        } else {
+            targetOrientation = [Screen getCachedScreenOrientation];
+            if (targetOrientation < 1 || targetOrientation > 4) targetOrientation = 1;
+        }
+        wireRequest[@"frameOrientation"] = @(targetOrientation);
+    }
+
+    __block int actualOrientation = targetOrientation;
     NSString *workerError = nil;
     NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge]
-        matchTemplatesRequest:request
+        matchTemplatesRequest:wireRequest
                   captureSlot:!reuseCached
                  fillFrameBuf:^BOOL(uint8_t *buffer, size_t capacity,
                                     uint32_t *outW, uint32_t *outH,
                                     ZXMatchPixelFormat *outFmt,
                                     NSString **fillErr) {
-                     return zxCaptureScreenIntoBuffer(snapshotPath, buffer, capacity, outW, outH, outFmt, fillErr);
+                     return zxCaptureScreenIntoBuffer(snapshotPath, orientationMode, &actualOrientation,
+                                                      buffer, capacity, outW, outH, outFmt, fillErr);
                  }
                         error:&workerError];
     if (!result) {
         if (error) *error = zxMatchError(workerError ?: @"opencv template match failed");
         return nil;
+    }
+    if (!result[@"orientation"]) {
+        NSMutableDictionary *mutableRes = [result mutableCopy];
+        mutableRes[@"orientation"] = @(actualOrientation);
+        result = mutableRes;
     }
     return [NSJSONSerialization dataWithJSONObject:result options:0 error:error];
 }

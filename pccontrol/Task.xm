@@ -609,9 +609,48 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
             NSString *mode = parts.count > 1 ? parts[1] : @"legacy";
             NSString *attrScopeText = parts.count > 2 && [parts[2] length] ? parts[2] : @"numeric";
             NSString *probeCountsText = parts.count > 3 && [parts[3] length] ? parts[3] : @"0";
-            if (parts.count > 4 || ![@[@"legacy", @"visible2095"] containsObject:mode]) {
+            NSString *extraText = parts.count > 4 && [parts[4] length] ? parts[4] : nil;
+            if (parts.count > 5 || ![@[@"legacy", @"visible2095"] containsObject:mode]) {
                 notifyClient((UInt8 *)"-1;;AX mode must be legacy or visible2095\r\n", writeStreamRef);
                 return;
+            }
+            NSDictionary *extraOptions = nil;
+            if (extraText.length) {
+                NSData *extraData = nil;
+                if ([extraText hasPrefix:@"{"]) {
+                    extraData = [extraText dataUsingEncoding:NSUTF8StringEncoding];
+                } else {
+                    extraData = [[NSData alloc] initWithBase64EncodedString:extraText options:0];
+                }
+                id parsedExtra = extraData ? [NSJSONSerialization JSONObjectWithData:extraData options:0 error:nil] : nil;
+                if (![parsedExtra isKindOfClass:[NSDictionary class]]) {
+                    notifyClient((UInt8 *)"-1;;AX extra options must be a JSON object\r\n", writeStreamRef);
+                    return;
+                }
+                NSDictionary *extraDict = (NSDictionary *)parsedExtra;
+                id compactVal = extraDict[@"compactAttrs"];
+                if (compactVal && compactVal != [NSNull null] && ![compactVal isKindOfClass:[NSNumber class]]) {
+                    notifyClient((UInt8 *)"-1;;AX compactAttrs must be a boolean\r\n", writeStreamRef);
+                    return;
+                }
+                id maxAttemptsVal = extraDict[@"maxAttempts"];
+                if (maxAttemptsVal && maxAttemptsVal != [NSNull null]) {
+                    if (![maxAttemptsVal isKindOfClass:[NSNumber class]]) {
+                        notifyClient((UInt8 *)"-1;;AX maxAttempts must be an integer from 1 to 4\r\n", writeStreamRef);
+                        return;
+                    }
+                    NSInteger ma = [maxAttemptsVal integerValue];
+                    if (ma < 1 || ma > 4) {
+                        notifyClient((UInt8 *)"-1;;AX maxAttempts must be an integer from 1 to 4\r\n", writeStreamRef);
+                        return;
+                    }
+                }
+                id filterVal = extraDict[@"filter"];
+                if (filterVal && filterVal != [NSNull null] && ![filterVal isKindOfClass:[NSDictionary class]]) {
+                    notifyClient((UInt8 *)"-1;;AX filter must be a JSON object\r\n", writeStreamRef);
+                    return;
+                }
+                extraOptions = extraDict;
             }
             ZXAXAttributeScope attrScope = ZXAXAttributeScopeNumeric;
             if ([attrScopeText isEqualToString:@"numeric"]) {
@@ -643,9 +682,16 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 }
                 budget = milliseconds / 1000.0;
             }
-            NSData *treeData = [mode isEqualToString:@"visible2095"] ?
-                zxCopyAccessibilityVisible2095WithOptions(budget, attrScope, probeCounts, &error) :
-                zxCopyAccessibilityTreeWithOptions(budget, attrScope, probeCounts, &error);
+            NSData *treeData = nil;
+            if (extraOptions) {
+                treeData = [mode isEqualToString:@"visible2095"] ?
+                    zxCopyAccessibilityVisible2095WithExtras(budget, attrScope, probeCounts, extraOptions, &error) :
+                    zxCopyAccessibilityTreeWithExtras(budget, attrScope, probeCounts, extraOptions, &error);
+            } else {
+                treeData = [mode isEqualToString:@"visible2095"] ?
+                    zxCopyAccessibilityVisible2095WithOptions(budget, attrScope, probeCounts, &error) :
+                    zxCopyAccessibilityTreeWithOptions(budget, attrScope, probeCounts, &error);
+            }
             if (!treeData) {
                 NSLog(@"com.zjx.springboard: AX hierarchy failed: %@", error);
                 NSString *detail = error ? [NSString stringWithFormat:@"%@: %ld: %@",

@@ -11,7 +11,9 @@ typedef NS_OPTIONS(NSUInteger, ZXAXAttributeScope) {
 
 NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error);
 NSData *zxCopyAccessibilityTreeWithOptions(NSTimeInterval budget, ZXAXAttributeScope attrScope, BOOL probeCounts, NSError **error);
+NSData *zxCopyAccessibilityTreeWithExtras(NSTimeInterval budget, ZXAXAttributeScope attrScope, BOOL probeCounts, NSDictionary *extraOptions, NSError **error);
 NSData *zxCopyAccessibilityVisible2095WithBudget(NSTimeInterval budget, NSError **error);
 NSData *zxCopyAccessibilityVisible2095WithOptions(NSTimeInterval budget, ZXAXAttributeScope attrScope, BOOL probeCounts, NSError **error);
+NSData *zxCopyAccessibilityVisible2095WithExtras(NSTimeInterval budget, ZXAXAttributeScope attrScope, BOOL probeCounts, NSDictionary *extraOptions, NSError **error);
 NSData *zxCopyAccessibilityElementAtPoint(CGPoint point, NSError **error);
 NSData *zxCopyAccessibilityElementAtPointWithOptions(CGPoint point, NSDictionary *options, NSError **error);

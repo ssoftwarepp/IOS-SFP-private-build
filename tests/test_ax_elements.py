@@ -82,10 +82,10 @@ class AXProtocolTests(unittest.TestCase):
         self.assertIn("if ([NSThread isMainThread]) readForegroundPID();", source)
         self.assertIn("dispatch_sync(dispatch_get_main_queue(), readForegroundPID);", source)
         self.assertRegex(lookup, r'^\s*if \(clientClosed\(\)\)', )
-        self.assertIn('tree = zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts, attrScope, probeCounts);', source)
+        self.assertIn('tree = zxNode(application, 0, &count, &candidateCount, &limitReached, budget,', source)
         self.assertIn('dispatch_sync(dispatch_get_main_queue(), capture);', source)
         self.assertIn('void (^capture)(void) = ^{\n            if (clientClosed())', source)
-        self.assertIn('if (attempt < 3 && ![NSThread isMainThread]) usleep(delays[attempt]);', source)
+        self.assertIn('if (attempt + 1 < maxAttempts && ![NSThread isMainThread]) usleep(delays[attempt < 3 ? attempt : 2]);', source)
 
     def test_invalid_frontboard_pid_uses_live_springboard_pid(self):
         source = (Path(__file__).resolve().parent.parent / "pccontrol" /
@@ -303,7 +303,7 @@ class AXProtocolTests(unittest.TestCase):
         self.assertIn('sourceCounts[attribute.stringValue] = @(CFGetTypeID(raw) == CFArrayGetTypeID()', source)
         self.assertIn('@"sourceCounts": sourceCounts', source)
         self.assertIn('@"budgetMs": @(budget * 1000)', source)
-        self.assertIn('zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts, attrScope, probeCounts)', source)
+        self.assertIn('sourceCounts, attrScope, probeCounts, compactAttrs,', source)
         self.assertIn('zxCopyAccessibilityTreeWithOptions(budget, attrScope, probeCounts, &error)', task)
 
     def test_hierarchy_label_regex_keeps_other_filters_exact(self):
@@ -404,7 +404,7 @@ class AXProtocolTests(unittest.TestCase):
     def test_hierarchy_refreshes_foreground_pid_per_attempt(self):
         source = (Path(__file__).resolve().parent.parent / "pccontrol" /
                   "AccessibilityTree.xm").read_text(encoding="utf-8")
-        loop = source.split("for (NSUInteger attempt = 0; attempt < 4; ++attempt) {", 1)[1]
+        loop = source.split("for (NSUInteger attempt = 0; attempt < maxAttempts; ++attempt) {", 1)[1]
         self.assertLess(loop.index("readForegroundPID();"), loop.index("CFTypeRef application = create(pid);"))
 
     def test_hierarchy_rejects_missing_root(self):

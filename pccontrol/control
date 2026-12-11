@@ -1,7 +1,7 @@
 Package: com.zjx.pccontrol
 Name: IOS-SFP
 Depends: mobilesubstrate | ellekit, firmware (>= 15.0), python3
-Version: 1.0.2-sfp29-dashboard20261207
+Version: 1.0.2-sfp30-batchab20261211
 Architecture: iphoneos-arm64
 Description: ZXTouch rootless with AX queries and Chinese dashboard (iOS 15-18)
 Maintainer: softwarpp

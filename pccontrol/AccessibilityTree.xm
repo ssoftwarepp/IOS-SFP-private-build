@@ -9,6 +9,7 @@
 #import <signal.h>
 #import <errno.h>
 #import <math.h>
+#import <stdatomic.h>
 #import <time.h>
 
 static double zxAXQueueMonotonicSeconds(void)
@@ -104,9 +105,17 @@ static float zxLegacyMessagingTimeout(NSTimeInterval budget)
     return (float)fmin(1.5, fmax(0.5, budget * 0.4));
 }
 
+static atomic_int zxAssociatedPIDCache = 0;
+
+static void zxInvalidateAssociatedPIDCache(void)
+{
+    atomic_store(&zxAssociatedPIDCache, 0);
+}
+
 static void zxAssociatePIDOnMain(ZXAssociatePID associate, pid_t pid)
 {
     if (!associate || !zxIsLivePID(pid)) return;
+    if (atomic_load(&zxAssociatedPIDCache) == (int)pid) return;
     void (^work)(void) = ^{
         associate(getpid(), pid, 1);
         associate(pid, getpid(), 1);
@@ -115,6 +124,7 @@ static void zxAssociatePIDOnMain(ZXAssociatePID associate, pid_t pid)
     };
     if ([NSThread isMainThread]) work();
     else dispatch_sync(dispatch_get_main_queue(), work);
+    atomic_store(&zxAssociatedPIDCache, (int)pid);
 }
 
 static NSString *zxString(CFTypeRef value)
@@ -220,7 +230,53 @@ static id zxSanitizeJSONValue(id value)
     return [value description] ?: @"";
 }
 
-static NSMutableDictionary *zxLeafNode(CFTypeRef element, ZXAXAttributeScope attrScope)
+typedef struct {
+    __unsafe_unretained NSDictionary *filter;
+    NSUInteger targetIndex;
+    NSUInteger matchCount;
+    BOOL matched;
+} ZXAXFilterState;
+
+static BOOL zxAXStringMatches(NSString *actual, id expected, BOOL contains)
+{
+    if (![expected isKindOfClass:[NSString class]]) return YES;
+    NSString *exp = (NSString *)expected;
+    if (!exp.length) return YES;
+    if (![actual isKindOfClass:[NSString class]] || !actual.length) return NO;
+    return contains ? [actual containsString:exp] : [actual isEqualToString:exp];
+}
+
+static BOOL zxAXNodeMatchesFilter(NSDictionary *node, NSDictionary *filter)
+{
+    if (![node isKindOfClass:[NSDictionary class]] || ![filter isKindOfClass:[NSDictionary class]] || !filter.count) {
+        return NO;
+    }
+    BOOL hasConstraint = NO;
+    BOOL contains = [filter[@"contains"] isKindOfClass:[NSNumber class]] && [filter[@"contains"] boolValue];
+    for (NSString *field in @[@"label", @"identifier", @"elementType", @"role"]) {
+        id expected = filter[field];
+        if ([expected isKindOfClass:[NSString class]] && [(NSString *)expected length] > 0) {
+            hasConstraint = YES;
+            if (!zxAXStringMatches(node[field], expected, contains)) return NO;
+        }
+    }
+    return hasConstraint;
+}
+
+static BOOL zxAXCheckFilterHit(NSDictionary *node, ZXAXFilterState *state)
+{
+    if (!state || !state->filter || state->matched) return state ? state->matched : NO;
+    if (zxAXNodeMatchesFilter(node, state->filter)) {
+        if (state->matchCount >= state->targetIndex) {
+            state->matched = YES;
+            return YES;
+        }
+        state->matchCount += 1;
+    }
+    return NO;
+}
+
+static NSMutableDictionary *zxLeafNodeWithOptions(CFTypeRef element, ZXAXAttributeScope attrScope, BOOL compactAttrs)
 {
     BOOL useNumeric = (attrScope & ZXAXAttributeScopeNumeric) != 0;
     BOOL useString = (attrScope & ZXAXAttributeScopeString) != 0;
@@ -232,7 +288,7 @@ static NSMutableDictionary *zxLeafNode(CFTypeRef element, ZXAXAttributeScope att
         if (rawIdentifier) CFRelease(rawIdentifier);
     }
     if (identifier.length) node[@"identifier"] = zxTruncateAXText(identifier);
-    if (useNumeric) {
+    if (useNumeric && !compactAttrs) {
         NSNumber *windowContextId = zxNumericNumber(element, 2021);
         if (windowContextId) node[@"windowContextId"] = windowContextId;
         NSNumber *displayId = zxNumericNumber(element, 2123);
@@ -328,8 +384,9 @@ static void zxWalkChildren(CFTypeRef element, NSMutableDictionary *node, NSStrin
                            NSUInteger depth, CFAbsoluteTime deadline, CFTypeID elementType,
                            NSMutableDictionary<NSNumber *, NSMutableArray *> *seen,
                            NSMutableArray *sources, NSUInteger *count, BOOL *limitReached,
-                           ZXAXAttributeScope attrScope)
+                           ZXAXAttributeScope attrScope, BOOL compactAttrs, ZXAXFilterState *filterState)
 {
+    if (filterState && filterState->matched) return;
     if (CFAbsoluteTimeGetCurrent() >= deadline) {
         *limitReached = YES;
         return;
@@ -351,18 +408,19 @@ static void zxWalkChildren(CFTypeRef element, NSMutableDictionary *node, NSStrin
         CFIndex length = CFArrayGetCount(array);
         NSMutableArray *children = [NSMutableArray array];
         for (CFIndex i = 0; i < length; ++i) {
-            if (!zxWithinSnapshot(deadline, *count, limitReached)) break;
+            if ((filterState && filterState->matched) || !zxWithinSnapshot(deadline, *count, limitReached)) break;
             CFTypeRef child = CFArrayGetValueAtIndex(array, i);
             if (!child || CFGetTypeID(child) != elementType || !zxRememberElement(child, seen)) continue;
             NSString *childPath = [path stringByAppendingFormat:@"/AXChildren[%ld]", (long)i];
-            NSMutableDictionary *childNode = zxLeafNode(child, attrScope);
+            NSMutableDictionary *childNode = zxLeafNodeWithOptions(child, attrScope, compactAttrs);
             childNode[@"snapshotPath"] = childPath;
             childNode[@"source"] = @"AXChildren";
             [children addObject:childNode];
             [sources addObject:@{ @"element": (__bridge id)child, @"path": childPath }];
             ++*count;
+            if (zxAXCheckFilterHit(childNode, filterState)) break;
             zxWalkChildren(child, childNode, childPath, depth + 1, deadline, elementType,
-                           seen, sources, count, limitReached, attrScope);
+                           seen, sources, count, limitReached, attrScope, compactAttrs, filterState);
         }
         node[@"children"] = children;
     }
@@ -373,11 +431,12 @@ static void zxAppendCandidates(CFTypeRef source, NSString *sourcePath, NSMutable
                                NSMutableDictionary<NSNumber *, NSMutableArray *> *seen,
                                CFTypeID elementType, CFAbsoluteTime deadline,
                                NSUInteger *count, NSUInteger *candidateCount, BOOL *limitReached,
-                               ZXAXAttributeScope attrScope, NSMutableDictionary *sourceCounts)
+                               ZXAXAttributeScope attrScope, BOOL compactAttrs,
+                               ZXAXFilterState *filterState, NSMutableDictionary *sourceCounts)
 {
     const uint32_t candidateIDs[] = {3015, 3025, 3022, 3029, 3031, 3032};
     for (NSUInteger index = 0; index < sizeof(candidateIDs) / sizeof(candidateIDs[0]); ++index) {
-        if (*candidateCount >= zxMaxCandidates || !zxWithinSnapshot(deadline, *count, limitReached)) break;
+        if ((filterState && filterState->matched) || *candidateCount >= zxMaxCandidates || !zxWithinSnapshot(deadline, *count, limitReached)) break;
         CFTypeRef raw = zxNumericAttribute(source, candidateIDs[index]);
         if (CFAbsoluteTimeGetCurrent() >= deadline) {
             *limitReached = YES;
@@ -392,11 +451,11 @@ static void zxAppendCandidates(CFTypeRef source, NSString *sourcePath, NSMutable
             sourceCounts[@"3015"] = @(length);
         }
         for (CFIndex i = 0; i < length; ++i) {
-            if (*candidateCount >= zxMaxCandidates || !zxWithinSnapshot(deadline, *count, limitReached)) break;
+            if ((filterState && filterState->matched) || *candidateCount >= zxMaxCandidates || !zxWithinSnapshot(deadline, *count, limitReached)) break;
             CFTypeRef candidate = array ? CFArrayGetValueAtIndex(array, i) : raw;
             if (!candidate || CFGetTypeID(candidate) != elementType ||
                 CFEqual(candidate, source) || !zxRememberElement(candidate, seen)) continue;
-            NSMutableDictionary *leaf = zxLeafNode(candidate, attrScope);
+            NSMutableDictionary *leaf = zxLeafNodeWithOptions(candidate, attrScope, compactAttrs);
             leaf[@"candidateAttribute"] = @(candidateIDs[index]);
             leaf[@"candidateIndex"] = @(i);
             leaf[@"candidateSourcePath"] = sourcePath;
@@ -406,6 +465,7 @@ static void zxAppendCandidates(CFTypeRef source, NSString *sourcePath, NSMutable
             [candidates addObject:leaf];
             ++*count;
             ++*candidateCount;
+            if (zxAXCheckFilterHit(leaf, filterState)) break;
         }
         CFRelease(raw);
     }
@@ -415,7 +475,8 @@ static void zxAppendCandidates(CFTypeRef source, NSString *sourcePath, NSMutable
 static NSDictionary *zxNode(CFTypeRef application, NSUInteger depth, NSUInteger *count,
                              NSUInteger *candidateCount, BOOL *limitReached,
                               NSTimeInterval budget, NSMutableDictionary *sourceCounts,
-                              ZXAXAttributeScope attrScope, BOOL probeCounts)
+                              ZXAXAttributeScope attrScope, BOOL probeCounts,
+                              BOOL compactAttrs, ZXAXFilterState *filterState)
 {
     *count = 1;
     *candidateCount = 0;
@@ -434,7 +495,7 @@ static NSDictionary *zxNode(CFTypeRef application, NSUInteger depth, NSUInteger 
         }
     }
     CFTypeID elementType = CFGetTypeID(application);
-    NSMutableDictionary *root = zxLeafNode(application, attrScope);
+    NSMutableDictionary *root = zxLeafNodeWithOptions(application, attrScope, compactAttrs);
     root[@"role"] = @"AXApplication";
     root[@"source"] = @"application";
     root[@"snapshotPath"] = @"root";
@@ -442,12 +503,15 @@ static NSDictionary *zxNode(CFTypeRef application, NSUInteger depth, NSUInteger 
                                                                    @"path": @"root" }];
     NSMutableDictionary<NSNumber *, NSMutableArray *> *seen = [NSMutableDictionary dictionary];
     zxRememberElement(application, seen);
-    zxWalkChildren(application, root, @"root", depth, deadline, elementType,
-                   seen, sources, count, limitReached, attrScope);
+    zxAXCheckFilterHit(root, filterState);
+    if (!(filterState && filterState->matched)) {
+        zxWalkChildren(application, root, @"root", depth, deadline, elementType,
+                       seen, sources, count, limitReached, attrScope, compactAttrs, filterState);
+    }
 
     // Window and numeric candidate lists are discovery sources, not AXChildren edges.
     NSMutableArray *candidates = [NSMutableArray array];
-    CFTypeRef rawWindows = zxWithinSnapshot(deadline, *count, limitReached) ?
+    CFTypeRef rawWindows = (!(filterState && filterState->matched) && zxWithinSnapshot(deadline, *count, limitReached)) ?
         zxNumericAttribute(application, 5001) : NULL;
     if (rawWindows && CFAbsoluteTimeGetCurrent() >= deadline) {
         *limitReached = YES;
@@ -458,19 +522,20 @@ static NSDictionary *zxNode(CFTypeRef application, NSUInteger depth, NSUInteger 
         CFArrayRef windows = CFGetTypeID(rawWindows) == CFArrayGetTypeID() ? (CFArrayRef)rawWindows : NULL;
         CFIndex length = windows ? CFArrayGetCount(windows) : 1;
         for (CFIndex i = 0; i < length; ++i) {
-            if (!zxWithinSnapshot(deadline, *count, limitReached)) break;
+            if ((filterState && filterState->matched) || !zxWithinSnapshot(deadline, *count, limitReached)) break;
             CFTypeRef window = windows ? CFArrayGetValueAtIndex(windows, i) : rawWindows;
             if (!window || CFGetTypeID(window) != elementType) continue;
             NSString *windowPath = [NSString stringWithFormat:@"root/windowCandidate[%ld]", (long)i];
             if (zxRememberElement(window, seen)) {
-                NSMutableDictionary *windowNode = zxLeafNode(window, attrScope);
+                NSMutableDictionary *windowNode = zxLeafNodeWithOptions(window, attrScope, compactAttrs);
                 windowNode[@"role"] = @"AXWindow";
                 windowNode[@"source"] = @"windowCandidate";
                 windowNode[@"snapshotPath"] = windowPath;
                 [candidates addObject:windowNode];
                 ++*count;
+                if (zxAXCheckFilterHit(windowNode, filterState)) break;
                 zxWalkChildren(window, windowNode, windowPath, depth, deadline, elementType,
-                               seen, sources, count, limitReached, attrScope);
+                               seen, sources, count, limitReached, attrScope, compactAttrs, filterState);
             }
             [sources addObject:@{ @"element": (__bridge id)window, @"path": windowPath }];
         }
@@ -479,10 +544,10 @@ static NSDictionary *zxNode(CFTypeRef application, NSUInteger depth, NSUInteger 
     // Discover all real children before visiting candidate lists, so duplicate
     // candidate references never steal the real child's tree position.
     for (NSDictionary *item in sources) {
-        if (!zxWithinSnapshot(deadline, *count, limitReached)) break;
+        if ((filterState && filterState->matched) || !zxWithinSnapshot(deadline, *count, limitReached)) break;
         zxAppendCandidates((__bridge CFTypeRef)item[@"element"], item[@"path"], candidates,
                            seen, elementType, deadline, count, candidateCount, limitReached,
-                           attrScope, sourceCounts);
+                           attrScope, compactAttrs, filterState, sourceCounts);
     }
     if (candidates.count) {
         NSMutableArray *children = [root[@"children"] mutableCopy];
@@ -561,12 +626,31 @@ NSData *zxCopyAccessibilityTreeWithBudget(NSTimeInterval budget, NSError **error
 
 NSData *zxCopyAccessibilityTreeWithOptions(NSTimeInterval budget, ZXAXAttributeScope attrScope, BOOL probeCounts, NSError **error)
 {
+    return zxCopyAccessibilityTreeWithExtras(budget, attrScope, probeCounts, nil, error);
+}
+
+NSData *zxCopyAccessibilityTreeWithExtras(NSTimeInterval budget, ZXAXAttributeScope attrScope, BOOL probeCounts, NSDictionary *extraOptions, NSError **error)
+{
+    double startedAt = zxAXQueueMonotonicSeconds();
+    double totalMainQueueWait = 0.0;
     if (!isfinite(budget) || budget < 0.1 || budget > 30.0) {
         if (error) *error = [NSError errorWithDomain:@"ZXTouchAX" code:6
                                             userInfo:@{NSLocalizedDescriptionKey: @"AX budget must be 100 to 30000 milliseconds"}];
         return nil;
     }
     if ((attrScope & ZXAXAttributeScopeBoth) == 0) attrScope = ZXAXAttributeScopeNumeric;
+    BOOL compactAttrs = [extraOptions[@"compactAttrs"] isKindOfClass:[NSNumber class]] &&
+                        [extraOptions[@"compactAttrs"] boolValue];
+    NSUInteger maxAttempts = 4;
+    if ([extraOptions[@"maxAttempts"] isKindOfClass:[NSNumber class]]) {
+        NSInteger rawAttempts = [extraOptions[@"maxAttempts"] integerValue];
+        if (rawAttempts >= 1 && rawAttempts <= 4) maxAttempts = (NSUInteger)rawAttempts;
+    }
+    NSDictionary *filterDict = [extraOptions[@"filter"] isKindOfClass:[NSDictionary class]] ? extraOptions[@"filter"] : nil;
+    NSUInteger filterIndex = 0;
+    if ([filterDict[@"index"] isKindOfClass:[NSNumber class]] && [filterDict[@"index"] integerValue] > 0) {
+        filterIndex = (NSUInteger)[filterDict[@"index"] integerValue];
+    }
     ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();
     if (clientClosed()) return nil;
     dispatch_once(&zxLegacyRuntimeOnce, ^{ zxInitializeLegacyRuntime(); });
@@ -604,6 +688,7 @@ NSData *zxCopyAccessibilityTreeWithOptions(NSTimeInterval budget, ZXAXAttributeS
         double submittedAt = zxAXQueueMonotonicSeconds();
         dispatch_sync(dispatch_get_main_queue(), readForegroundPID);
         double queueWait = foregroundEnteredAt - submittedAt;
+        if (queueWait > 0) totalMainQueueWait += queueWait;
         if (queueWait > 1.0)
             zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue AX foregroundPID wait=%.3fs", queueWait]);
     }
@@ -620,14 +705,20 @@ NSData *zxCopyAccessibilityTreeWithOptions(NSTimeInterval budget, ZXAXAttributeS
     __block NSUInteger candidateCount = 0;
     __block NSMutableDictionary *sourceCounts = nil;
     __block BOOL limitReached = NO;
+    __block BOOL filterMatched = NO;
     __block NSDictionary *tree = nil;
     __block NSString *failure = nil;
     const useconds_t delays[] = {150000, 450000, 900000};
-    for (NSUInteger attempt = 0; attempt < 4; ++attempt) {
+    for (NSUInteger attempt = 0; attempt < maxAttempts; ++attempt) {
         if (clientClosed()) return nil;
         if (attempt > 0) {
             if ([NSThread isMainThread]) readForegroundPID();
-            else dispatch_sync(dispatch_get_main_queue(), readForegroundPID);
+            else {
+                double submittedAt = zxAXQueueMonotonicSeconds();
+                dispatch_sync(dispatch_get_main_queue(), readForegroundPID);
+                double queueWait = foregroundEnteredAt - submittedAt;
+                if (queueWait > 0) totalMainQueueWait += queueWait;
+            }
             if (clientClosed()) return nil;
         }
         __block double captureEnteredAt = 0;
@@ -649,12 +740,17 @@ NSData *zxCopyAccessibilityTreeWithOptions(NSTimeInterval budget, ZXAXAttributeS
             }
             if (setTimeout) setTimeout(application, zxLegacyMessagingTimeout(budget));
             sourceCounts = [@{@"2095": [NSNull null], @"3015": [NSNull null]} mutableCopy];
-            tree = zxNode(application, 0, &count, &candidateCount, &limitReached, budget, sourceCounts, attrScope, probeCounts);
-            if (count <= 1) {
+            ZXAXFilterState filterState = { filterDict, filterIndex, 0, NO };
+            tree = zxNode(application, 0, &count, &candidateCount, &limitReached, budget,
+                          sourceCounts, attrScope, probeCounts, compactAttrs,
+                          filterDict.count ? &filterState : NULL);
+            filterMatched = filterState.matched;
+            if (count <= 1 && !filterMatched) {
+                zxInvalidateAssociatedPIDCache();
                 if (attempt == 0 && [pidSource isEqualToString:@"focused"]) {
                     preferFrontMost = YES;
                 }
-                if (attempt == 3) {
+                if (attempt + 1 == maxAttempts) {
                     NSMutableArray *details = [NSMutableArray array];
                     [details addObject:[NSString stringWithFormat:@"pidSource=%@", pidSource ?: @"none"]];
                     [details addObject:[NSString stringWithFormat:@"axEnabled=%d", axState]];
@@ -686,28 +782,33 @@ NSData *zxCopyAccessibilityTreeWithOptions(NSTimeInterval budget, ZXAXAttributeS
             double submittedAt = zxAXQueueMonotonicSeconds();
             dispatch_sync(dispatch_get_main_queue(), capture);
             double queueWait = captureEnteredAt - submittedAt;
+            if (queueWait > 0) totalMainQueueWait += queueWait;
             if (queueWait > 1.0)
                 zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue AX capture wait=%.3fs", queueWait]);
         }
         if (clientClosed()) return nil;
-        if (count > 1 || [failure isEqualToString:@"AX application element unavailable"]) break;
-        if (attempt < 3 && ![NSThread isMainThread]) usleep(delays[attempt]);
+        if (count > 1 || filterMatched || [failure isEqualToString:@"AX application element unavailable"]) break;
+        if (attempt + 1 < maxAttempts && ![NSThread isMainThread]) usleep(delays[attempt < 3 ? attempt : 2]);
     }
-    if (count <= 1) {
+    if (count <= 1 && !filterMatched) {
         if (error) *error = [NSError errorWithDomain:@"ZXTouchAX"
                                                 code:[failure isEqualToString:@"AX application element unavailable"] ? 2 : 3
                                             userInfo:@{NSLocalizedDescriptionKey: failure ?: @"AX candidates empty"}];
         return nil;
     }
-    NSDictionary *payload = @{@"pid": @(pid), @"count": @(count),
-                              @"candidateCount": @(candidateCount),
-                              @"sourceCounts": sourceCounts ?: @{},
-                              @"mode": @"legacy",
-                              @"attrScope": zxAttrScopeName(attrScope),
-                              @"probeCounts": @(probeCounts),
-                              @"budgetMs": @(budget * 1000),
-                              @"limitReached": @(limitReached),
-                              @"root": tree ?: @{}};
+    double elapsedMs = (zxAXQueueMonotonicSeconds() - startedAt) * 1000.0;
+    NSMutableDictionary *payload = [@{@"pid": @(pid), @"count": @(count),
+                                      @"candidateCount": @(candidateCount),
+                                      @"sourceCounts": sourceCounts ?: @{},
+                                      @"mode": @"legacy",
+                                      @"attrScope": zxAttrScopeName(attrScope),
+                                      @"probeCounts": @(probeCounts),
+                                      @"budgetMs": @(budget * 1000),
+                                      @"elapsedMs": @(elapsedMs),
+                                      @"mainQueueWaitMs": @(totalMainQueueWait * 1000.0),
+                                      @"limitReached": @(limitReached),
+                                      @"root": tree ?: @{}} mutableCopy];
+    if (filterDict.count) payload[@"filterMatched"] = @(filterMatched);
     @try {
         id safePayload = [NSJSONSerialization isValidJSONObject:payload] ? payload : zxSanitizeJSONValue(payload);
         return [NSJSONSerialization dataWithJSONObject:safePayload options:0 error:error];
