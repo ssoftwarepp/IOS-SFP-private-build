@@ -5,7 +5,7 @@ IOS-SFP 是独立维护的 ZXTouch iOS rootless/roothide 中文分支：在触�
 ## 项目已实现的功能
 
 - **触摸和自动化**：Socket 6000 与 Python `zxtouch` 客户端提供点击/滑动、多点触控、切换应用、输入文字、弹框、取色/找色、运行和停止脚本、录制与回放；音量键面板、脚本浏览、录制编辑器和按键模式触发配置沿用现有 ZXTouch 分支。详见 [功能与 Python API](README_old.md)。
-- **屏幕和图像**：任务 30 输出内存中的无损 PNG；原有 `image_match` 使用设备端 Accelerate，任务 33 的原生模板匹配增加多个模板、ROI、多尺度、多结果和可选 PNG 掩模。Python `zxtouch.automation` 的多图匹配另在调用方环境使用 `opencv-python`/`numpy`；此处与 iOS OCR worker 所用的 OpenCV 静态库是两套不同依赖。
+- **屏幕和图像**：任务 30 支持全屏/区域裁剪的 PNG 与 JPEG 截图（控制台提供 `GET /api/screenshot` 与 `POST /api/image/crop`）；原有 `image_match` 使用设备端 Accelerate；任务 33 原生多图默认通过常驻 `arm64` 进程 `zxtouch-ocr-worker` + `mmap` 共享内存零拷贝走 OpenCV 引擎（保留 `legacy_ssd` 回退），支持多模板、批查 `items`、ROI、多尺度、掩模、灰度、`frameId` 双槽复用、物理 IOSurface 直读旋转、延迟 ROI 转换及帧间差分。Python `zxtouch.automation` 的多图匹配另在调用方环境使用 `opencv-python`/`numpy`；此处与 iOS OCR worker 所用的 OpenCV 静态库是两套不同依赖。
 - **无障碍元素**：任务 32 从前台应用或 SpringBoard 取得 AX 应用、窗口和候选元素树，返回标签、标识符、frame 等信息，并标记候选上限；任务 34 按屏幕逻辑坐标命中 AX 元素。任务 31 的扁平元素查询则需要手机上另行运行 ios-mcp 服务，不属于任务 32 的依赖。iOS 15.8.8 上已有任务 32 的桌面与设置页真机记录，见 [实测说明](README_old.md)。
 - **中文远程控制台**：提供脚本编辑、截图、图色、元素树、AX 框叠加与点击、定位代码/标注图导出。`POST /api/ocr` 可显式选择 `engine: "vision"`（原任务 27）或 `engine: "paddleocr"`（PNG 截图通过独立 worker 运行 ONNX Runtime/OpenCV CPU 推理）；请求使用配对令牌。相关源码见 [控制台路由](zxtouch/zxtouch/DashboardTools.inc)和 [图像/OCR 路由](zxtouch/zxtouch/AdvancedTools.inc)。
 - **PaddleOCR worker 代码与资源**：仓库含独立 `ocrworker` 的检测/识别推理源码、ONNX Runtime 1.20.1 与 OpenCV 4.10.0 的 iOS arm64 安装树、头文件、静态库、两份 PP-OCRv5 ONNX 模型、字典和配置文件；目录和校验信息见下文。顶层 [Makefile](Makefile) 检测到 ONNX Runtime 头文件后会加入 `ocrworker` 子项目。
@@ -17,6 +17,28 @@ IOS-SFP 是独立维护的 ZXTouch iOS rootless/roothide 中文分支：在触�
 - **新改版的完整设备验收尚未完成**：iOS 15.8.8 上的 AX 查询与桌面触摸有历史实测；改版控制台的图色/元素工具、任务 33/34 和新 OCR worker 仍需用包含当前改动的 IOS-SFP 安装包验证。任务 32 是 AX 候选集合构成的树，不是完整递归 `AXChildren`/XPath 快照。
 
 ## 目前进度
+
+### v26 透明模板 OpenCV 掩模匹配修复 + 控制台布局优化（2026-12-15，版本 `1.0.2-sfp31-masklayout20261215`）
+
+- **透明模板掩模匹配修复（`ocrworker/TemplateMatchCV.mm`）**：带 alpha/外置 mask 模板跳过无掩模 1/2 灰度粗搜金字塔，避免透明像素解码为黑色导致粗搜失效；精搜对有纹理掩模改用 OpenCV 4.10.0 原生带掩模 `TM_CCOEFF_NORMED`（纯单色低方差抠图回退 `TM_CCORR_NORMED` + 彩色/灰度均值守卫 `|Δ|<=35`），消除白底误报；多尺度透明模板引入 `resizeWithAlphaMask` 归一化缩放防止黑边渗色。补充 `tests/test_opencv_template_match.py` 行为回归。
+- **远程控制台布局重构（`zxtouch/zxtouch/http/index.html`）**：图色/元素/脚本编辑视图按需扩展至 `1620px` 宽屏；元素工具拆分为双行配置栏与桌面三栏工作台（截图 / 元素树 / 详情与测点诊断）；图色工具重组为文字识别、交互模式与选区裁剪、拾色与找色、模板找图四张卡片并补充当前模式高亮；统一暗色表单与复选框排版、设备 3×2 状态格与脚本编辑器面板。
+- **本地验证**：`source/tests` 全量单测 217 项通过（含 Node.js 控制台脚本校验、全中文标签检查与 OpenCV 掩模行为测试），待远程 CI 产出 Rootless/Roothide 双 `.deb` 后真机实测。
+
+### v25 Batch A（AX 树优化）+ Batch B（截屏与 CV 优化）（2026-12-11，版本 `1.0.2-sfp30-batchab20261211`）
+
+- **Batch A（AX 树抓取优化）**：Task 32 新增第 5 段可选 Base64 JSON 扩展参数，支持 `compactAttrs`（跳过 `windowContextId`/`displayId` 降低单节点 IPC）、`maxAttempts`（`1..4` 限制重试次数）与 `filter`（`{label?,identifier?,elementType?,role?,contains?,index?}` 原生流式过滤，命中即提前结束遍历）；新增前台关联 PID 原子缓存与失活清理，并在响应中返回 `elapsedMs`、`mainQueueWaitMs`、`filterMatched` 诊断字段。Python SDK `get_element_tree` / `find_tree_elements` 同步透传。
+- **Batch B（截屏与 CV 模板匹配优化）**：`Screen.xm` 复用持久 IOSurface 并支持 `capturePhysicalBGRAInto:` 物理 BGRA 直读；`TemplateMatchCV.mm` 新增 worker 端按需 `cv::rotate` 旋转（`orientationMode`: `auto`/`portrait_fast`/`raw`）、延迟按需 ROI 颜色转换（`lazyConvert`）及与上一帧的平均灰度差分（`includeFrameDiff` / `diffRegion` -> `frameDiff`），响应新增 `orientation`、`captureMs`、`workerMs` 耗时拆分。Python SDK `match_templates` 同步支持上述参数并将默认 `timeout` 对齐为 25 秒。
+- **构建与验证**：私有仓库 CI 构建已通过（Rootless 与 Roothide 双 `.deb` 产物已上传），本地合约与协议单测 216 项全过（含 `tests/test_batch_ab_v25.py`）。详细参数见 [接口参考](API_REFERENCE.md)。
+
+### v18–v24 稳定性、零拷贝与控制台修复演进（2026-12-03 至 2026-12-07）
+
+- **v24（`1.0.2-sfp29-dashboard20261207`）**：修复网页控制台横屏截图缩小与切屏后残留旧取点标记/元素树的问题；工具栏固定 340px、画面占剩余宽度，`screenPoint` 直接按 `img` 实际矩形与 `naturalWidth/naturalHeight` 换算。详见 [控制台横屏修复说明](DASHBOARD_LANDSCAPE_V24_20261207.md)。
+- **v23（`1.0.2-sfp28-shm20261207`）**：修复 v22 直读 IOSurface 路径中 `IOSurfaceLock` 锁序与 GPU 瓦片缓存一致性缺陷导致的 `engine="opencv"` 随机漏检问题。详见 [IOSurface 锁序修复说明](IOSURFACE_LOCK_FIX_V23_20261207.md)。
+- **v22**：Task 33 引入 `mmap` 共享内存零拷贝帧传输（`"ZXTS"`）、直读 IOSurface BGRA 截屏、worker 预热与客户端超时对齐（见 `tests/test_shm_zero_copy_v22.py`）。
+- **v21**：将 `Screen.xm`（屏幕方向原子缓存）与 `PointCapture.inc` 中的主队列同步跳转改为有界异步 + 信号量限时，防止主线程阻塞引发级联卡死（见 `tests/test_bounded_main_hops_v21.py`）。
+- **v20**：将全链路 `_AXAddAssociatedPid` 收口到主线程 `zxAssociatePIDOnMain` 串行执行，补充 SpringBoard 桌面 `hitTest` 兜底，并在控制台找图面板增加灰度选项（见 `tests/test_ax_associate_main_v20.py`）。
+- **v19**：为 AX 树帧坐标增加 `isfinite` 清洗与 JSON 序列化异常兜底，完善 Task 34 局部叶节点超时与点选联动元素树（见 `tests/test_crash_guard_v19.py`）。
+- **v18**：修复 SpringBoard 日志解析高 CPU 占用问题，并补充 JPEG 截图及 `POST /api/image/crop` 裁剪接口。
 
 ### v17 手机端原生 OpenCV 模板匹配引擎（复用 `zxtouch-ocr-worker` + 模板缓存 + `frameId` 双槽位 + 批查 `items`，2026-12-03，版本 `1.0.2-sfp22-opencvmatch20261203`）
 

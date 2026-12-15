@@ -17,6 +17,7 @@ namespace {
 
 constexpr size_t kMaxTemplateCacheEntries = 128;
 constexpr double kColorMeanGuardDelta = 35.0;
+constexpr double kMinMaskedCcoeffStddev = 2.0;
 constexpr double kOverlapThreshold = 0.45;
 constexpr int kCoarseMaxCandidates = 8;
 constexpr int kRefineMargin = 4;
@@ -34,11 +35,14 @@ struct CachedTemplate {
     int height = 0;
     size_t active_pixels = 0;
     bool has_alpha = false;
-    cv::Mat bgr_1x;      // CV_8UC3, unpremultiplied BGR
-    cv::Mat gray_1x;     // CV_8UC1, BT.601 luminance
-    cv::Mat mask_1x;     // CV_8UC1, 255 for opaque active pixels; empty if !has_alpha
-    cv::Mat gray_half;   // CV_8UC1, 1/2 INTER_AREA for coarse pyramid search
-    cv::Scalar mean_bgr; // mean BGR over active pixels
+    cv::Mat bgr_1x;        // CV_8UC3, unpremultiplied BGR
+    cv::Mat gray_1x;       // CV_8UC1, BT.601 luminance
+    cv::Mat mask_1x;       // CV_8UC1, 255 for opaque active pixels; empty if !has_alpha
+    cv::Mat gray_half;     // CV_8UC1, 1/2 INTER_AREA for opaque coarse pyramid search
+    cv::Scalar mean_bgr;   // mean BGR over active pixels
+    double mean_gray = 0.0;
+    double gray_stddev = 0.0;
+    double bgr_max_stddev = 0.0;
 };
 
 struct CachedFrame {
@@ -157,6 +161,63 @@ static bool passColorMeanGuard(const cv::Mat &screenBgr, int x, int y, const Cac
     return std::max({db, dg, dr}) <= kColorMeanGuardDelta;
 }
 
+static bool passGrayMeanGuard(const cv::Mat &screenGray, int x, int y, const CachedTemplate &tpl) {
+    cv::Rect patchRect(x, y, tpl.width, tpl.height);
+    cv::Mat patch = screenGray(patchRect);
+    cv::Scalar patchMean = tpl.has_alpha ? cv::mean(patch, tpl.mask_1x) : cv::mean(patch);
+    return std::abs(patchMean[0] - tpl.mean_gray) <= kColorMeanGuardDelta;
+}
+
+// Normalized alpha-aware resize prevents transparent (0,0,0) pixels from bleeding
+// into opaque foreground borders when scaling masked templates.
+static void resizeWithAlphaMask(const cv::Mat &origBgr, const cv::Mat &origAlpha,
+                                int tw, int th, double scale,
+                                cv::Mat &outBgr, cv::Mat &outAlpha) {
+    int interp = scale < 1.0 ? cv::INTER_AREA : cv::INTER_LINEAR;
+    cv::Mat origMaskF(origAlpha.rows, origAlpha.cols, CV_32FC1);
+    cv::Mat weightedBgr(origBgr.rows, origBgr.cols, CV_32FC3);
+    for (int y = 0; y < origBgr.rows; ++y) {
+        const cv::Vec3b *bRow = origBgr.ptr<cv::Vec3b>(y);
+        const uint8_t *aRow = origAlpha.ptr<uint8_t>(y);
+        float *mRow = origMaskF.ptr<float>(y);
+        cv::Vec3f *wRow = weightedBgr.ptr<cv::Vec3f>(y);
+        for (int x = 0; x < origBgr.cols; ++x) {
+            if (aRow[x] == 255) {
+                mRow[x] = 1.0f;
+                wRow[x] = cv::Vec3f(bRow[x][0], bRow[x][1], bRow[x][2]);
+            } else {
+                mRow[x] = 0.0f;
+                wRow[x] = cv::Vec3f(0.0f, 0.0f, 0.0f);
+            }
+        }
+    }
+    cv::Mat scaledWeighted, scaledMaskF;
+    cv::resize(weightedBgr, scaledWeighted, cv::Size(tw, th), 0, 0, interp);
+    cv::resize(origMaskF, scaledMaskF, cv::Size(tw, th), 0, 0, interp);
+    outBgr.create(th, tw, CV_8UC3);
+    outAlpha.create(th, tw, CV_8UC1);
+    for (int y = 0; y < th; ++y) {
+        const cv::Vec3f *wRow = scaledWeighted.ptr<cv::Vec3f>(y);
+        const float *mRow = scaledMaskF.ptr<float>(y);
+        cv::Vec3b *bRow = outBgr.ptr<cv::Vec3b>(y);
+        uint8_t *aRow = outAlpha.ptr<uint8_t>(y);
+        for (int x = 0; x < tw; ++x) {
+            float w = mRow[x];
+            if (w >= 0.5f) {
+                float inv = 1.0f / w;
+                bRow[x] = cv::Vec3b(
+                    cv::saturate_cast<uint8_t>(wRow[x][0] * inv),
+                    cv::saturate_cast<uint8_t>(wRow[x][1] * inv),
+                    cv::saturate_cast<uint8_t>(wRow[x][2] * inv));
+                aRow[x] = 255;
+            } else {
+                bRow[x] = cv::Vec3b(0, 0, 0);
+                aRow[x] = 0;
+            }
+        }
+    }
+}
+
 static void runExactWindow(const CachedFrame &frame, const CachedTemplate &tpl,
                            int winX, int winY, int winW, int winH,
                            int itemIndex, double scale, double threshold,
@@ -182,12 +243,22 @@ static void runExactWindow(const CachedFrame &frame, const CachedTemplate &tpl,
     }
     if (srcPtr->empty()) return;
     cv::Mat res;
+    bool usedMaskedCcorr = false;
     if (!tpl.has_alpha) {
         const cv::Mat &pat = gray ? tpl.gray_1x : tpl.bgr_1x;
         cv::matchTemplate(*srcPtr, pat, res, cv::TM_CCOEFF_NORMED);
     } else {
         const cv::Mat &pat = gray ? tpl.gray_1x : tpl.bgr_1x;
-        cv::matchTemplate(*srcPtr, pat, res, cv::TM_CCORR_NORMED, tpl.mask_1x);
+        double tplStd = gray ? tpl.gray_stddev : tpl.bgr_max_stddev;
+        if (tplStd > kMinMaskedCcoeffStddev) {
+            // Zero-mean masked correlation avoids false highs on bright/white backgrounds.
+            cv::matchTemplate(*srcPtr, pat, res, cv::TM_CCOEFF_NORMED, tpl.mask_1x);
+        } else {
+            // Flat-color masked cutouts degenerate to 0/0 under TM_CCOEFF_NORMED; fall back
+            // to TM_CCORR_NORMED and enforce mean guard in both color and gray modes.
+            usedMaskedCcorr = true;
+            cv::matchTemplate(*srcPtr, pat, res, cv::TM_CCORR_NORMED, tpl.mask_1x);
+        }
     }
     for (int r = 0; r < res.rows; ++r) {
         const float *row = res.ptr<float>(r);
@@ -202,6 +273,12 @@ static void runExactWindow(const CachedFrame &frame, const CachedTemplate &tpl,
                     if (!passColorMeanGuard(frame.bgr_1x, gx, gy, tpl)) continue;
                 } else {
                     if (!passColorMeanGuard(*srcPtr, c, r, tpl)) continue;
+                }
+            } else if (usedMaskedCcorr) {
+                if (!frame.gray_1x.empty()) {
+                    if (!passGrayMeanGuard(frame.gray_1x, gx, gy, tpl)) continue;
+                } else {
+                    if (!passGrayMeanGuard(*srcPtr, c, r, tpl)) continue;
                 }
             }
             MatchHit hit;
@@ -222,7 +299,10 @@ static void matchOneTemplate(const CachedFrame &frame, const CachedTemplate &tpl
                              int itemIndex, double scale, double threshold,
                              bool gray, int limit, std::vector<MatchHit> &hits) {
     if (tpl.active_pixels == 0 || roiW < tpl.width || roiH < tpl.height) return;
-    const bool canPyramid = ((int64_t)roiW * roiH > 260LL * 260LL) &&
+    // Masked/transparent templates bypass unmasked coarse pyramid so alpha==0 pixels
+    // (decoded as black) never corrupt coarse scores and prune valid matches.
+    const bool canPyramid = !tpl.has_alpha &&
+                            ((int64_t)roiW * roiH > 260LL * 260LL) &&
                             tpl.width >= 24 && tpl.height >= 24 &&
                             !tpl.gray_half.empty();
     if (!canPyramid) {
@@ -418,6 +498,7 @@ static NSDictionary *hitToDict(const MatchHit &h) {
     // Unpremultiply alpha once into BGR + alpha channel
     cv::Mat origBgr(origH, origW, CV_8UC3);
     cv::Mat origAlpha(origH, origW, CV_8UC1);
+    bool origHasAlpha = false;
     for (int y = 0; y < origH; ++y) {
         cv::Vec3b *bgrRow = origBgr.ptr<cv::Vec3b>(y);
         uint8_t *aRow = origAlpha.ptr<uint8_t>(y);
@@ -435,7 +516,9 @@ static NSDictionary *hitToDict(const MatchHit &h) {
                 b = (uint8_t)std::min(255.0, b * inv);
             }
             bgrRow[x] = cv::Vec3b(b, g, r);
-            aRow[x] = mRow ? mRow[x * 4 + 3] : a;
+            uint8_t effectiveAlpha = mRow ? mRow[x * 4 + 3] : a;
+            aRow[x] = effectiveAlpha;
+            if (effectiveAlpha != 255) origHasAlpha = true;
         }
     }
 
@@ -461,9 +544,13 @@ static NSDictionary *hitToDict(const MatchHit &h) {
 
     cv::Mat scaledAlpha;
     if (std::abs(scale - 1.0) > 0.0001) {
-        int interp = scale < 1.0 ? cv::INTER_AREA : cv::INTER_LINEAR;
-        cv::resize(origBgr, entry.bgr_1x, cv::Size(tw, th), 0, 0, interp);
-        cv::resize(origAlpha, scaledAlpha, cv::Size(tw, th), 0, 0, cv::INTER_NEAREST);
+        if (origHasAlpha) {
+            resizeWithAlphaMask(origBgr, origAlpha, tw, th, scale, entry.bgr_1x, scaledAlpha);
+        } else {
+            int interp = scale < 1.0 ? cv::INTER_AREA : cv::INTER_LINEAR;
+            cv::resize(origBgr, entry.bgr_1x, cv::Size(tw, th), 0, 0, interp);
+            cv::resize(origAlpha, scaledAlpha, cv::Size(tw, th), 0, 0, cv::INTER_NEAREST);
+        }
     } else {
         entry.bgr_1x = origBgr;
         scaledAlpha = origAlpha;
@@ -490,12 +577,24 @@ static NSDictionary *hitToDict(const MatchHit &h) {
     entry.has_alpha = (active < total);
     if (entry.has_alpha) {
         entry.mask_1x = mask;
-        entry.mean_bgr = active > 0 ? cv::mean(entry.bgr_1x, entry.mask_1x) : cv::Scalar(0, 0, 0);
+        if (active > 0) {
+            cv::Scalar bgrMean, bgrStd;
+            cv::meanStdDev(entry.bgr_1x, bgrMean, bgrStd, entry.mask_1x);
+            entry.mean_bgr = bgrMean;
+            entry.bgr_max_stddev = std::max({bgrStd[0], bgrStd[1], bgrStd[2]});
+            cv::Scalar grayMean, grayStd;
+            cv::meanStdDev(entry.gray_1x, grayMean, grayStd, entry.mask_1x);
+            entry.mean_gray = grayMean[0];
+            entry.gray_stddev = grayStd[0];
+        } else {
+            entry.mean_bgr = cv::Scalar(0, 0, 0);
+        }
     } else {
         entry.mean_bgr = cv::mean(entry.bgr_1x);
+        entry.mean_gray = cv::mean(entry.gray_1x)[0];
     }
 
-    if (tw >= 24 && th >= 24) {
+    if (!entry.has_alpha && tw >= 24 && th >= 24) {
         cv::resize(entry.gray_1x, entry.gray_half, cv::Size(std::max(1, tw / 2), std::max(1, th / 2)),
                    0, 0, cv::INTER_AREA);
     }

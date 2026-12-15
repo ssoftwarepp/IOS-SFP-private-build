@@ -113,14 +113,94 @@ class OpenCVTemplateMatchTests(unittest.TestCase):
         self.assertIn("cv::TM_CCOEFF_NORMED", self.cv_src)
         self.assertIn("cv::TM_CCORR_NORMED", self.cv_src)
         self.assertIn("kColorMeanGuardDelta = 35.0", self.cv_src)
+        self.assertIn("kMinMaskedCcoeffStddev = 2.0", self.cv_src)
         self.assertIn("kMaxTemplateCacheEntries = 128", self.cv_src)
         self.assertIn("FRAME_EXPIRED", self.cv_src)
         self.assertIn("cv::INTER_AREA", self.cv_src)
+        self.assertIn("!tpl.has_alpha &&", self.cv_src)
+        self.assertIn("if (!entry.has_alpha && tw >= 24 && th >= 24)", self.cv_src)
+        self.assertIn("cv::matchTemplate(*srcPtr, pat, res, cv::TM_CCOEFF_NORMED, tpl.mask_1x);", self.cv_src)
+        self.assertIn("passGrayMeanGuard", self.cv_src)
+        self.assertIn("resizeWithAlphaMask", self.cv_src)
         self.assertIn('NSString *engine = @"opencv";', self.matcher)
         self.assertIn('legacy_ssd', self.matcher)
         self.assertIn('parameters[@"engine"] = engineValue;', self.adv)
         self.assertIn('parameters[@"frameId"] = frameIdValue;', self.adv)
         self.assertIn('parameters[@"captureSlot"] = slotValue;', self.adv)
+
+    def test_alpha_template_exact_masked_matching_and_white_bg_guard(self):
+        try:
+            import cv2
+            import numpy as np
+        except ImportError:
+            self.skipTest("opencv-python/numpy unavailable")
+
+        # Reproduce 525x60 template with ~53% transparent pixels on 554x1236 white ROI.
+        h, w = 1236, 554
+        th, tw = 60, 525
+        white_bg = np.full((h, w, 3), 248, dtype=np.uint8)
+        cv2.line(white_bg, (0, 200), (w, 200), (235, 235, 235), 1)
+        cv2.line(white_bg, (0, 400), (w, 400), (235, 235, 235), 1)
+
+        tpl_bgr = np.zeros((th, tw, 3), dtype=np.uint8)
+        mask = np.zeros((th, tw), dtype=np.uint8)
+        cv2.rectangle(mask, (10, 8), (210, 52), 255, -1)
+        cv2.rectangle(mask, (345, 12), (510, 48), 255, -1)
+        cv2.rectangle(tpl_bgr, (10, 8), (210, 52), (240, 240, 240), -1)
+        cv2.putText(tpl_bgr, "TASK DONE", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (50, 50, 50), 2)
+        cv2.rectangle(tpl_bgr, (345, 12), (510, 48), (60, 180, 255), -1)
+        cv2.putText(tpl_bgr, "OK", (405, 40), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (255, 255, 255), 2)
+
+        pos_bg = white_bg.copy()
+        pos_bg[500:500 + th, 15:15 + tw][mask == 255] = tpl_bgr[mask == 255]
+        tpl_gray = cv2.cvtColor(tpl_bgr, cv2.COLOR_BGR2GRAY)
+        pos_gray = cv2.cvtColor(pos_bg, cv2.COLOR_BGR2GRAY)
+        white_gray = cv2.cvtColor(white_bg, cv2.COLOR_BGR2GRAY)
+
+        # Confirm unmasked coarse pyramid reproduces the bug (<0.55).
+        coarse_res = cv2.matchTemplate(
+            cv2.resize(pos_gray, (w // 2, h // 2), interpolation=cv2.INTER_AREA),
+            cv2.resize(tpl_gray, (tw // 2, th // 2), interpolation=cv2.INTER_AREA),
+            cv2.TM_CCOEFF_NORMED,
+        )
+        self.assertLess(float(coarse_res.max()), 0.55)
+
+        # Exact masked TM_CCOEFF_NORMED hits exact location in both gray and color modes,
+        # and rejects targetless white background.
+        for src_pos, src_neg, pat in ((pos_gray, white_gray, tpl_gray), (pos_bg, white_bg, tpl_bgr)):
+            r_pos = cv2.matchTemplate(src_pos, pat, cv2.TM_CCOEFF_NORMED, mask=mask)
+            pos_clean = np.where(np.isfinite(r_pos), r_pos, -1.0)
+            py, px = divmod(int(np.argmax(pos_clean)), pos_clean.shape[1])
+            self.assertEqual((px, py), (15, 500))
+            self.assertGreater(float(pos_clean[py, px]), 0.99)
+
+            r_neg = cv2.matchTemplate(src_neg, pat, cv2.TM_CCOEFF_NORMED, mask=mask)
+            neg_clean = np.where(np.isfinite(r_neg), r_neg, -1.0)
+            self.assertLess(float(neg_clean.max()), 0.30)
+
+        # Flat uniform-color cutout (stddev == 0) uses TM_CCORR_NORMED + mean guard.
+        flat_gray = np.zeros((th, tw), dtype=np.uint8)
+        flat_mask = np.zeros((th, tw), dtype=np.uint8)
+        cv2.putText(flat_mask, "DONE", (30, 42), cv2.FONT_HERSHEY_SIMPLEX, 1.0, 255, 3)
+        cv2.putText(flat_gray, "DONE", (30, 42), cv2.FONT_HERSHEY_SIMPLEX, 1.0, 40, 3)
+        _, flat_std = cv2.meanStdDev(flat_gray, mask=flat_mask)
+        self.assertLessEqual(float(flat_std[0, 0]), 2.0)
+        tpl_mean = float(cv2.mean(flat_gray, flat_mask)[0])
+        neg_patch_mean = float(cv2.mean(white_gray[0:th, 0:tw], flat_mask)[0])
+        self.assertGreater(abs(neg_patch_mean - tpl_mean), 35.0)
+
+        # Normalized alpha-aware resize avoids black-edge bleed on scale != 1.0.
+        scale = 0.8
+        sw, sh = round(tw * scale), round(th * scale)
+        mf = (mask == 255).astype(np.float32)
+        s_wbgr = cv2.resize(tpl_bgr.astype(np.float32) * mf[:, :, None], (sw, sh), interpolation=cv2.INTER_AREA)
+        s_mf = cv2.resize(mf, (sw, sh), interpolation=cv2.INTER_AREA)
+        norm_mask = np.where(s_mf >= 0.5, 255, 0).astype(np.uint8)
+        norm_bgr = np.clip(np.round(s_wbgr / np.where(s_mf > 1e-6, s_mf, 1.0)[:, :, None]), 0, 255).astype(np.uint8)
+        norm_bgr[norm_mask == 0] = 0
+        scaled_pos = cv2.resize(pos_bg, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA)
+        r_scaled = cv2.matchTemplate(scaled_pos, norm_bgr, cv2.TM_CCOEFF_NORMED, mask=norm_mask)
+        self.assertGreater(float(np.nanmax(r_scaled)), 0.99)
 
 
 if __name__ == "__main__":
