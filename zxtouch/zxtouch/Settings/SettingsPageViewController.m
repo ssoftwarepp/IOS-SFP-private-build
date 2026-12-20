@@ -22,7 +22,7 @@
 #import <objc/runtime.h>
 #import "Config.h"
 #import "ConfigManager.h"
-#import "CloudUpdateHelper.h"
+#import "../CloudUpdateHelper.h"
 #import "RemoteDashboardServer.h"
 
 #define SETTING_CELL_SWITCH 0
