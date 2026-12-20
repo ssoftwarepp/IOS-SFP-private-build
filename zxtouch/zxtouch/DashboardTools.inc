@@ -2,9 +2,54 @@
         ZXRemoteDashboardServer *owner = weakSelf;
         if (!owner || ![owner requestIsAuthorized:request]) return [owner unauthorizedResponse];
         NSString *error = nil;
-        NSData *image = [owner framedSocketCommand:@"30" mime:@"image/png" error:&error];
+        NSString *qx = request.query[@"x"];
+        NSString *qy = request.query[@"y"];
+        NSString *qw = request.query[@"width"];
+        NSString *qh = request.query[@"height"];
+        NSString *qfmt = [request.query[@"format"] isKindOfClass:[NSString class]] ? [request.query[@"format"] lowercaseString] : @"png";
+        NSString *qqual = [request.query[@"quality"] isKindOfClass:[NSString class]] ? request.query[@"quality"] : nil;
+        BOOL useJPEG = NO;
+        NSInteger qualityVal = 80;
+        if ([qfmt isEqualToString:@"jpeg"] || [qfmt isEqualToString:@"jpg"]) {
+            useJPEG = YES;
+        } else if (qfmt.length && ![qfmt isEqualToString:@"png"]) {
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"format 必须为 png 或 jpeg" } status:400];
+        }
+        if (qqual.length) {
+            NSScanner *qScan = [NSScanner scannerWithString:qqual];
+            if (![qScan scanInteger:&qualityVal] || !qScan.isAtEnd || qualityVal < 1 || qualityVal > 100)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"quality 必须为 1 到 100 的整数" } status:400];
+        }
+        NSString *mime = useJPEG ? @"image/jpeg" : @"image/png";
+        NSData *image = nil;
+        if (qx || qy || qw || qh) {
+            if (![qx isKindOfClass:[NSString class]] || ![qy isKindOfClass:[NSString class]] ||
+                ![qw isKindOfClass:[NSString class]] || ![qh isKindOfClass:[NSString class]])
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪区域必须同时提供 x、y、width、height" } status:400];
+            NSArray<NSString *> *raw = @[qx, qy, qw, qh];
+            NSInteger vals[4] = {0, 0, 0, 0};
+            for (NSUInteger i = 0; i < 4; i++) {
+                NSScanner *scanner = [NSScanner scannerWithString:raw[i]];
+                if (![scanner scanInteger:&vals[i]] || !scanner.isAtEnd)
+                    return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪坐标必须为整数" } status:400];
+            }
+            if (vals[0] < 0 || vals[1] < 0 || vals[2] <= 0 || vals[3] <= 0 ||
+                vals[0] > 10000 || vals[1] > 10000 || vals[2] > 10000 || vals[3] > 10000)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪坐标超出范围" } status:400];
+            NSString *command = useJPEG
+                ? [NSString stringWithFormat:@"30%ld;;%ld;;%ld;;%ld;;jpeg;;%ld",
+                   (long)vals[0], (long)vals[1], (long)vals[2], (long)vals[3], (long)qualityVal]
+                : [NSString stringWithFormat:@"30%ld;;%ld;;%ld;;%ld",
+                   (long)vals[0], (long)vals[1], (long)vals[2], (long)vals[3]];
+            image = [owner framedSocketCommand:command mime:mime error:&error];
+        } else {
+            NSString *command = useJPEG
+                ? [NSString stringWithFormat:@"30jpeg;;%ld", (long)qualityVal]
+                : @"30";
+            image = [owner framedSocketCommand:command mime:mime error:&error];
+        }
         if (!image) return [owner jsonResponse:@{ @"ok": @NO, @"error": error ?: @"截图失败" } status:502];
-        return [GCDWebServerDataResponse responseWithData:image contentType:@"image/png"];
+        return [GCDWebServerDataResponse responseWithData:image contentType:mime];
     }];
 
     [self.server addHandlerForMethod:@"GET" path:@"/api/ax/tree" requestClass:[GCDWebServerRequest class] processBlock:^GCDWebServerResponse *(GCDWebServerRequest *request) {
@@ -19,7 +64,16 @@
         NSString *mode = [request.query[@"mode"] isKindOfClass:[NSString class]] ? request.query[@"mode"] : @"legacy";
         if (![@[@"legacy", @"visible2095"] containsObject:mode])
             return [owner jsonResponse:@{ @"ok": @NO, @"error": @"mode 必须为 legacy 或 visible2095" } status:400];
-        NSString *command = [NSString stringWithFormat:@"32%ld;;%@", (long)budgetMs, mode];
+        NSString *attrScope = [request.query[@"attrScope"] isKindOfClass:[NSString class]] && [request.query[@"attrScope"] length]
+            ? request.query[@"attrScope"] : @"numeric";
+        if (![@[@"numeric", @"string", @"both"] containsObject:attrScope])
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"attrScope 必须为 numeric、string 或 both" } status:400];
+        NSString *probeText = [request.query[@"probeCounts"] isKindOfClass:[NSString class]] && [request.query[@"probeCounts"] length]
+            ? request.query[@"probeCounts"] : @"0";
+        if (![@[@"0", @"1", @"false", @"true"] containsObject:probeText])
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"probeCounts 必须为 0 或 1" } status:400];
+        NSString *probeFlag = ([probeText isEqualToString:@"1"] || [probeText isEqualToString:@"true"]) ? @"1" : @"0";
+        NSString *command = [NSString stringWithFormat:@"32%ld;;%@;;%@;;%@", (long)budgetMs, mode, attrScope, probeFlag];
         NSData *data = [owner framedSocketCommand:command mime:@"application/json" error:&error];
         if (!data) return [owner jsonResponse:@{ @"ok": @NO, @"error": error ?: @"元素查询失败" } status:502];
         NSDictionary *tree = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];

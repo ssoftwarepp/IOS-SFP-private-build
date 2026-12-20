@@ -11,13 +11,39 @@ from zxtouch import colorsearchtasktypes
 
 class zxtouch:
     def __init__(self, ip):
+        self._ip = str(ip)
         self.s = socket.socket()
         self._recv_buffer = bytearray()
-        self.s.connect((str(ip), 6000))
+        self._last_frame_id = None
+        self.s.connect((self._ip, 6000))
         time.sleep(0.1)
 
+    def reconnect(self):
+        """Replace the connection without retaining bytes from the previous stream."""
+        self.s.close()
+        self._recv_buffer.clear()
+        self._last_frame_id = None
+        connection = socket.socket()
+        try:
+            connection.connect((self._ip, 6000))
+        except OSError:
+            connection.close()
+            raise
+        self.s = connection
+
+    def _retry_ax_query(self, timeout, query):
+        try:
+            with self._ax_deadline(timeout):
+                return query()
+        except TimeoutError:
+            if not hasattr(self, "_ip") or self.s.fileno() != -1:
+                raise
+            self.reconnect()
+            with self._ax_deadline(timeout):
+                return query()
+
     @contextmanager
-    def _ax_deadline(self, timeout):
+    def _ax_deadline(self, timeout, operation="AX query"):
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
             raise ValueError("AX timeout must be a finite number of seconds greater than zero")
         previous = self.s.gettimeout()
@@ -30,10 +56,11 @@ class zxtouch:
         except (socket.timeout, TimeoutError):
             timed_out = True
             self.s.close()
-            raise TimeoutError("ZXTouch AX query exceeded {} seconds; reconnect the client".format(timeout)) from None
+            self._recv_buffer.clear()
+            raise TimeoutError("ZXTouch {} exceeded {} seconds; reconnect the client".format(operation, timeout)) from None
         finally:
             del self._ax_deadline_at
-            if not timed_out:
+            if not timed_out and getattr(self.s, "fileno", lambda: 0)() != -1:
                 self.s.settimeout(previous)
 
     def _ax_remaining(self):
@@ -44,23 +71,30 @@ class zxtouch:
                 raise TimeoutError("AX query deadline exceeded")
             self.s.settimeout(remaining)
 
-    def _recv_line(self):
-        """Receive one CRLF-terminated protocol line without losing extra bytes."""
+    def _recv_line(self, max_bytes=None):
+        """Receive one CRLF line, leaving the next packet in the buffer."""
         delimiter = b"\r\n"
         while True:
             delimiter_index = self._recv_buffer.find(delimiter)
             if delimiter_index >= 0:
                 line_end = delimiter_index + len(delimiter)
+                if max_bytes is not None and line_end > max_bytes:
+                    self._recv_buffer.clear()
+                    self.s.close()
+                    raise RuntimeError("ZXTouch point response header exceeds 65536 bytes; reconnect the client")
                 line = bytes(self._recv_buffer[:line_end])
                 del self._recv_buffer[:line_end]
                 return line
-
+            if max_bytes is not None and len(self._recv_buffer) > max_bytes:
+                self._recv_buffer.clear()
+                self.s.close()
+                raise RuntimeError("ZXTouch point response header exceeds 65536 bytes; reconnect the client")
             self._ax_remaining()
             chunk = self.s.recv(4096)
             if not chunk:
                 raise ConnectionError("ZXTouch connection closed before a complete response header was received")
             self._recv_buffer.extend(chunk)
-            if len(self._recv_buffer) > 1024 * 1024:
+            if max_bytes is None and len(self._recv_buffer) > 1024 * 1024:
                 raise RuntimeError("ZXTouch response header exceeds 1 MiB")
 
     def _recv_exact(self, size):
@@ -87,9 +121,43 @@ class zxtouch:
     def _recv_response(self):
         return datahandler.decode_socket_data(self._recv_line())
 
-    def screenshot(self) -> bytes:
-        """Capture the current screen and return its raw PNG bytes over TCP."""
-        self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT))
+    def screenshot(self, timeout=15, *, region=None, format="png", quality=80) -> bytes:
+        """Capture PNG/JPEG bytes within one total deadline; optionally crop on-device to (x, y, width, height) physical pixels."""
+        region_args = None
+        if region is not None:
+            if not isinstance(region, (list, tuple)) or len(region) != 4:
+                raise ValueError("screenshot region must be a 4-item sequence (x, y, width, height)")
+            coords = []
+            for coord in region:
+                if isinstance(coord, bool) or not isinstance(coord, (int, float)) or not math.isfinite(coord):
+                    raise ValueError("screenshot region coordinates must be finite numbers")
+                coords.append(int(coord))
+            x, y, width, height = coords
+            if x < 0 or y < 0 or width <= 0 or height <= 0 or x > 10000 or y > 10000 or width > 10000 or height > 10000:
+                raise ValueError("screenshot region coordinates out of range")
+            region_args = (x, y, width, height)
+        if not isinstance(format, str):
+            raise ValueError("screenshot format must be 'png' or 'jpeg'")
+        fmt = format.strip().lower()
+        if fmt == "jpg":
+            fmt = "jpeg"
+        if fmt not in ("png", "jpeg"):
+            raise ValueError("screenshot format must be 'png' or 'jpeg'")
+        if isinstance(quality, bool) or not isinstance(quality, int) or quality < 1 or quality > 100:
+            raise ValueError("screenshot quality must be an integer in 1..100")
+        with self._ax_deadline(timeout, operation="screenshot"):
+            return self._screenshot(region=region_args, format=fmt, quality=quality)
+
+    def _screenshot(self, region=None, format="png", quality=80):
+        expected_mime = "image/jpeg" if format == "jpeg" else "image/png"
+        if region is None and format == "png":
+            self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT))
+        elif region is None:
+            self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT, format, quality))
+        elif format == "png":
+            self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT, *region))
+        else:
+            self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_SCREENSHOT, *region, format, quality))
 
         header = self._recv_line()[:-2]
         fields = header.split(b";;")
@@ -108,12 +176,69 @@ class zxtouch:
         except (UnicodeDecodeError, ValueError) as error:
             raise RuntimeError("Malformed ZXTouch screenshot response header") from error
 
-        if content_type != "image/png":
+        if content_type != expected_mime:
             raise RuntimeError("Unexpected ZXTouch screenshot content type: {}".format(content_type))
         if content_length <= 0:
             raise RuntimeError("Invalid ZXTouch screenshot content length: {}".format(content_length))
 
         return self._recv_exact(content_length)
+
+    @staticmethod
+    def crop_image(image, region, *, format="jpeg", quality=80) -> bytes:
+        """Crop an existing PNG/JPEG image (bytes, bytearray, or file path) to (x, y, width, height) and re-encode."""
+        import io
+        if not isinstance(region, (list, tuple)) or len(region) != 4:
+            raise ValueError("crop_image region must be a 4-item sequence (x, y, width, height)")
+        coords = []
+        for coord in region:
+            if isinstance(coord, bool) or not isinstance(coord, (int, float)) or not math.isfinite(coord):
+                raise ValueError("crop_image region coordinates must be finite numbers")
+            coords.append(int(coord))
+        x, y, width, height = coords
+        if x < 0 or y < 0 or width <= 0 or height <= 0:
+            raise ValueError("crop_image region coordinates out of range")
+        if not isinstance(format, str):
+            raise ValueError("crop_image format must be 'png' or 'jpeg'")
+        fmt = format.strip().lower()
+        if fmt == "jpg":
+            fmt = "jpeg"
+        if fmt not in ("png", "jpeg"):
+            raise ValueError("crop_image format must be 'png' or 'jpeg'")
+        if isinstance(quality, bool) or not isinstance(quality, int) or quality < 1 or quality > 100:
+            raise ValueError("crop_image quality must be an integer in 1..100")
+
+        if isinstance(image, (bytes, bytearray, memoryview)):
+            raw_bytes = bytes(image)
+        elif isinstance(image, (str, os.PathLike)):
+            with open(image, "rb") as fh:
+                raw_bytes = fh.read()
+        else:
+            raise TypeError("crop_image expects bytes or a file path")
+
+        try:
+            from PIL import Image
+        except ImportError as exc:
+            raise RuntimeError(
+                "crop_image requires Pillow (PIL); use screenshot(region=..., format=...) for zero-dependency on-device cropping"
+            ) from exc
+
+        with Image.open(io.BytesIO(raw_bytes)) as img:
+            img_w, img_h = img.size
+            if x >= img_w or y >= img_h or x + width > img_w or y + height > img_h:
+                raise ValueError(
+                    "crop_image region ({}, {}, {}, {}) exceeds image bounds ({}x{})".format(
+                        x, y, width, height, img_w, img_h
+                    )
+                )
+            cropped = img.crop((x, y, x + width, y + height))
+            buf = io.BytesIO()
+            if fmt == "jpeg":
+                if cropped.mode not in ("RGB", "L"):
+                    cropped = cropped.convert("RGB")
+                cropped.save(buf, format="JPEG", quality=quality, optimize=True)
+            else:
+                cropped.save(buf, format="PNG")
+            return buf.getvalue()
 
     def touch(self, type, finger_index, x, y):
         """Perform a touch event
@@ -124,6 +249,7 @@ class zxtouch:
         :param y: y coordinate
         :return: None
         """
+        self._last_frame_id = None
         if int(type) > 19:
             print("Touch index should not be greater than 19.")
         self.s.send(datahandler.format_socket_data(tasktypes.TASK_PERFORM_TOUCH,
@@ -137,6 +263,7 @@ class zxtouch:
         :param touch_list: [{"type": ?, "finger_index": ?, "x": ?, "y": ?}]
         :return: None
         """
+        self._last_frame_id = None
         event_data = ''
         for touch_event in touch_list:
             event_data += '{}{:02d}{:05d}{:05d}'.format(touch_event['type'], touch_event['finger_index'],
@@ -154,6 +281,7 @@ class zxtouch:
         result_tuple[0]: True if no error happens when executing the command on your device. False otherwise
         result_tuple[1]: error info if result_tuple[0] == False. Otherwise ""
         """
+        self._last_frame_id = None
         self.s.send(datahandler.format_socket_data(tasktypes.TASK_PROCESS_BRING_FOREGROUND, bundle_identifier))
         return self._recv_response()
 
@@ -165,6 +293,7 @@ class zxtouch:
 
     def kill_process(self, bundle_id):
         """Terminate a Bundle ID; 1 means exited or request accepted if state is unavailable, 0 means idle."""
+        self._last_frame_id = None
         self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_KILL_PROCESS, self._require_bundle_id(bundle_id)))
         success, result = self._recv_response()
         if not success:
@@ -529,7 +658,38 @@ class zxtouch:
         return True, {"battery_state": result[1][0], "battery_level": str(int(float(result[1][1]))),
                       "battery_state_string": battery_state_list[battery_state_return]}  # state: 0 unknown, 1 unplegged, 2 charging, 3 full
 
-    def ocr(self, region, custom_words=[], minimum_height="", recognition_level=0, languages=[], auto_correct=0, debug_image_path=""):
+    def paddle_ocr(self, region=(0, 0, 0, 0), *, min_confidence=0.3, screenshot=None, timeout=35):
+        """Run on-device PaddleOCR over TCP 6000 (task 49) and return full result dict."""
+        if not isinstance(region, (list, tuple)) or len(region) != 4:
+            raise ValueError("PaddleOCR region must be a 4-item sequence (x, y, width, height)")
+        region_values = []
+        for coord in region:
+            if isinstance(coord, bool) or not isinstance(coord, (int, float)) or not math.isfinite(coord) or coord < 0 or coord > 10000:
+                raise ValueError("PaddleOCR region coordinates must be finite numbers in 0..10000")
+            region_values.append(coord)
+        if isinstance(min_confidence, bool) or not isinstance(min_confidence, (int, float)) or not math.isfinite(min_confidence) or not 0.0 <= min_confidence <= 1.0:
+            raise ValueError("PaddleOCR min_confidence must be a finite number in 0..1")
+        payload = {"region": region_values, "minConfidence": float(min_confidence)}
+        if screenshot is not None:
+            if not isinstance(screenshot, str) or not screenshot.startswith("/"):
+                raise ValueError("PaddleOCR screenshot must be an absolute device file path")
+            payload["screenshot"] = screenshot
+        started = time.perf_counter()
+        try:
+            with self._ax_deadline(timeout, operation="paddle ocr"):
+                result = self._json_query(tasktypes.TASK_PADDLE_OCR, payload)
+        except Exception as error:
+            print("[hy_flow] paddle_ocr elapsedMs={:.1f} texts=None error={}".format(
+                (time.perf_counter() - started) * 1000, type(error).__name__), flush=True)
+            raise
+        if not isinstance(result, dict) or not isinstance(result.get("texts"), list):
+            raise RuntimeError("PaddleOCR response is missing texts")
+        print("[hy_flow] paddle_ocr elapsedMs={:.1f} texts={} workerPid={}".format(
+            (time.perf_counter() - started) * 1000, len(result["texts"]), result.get("worker_pid")), flush=True)
+        return result
+
+    def ocr(self, region, custom_words=[], minimum_height="", recognition_level=0, languages=[], auto_correct=0, debug_image_path="",
+            engine="vision", min_confidence=0.3, screenshot=None, timeout=35):
         """Get text from a region
 
         Args:
@@ -540,15 +700,27 @@ class zxtouch:
             languages: an array of languages to detect, in priority order.  Default: english. Use get_supported_ocr_languages() to get the language list.
             auto_correct: whether ocr engine applies language correction during the recognition process. 0 means no, 1 means yes
             debug_image_path: debug image path. If you DONT want the ocr engine to output the debug image, leave it blank
+            engine: "vision" (default, iOS Vision task 27) or "paddleocr" (on-device PaddleOCR worker task 49)
+            min_confidence: minimum confidence threshold in 0..1 when engine="paddleocr"
+            screenshot: optional absolute device PNG path when engine="paddleocr"
+            timeout: maximum seconds to wait when engine="paddleocr"
 
         Returns:
             Result tuple: (success?, error_message/return value)
 
             if the operation successes, the return value will be an array of texts in the region.
         """
+        if engine not in ("vision", "paddleocr"):
+            raise ValueError("OCR engine must be 'vision' or 'paddleocr'")
         if len(region) != 4:
             raise RuntimeError("The format of the region should be (x, y, width, height)")
             return
+        if engine == "paddleocr":
+            try:
+                result = self.paddle_ocr(region, min_confidence=min_confidence, screenshot=screenshot, timeout=timeout)
+            except RuntimeError as error:
+                return False, str(error)
+            return True, result["texts"]
 
         rect_data = ",,".join(map(str, region))
         custom_words_data = ",,".join(map(str, custom_words))
@@ -638,60 +810,295 @@ class zxtouch:
             raise RuntimeError("Invalid JSON response length")
         return json.loads(self._recv_exact(length))
 
-    def _json_query(self, task, payload):
+    def _json_query(self, task, payload, header_limit=None, response_limit=16 * 1024 * 1024):
         """Send a base64 JSON request and read one length-framed JSON response."""
         import base64
         import json
         body = base64.b64encode(json.dumps(payload, ensure_ascii=False).encode("utf-8")).decode("ascii")
         self.s.sendall(datahandler.format_socket_data(task, body))
-        fields = self._recv_line()[:-2].split(b";;")
+        fields = self._recv_line(header_limit)[:-2].split(b";;")
         if not fields or fields[0] != b"0":
             raise RuntimeError(fields[1].decode("utf-8", errors="replace") if len(fields) > 1 else "device query failed")
         if len(fields) != 3 or fields[1] != b"application/json":
+            if header_limit is not None:
+                self._recv_buffer.clear()
+                self.s.close()
             raise RuntimeError("Malformed JSON response header")
-        length = int(fields[2])
-        if length <= 0 or length > 16 * 1024 * 1024:
+        try:
+            length = int(fields[2])
+        except ValueError as error:
+            if header_limit is not None:
+                self._recv_buffer.clear()
+                self.s.close()
+            raise RuntimeError("Malformed JSON response length") from error
+        if length <= 0 or length > response_limit:
+            if header_limit is not None:
+                self._recv_buffer.clear()
+                self.s.close()
             raise RuntimeError("Invalid JSON response length")
         return json.loads(self._recv_exact(length))
 
-    def get_element_at_point(self, x, y, timeout=10):
-        """Hit-test a logical screen point within timeout seconds."""
-        with self._ax_deadline(timeout):
-            return self._json_query(tasktypes.TASK_ACCESSIBILITY_AT_POINT, {"x": x, "y": y})
+    def get_element_at_point(self, x, y, timeout=None, *, coord_unit="logical",
+                             budget_ms=3000, attr_scope="numeric",
+                             allow_system_wide=True, fallback_tree=False):
+        """Hit-test a screen point within timeout seconds (default logical points)."""
+        if coord_unit not in ("logical", "physical"):
+            raise ValueError("coord_unit must be 'logical' or 'physical'")
+        if isinstance(budget_ms, bool) or not isinstance(budget_ms, int) or not 500 <= budget_ms <= 15000:
+            raise ValueError("budget_ms must be an integer from 500 to 15000")
+        if attr_scope not in ("numeric", "string", "both"):
+            raise ValueError("attr_scope must be numeric, string, or both")
+        if not isinstance(allow_system_wide, bool):
+            raise ValueError("allow_system_wide must be a bool")
+        if not isinstance(fallback_tree, bool):
+            raise ValueError("fallback_tree must be a bool")
+        if timeout is None:
+            timeout = max(10, budget_ms / 1000.0 + 5)
+        payload = {"x": x, "y": y}
+        if coord_unit != "logical":
+            payload["coordUnit"] = coord_unit
+        if budget_ms != 3000:
+            payload["budgetMs"] = budget_ms
+        if attr_scope != "numeric":
+            payload["attrScope"] = attr_scope
+        if not allow_system_wide:
+            payload["allowSystemWide"] = False
+        try:
+            return self._retry_ax_query(timeout, lambda: self._json_query(
+                tasktypes.TASK_ACCESSIBILITY_AT_POINT, payload,
+                header_limit=65536, response_limit=65536))
+        except RuntimeError as native_error:
+            if not fallback_tree:
+                raise
+            return self._fallback_element_at_point_from_tree(
+                x, y, coord_unit=coord_unit, budget_ms=budget_ms,
+                attr_scope=attr_scope, native_error=native_error)
 
-    def match_templates(self, templates, *, masks=None, region=None, threshold=0.85,
-                        max_results=30, min_scale=1, max_scale=1, steps=1):
+    def _fallback_element_at_point_from_tree(self, x, y, *, coord_unit, budget_ms,
+                                             attr_scope, native_error):
+        """Fallback to AX tree geometry when native Task34 hit-test fails."""
+        lx, ly = float(x), float(y)
+        if coord_unit == "physical":
+            ok, scale_val = self.get_screen_scale()
+            scale = float(scale_val) if ok else 1.0
+            if scale > 0:
+                lx /= scale
+                ly /= scale
+        tree = None
+        for mode in ("visible2095", "legacy"):
+            try:
+                tree = self.get_element_tree(budget_ms=budget_ms, mode=mode, attr_scope=attr_scope)
+                if tree and isinstance(tree.get("root"), dict):
+                    break
+            except Exception:
+                continue
+        if not tree or not isinstance(tree.get("root"), dict):
+            raise native_error
+        best = None
+        best_area = None
+        stack = [tree["root"]]
+        while stack:
+            node = stack.pop()
+            if not isinstance(node, dict):
+                continue
+            frame = node.get("frame")
+            if isinstance(frame, dict):
+                fx = float(frame.get("x", 0))
+                fy = float(frame.get("y", 0))
+                fw = float(frame.get("width", 0))
+                fh = float(frame.get("height", 0))
+                if fw > 0 and fh > 0 and fx <= lx < fx + fw and fy <= ly < fy + fh:
+                    area = fw * fh
+                    if best is None or area < best_area:
+                        best = node
+                        best_area = area
+            children = node.get("children")
+            if isinstance(children, list):
+                stack.extend(children)
+        if best is None:
+            raise native_error
+        leaf = {k: v for k, v in best.items() if k != "children"}
+        leaf["children"] = []
+        return {
+            "pid": tree.get("pid"),
+            "x": lx,
+            "y": ly,
+            "element": leaf,
+            "diagnostics": {
+                "hitMode": "tree-geometry-fallback",
+                "hitRoot": "tree",
+                "nativeError": str(native_error),
+            },
+        }
+
+    def match_templates(self, templates=None, *, masks=None, region=None, threshold=0.85,
+                        max_results=30, min_scale=1, max_scale=1, steps=1, gray=False,
+                        frame_id=None, capture_slot=None, engine=None, items=None,
+                        orientation_mode=None, lazy_convert=None, include_frame_diff=None,
+                        diff_region=None, timeout=25):
         """Match images on-device; mask PNG alpha 255 participates and 0 is skipped."""
-        payload = {"templates": [str(path) for path in templates], "threshold": threshold,
-                   "maxResults": max_results, "minScale": min_scale,
-                   "maxScale": max_scale, "steps": steps}
-        if masks is not None:
-            payload["masks"] = [str(path) if path is not None else None for path in masks]
+        if not isinstance(gray, bool):
+            raise ValueError("gray must be a boolean")
+        if frame_id is not None and (isinstance(frame_id, bool) or not isinstance(frame_id, int) or frame_id <= 0):
+            raise ValueError("frame_id must be a positive integer")
+        if capture_slot is not None and capture_slot not in ("cur", "prev"):
+            raise ValueError("capture_slot must be 'cur' or 'prev'")
+        if engine is not None and engine not in ("opencv", "legacy_ssd"):
+            raise ValueError("engine must be 'opencv' or 'legacy_ssd'")
+        if orientation_mode is not None and orientation_mode not in ("auto", "portrait_fast", "raw"):
+            raise ValueError("orientation_mode must be 'auto', 'portrait_fast', or 'raw'")
+        if lazy_convert is not None and not isinstance(lazy_convert, bool):
+            raise ValueError("lazy_convert must be a boolean")
+        if include_frame_diff is not None and not isinstance(include_frame_diff, bool):
+            raise ValueError("include_frame_diff must be a boolean")
+        if diff_region is not None:
+            if not isinstance(diff_region, (list, tuple)) or len(diff_region) != 4:
+                raise ValueError("diff_region must be a 4-item [x, y, width, height] sequence")
+        if items is not None:
+            if not isinstance(items, (list, tuple)) or not 1 <= len(items) <= 32:
+                raise ValueError("items must contain 1..32 entries")
+            normalized_items = []
+            for entry in items:
+                if not isinstance(entry, dict) or not entry.get("template"):
+                    raise ValueError("each item must be a dict with 'template'")
+                item_obj = {"template": str(entry["template"])}
+                if entry.get("mask") is not None:
+                    item_obj["mask"] = str(entry["mask"])
+                if entry.get("region") is not None:
+                    item_obj["region"] = list(entry["region"])
+                for py_key, wire_key in (
+                    ("threshold", "threshold"),
+                    ("max_results", "maxResults"),
+                    ("maxResults", "maxResults"),
+                    ("min_scale", "minScale"),
+                    ("minScale", "minScale"),
+                    ("max_scale", "maxScale"),
+                    ("maxScale", "maxScale"),
+                    ("steps", "steps"),
+                ):
+                    if py_key in entry and entry[py_key] is not None:
+                        item_obj[wire_key] = entry[py_key]
+                if "gray" in entry and entry["gray"] is not None:
+                    if not isinstance(entry["gray"], bool):
+                        raise ValueError("item gray must be a boolean")
+                    item_obj["gray"] = entry["gray"]
+                normalized_items.append(item_obj)
+            payload = {"items": normalized_items, "threshold": threshold,
+                       "maxResults": max_results, "minScale": min_scale,
+                       "maxScale": max_scale, "steps": steps}
+            count_for_log = len(normalized_items)
+        else:
+            if templates is None:
+                raise ValueError("templates or items must be provided")
+            payload = {"templates": [str(path) for path in templates], "threshold": threshold,
+                       "maxResults": max_results, "minScale": min_scale,
+                       "maxScale": max_scale, "steps": steps}
+            if masks is not None:
+                payload["masks"] = [str(path) if path is not None else None for path in masks]
+            count_for_log = len(templates)
         if region is not None:
             payload["region"] = list(region)
-        return self._json_query(tasktypes.TASK_MASKED_TEMPLATE_MATCH, payload)
+        if gray:
+            payload["gray"] = True
+        if frame_id is not None:
+            payload["frameId"] = frame_id
+        if capture_slot is not None:
+            payload["captureSlot"] = capture_slot
+        if engine is not None:
+            payload["engine"] = engine
+        if orientation_mode is not None:
+            payload["orientationMode"] = orientation_mode
+        if lazy_convert is not None:
+            payload["lazyConvert"] = lazy_convert
+        if include_frame_diff is not None:
+            payload["includeFrameDiff"] = include_frame_diff
+        if diff_region is not None:
+            payload["diffRegion"] = list(diff_region)
+        started = time.perf_counter()
+        try:
+            with self._ax_deadline(timeout, operation="template match"):
+                result = self._json_query(tasktypes.TASK_MASKED_TEMPLATE_MATCH, payload)
+        except Exception as error:
+            print("[hy_flow] find_image elapsedMs={:.1f} templates={} gray={} error={}".format(
+                (time.perf_counter() - started) * 1000, count_for_log, int(gray), type(error).__name__), flush=True)
+            raise
+        if isinstance(result, dict) and isinstance(result.get("frameId"), int):
+            self._last_frame_id = result["frameId"]
+        print("[hy_flow] find_image elapsedMs={:.1f} templates={} matches={} gray={} frameId={}".format(
+            (time.perf_counter() - started) * 1000, count_for_log,
+            len(result.get("matches") or []), int(gray), result.get("frameId")), flush=True)
+        return result
 
-    def get_element_tree(self, timeout=None, budget_ms=3000, mode="legacy"):
+    def get_element_tree(self, timeout=None, budget_ms=3000, mode="legacy",
+                         attr_scope="numeric", probe_counts=False,
+                         compact_attrs=False, max_attempts=None, filter=None):
         """Return the frontmost application's AX hierarchy within timeout seconds."""
         if isinstance(budget_ms, bool) or not isinstance(budget_ms, int) or not 100 <= budget_ms <= 30000:
             raise ValueError("AX budget_ms must be an integer from 100 to 30000")
         if mode not in ("legacy", "visible2095"):
             raise ValueError("AX mode must be legacy or visible2095")
+        if attr_scope not in ("numeric", "string", "both"):
+            raise ValueError("AX attr_scope must be numeric, string, or both")
+        if not isinstance(probe_counts, bool):
+            raise ValueError("AX probe_counts must be a bool")
+        if not isinstance(compact_attrs, bool):
+            raise ValueError("AX compact_attrs must be a bool")
+        if max_attempts is not None and (isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or not 1 <= max_attempts <= 4):
+            raise ValueError("AX max_attempts must be an integer from 1 to 4")
+        if filter is not None and not isinstance(filter, dict):
+            raise ValueError("AX filter must be a dict")
         if timeout is None:
             timeout = max(10, budget_ms / 1000.0 + 5)
-        with self._ax_deadline(timeout):
-            return self._get_element_tree(budget_ms, mode)
+        started = time.perf_counter()
+        try:
+            tree = self._retry_ax_query(
+                timeout, lambda: self._get_element_tree(
+                    budget_ms, mode, attr_scope, probe_counts,
+                    compact_attrs=compact_attrs, max_attempts=max_attempts, ax_filter=filter))
+        except Exception as error:
+            print("[hy_flow] find_node elapsedMs={:.1f} mode={} attrScope={} probeCounts={} count=None candidateCount=None limitReached=None budgetMs=None requestedBudgetMs={} error={}".format(
+                (time.perf_counter() - started) * 1000, mode, attr_scope, int(probe_counts), budget_ms, type(error).__name__), flush=True)
+            raise
+        ax_error = tree.get("axError")
+        if ax_error:
+            print("[hy_flow] find_node elapsedMs={:.1f} mode={} attrScope={} probeCounts={} count={} candidateCount={} limitReached={} budgetMs={} requestedBudgetMs={} axError={}".format(
+                (time.perf_counter() - started) * 1000, mode, attr_scope, int(probe_counts), tree.get("count"),
+                tree.get("candidateCount"), tree.get("limitReached"), tree.get("budgetMs"), budget_ms, ax_error), flush=True)
+        else:
+            print("[hy_flow] find_node elapsedMs={:.1f} mode={} attrScope={} probeCounts={} count={} candidateCount={} limitReached={} budgetMs={} requestedBudgetMs={}".format(
+                (time.perf_counter() - started) * 1000, mode, attr_scope, int(probe_counts), tree.get("count"),
+                tree.get("candidateCount"), tree.get("limitReached"), tree.get("budgetMs"), budget_ms), flush=True)
+        return tree
 
-    def _get_element_tree(self, budget_ms, mode):
+    def _get_element_tree(self, budget_ms, mode, attr_scope="numeric", probe_counts=False,
+                          compact_attrs=False, max_attempts=None, ax_filter=None):
+        import base64
         import json
 
-        self.s.sendall(datahandler.format_socket_data(tasktypes.TASK_ACCESSIBILITY_HIERARCHY,
-                                                     budget_ms, mode))
+        extra = {}
+        if compact_attrs:
+            extra["compactAttrs"] = True
+        if max_attempts is not None:
+            extra["maxAttempts"] = max_attempts
+        if ax_filter is not None:
+            extra["filter"] = ax_filter
+        if extra:
+            extra_b64 = base64.b64encode(json.dumps(extra, ensure_ascii=False).encode("utf-8")).decode("ascii")
+            packet = datahandler.format_socket_data(tasktypes.TASK_ACCESSIBILITY_HIERARCHY,
+                                                    budget_ms, mode, attr_scope,
+                                                    1 if probe_counts else 0, extra_b64)
+        elif attr_scope == "numeric" and not probe_counts:
+            packet = datahandler.format_socket_data(tasktypes.TASK_ACCESSIBILITY_HIERARCHY,
+                                                    budget_ms, mode)
+        else:
+            packet = datahandler.format_socket_data(tasktypes.TASK_ACCESSIBILITY_HIERARCHY,
+                                                    budget_ms, mode, attr_scope, 1 if probe_counts else 0)
+        self.s.sendall(packet)
         fields = self._recv_line()[:-2].split(b";;")
         if not fields or fields[0] != b"0":
             detail = fields[1].decode("utf-8", errors="replace") if len(fields) > 1 else "unknown error"
             if mode == "legacy" and detail.startswith("ZXTouchAX: 3: AX application pid=") and " returned no child elements" in detail:
-                return {"count": 0, "root": {"role": "AXApplication", "children": []}}
+                return {"count": 0, "axError": detail, "root": {"role": "AXApplication", "children": []}}
             raise RuntimeError("ZXTouch AX hierarchy failed: {}".format(detail))
         if len(fields) != 3 or fields[1] != b"application/json":
             raise RuntimeError("Malformed ZXTouch AX hierarchy response header")
@@ -707,11 +1114,25 @@ class zxtouch:
         return tree
 
     def find_tree_elements(self, *, identifier=None, label=None, value=None,
-                           role=None, tree=None, timeout=None, budget_ms=3000, mode="legacy"):
+                           role=None, tree=None, timeout=None, budget_ms=3000, mode="legacy",
+                           attr_scope="numeric", probe_counts=False,
+                           compact_attrs=False, max_attempts=None, filter=None):
         """Find nodes recursively by their native AX attributes."""
         from zxtouch.ax import find_tree_elements
         if tree is None:
-            tree = self.get_element_tree(timeout=timeout, budget_ms=budget_ms, mode=mode)
+            extra_kwargs = {}
+            if compact_attrs:
+                extra_kwargs["compact_attrs"] = True
+            if max_attempts is not None:
+                extra_kwargs["max_attempts"] = max_attempts
+            if filter is not None:
+                extra_kwargs["filter"] = filter
+            if attr_scope == "numeric" and not probe_counts and not extra_kwargs:
+                tree = self.get_element_tree(timeout=timeout, budget_ms=budget_ms, mode=mode)
+            else:
+                tree = self.get_element_tree(timeout=timeout, budget_ms=budget_ms, mode=mode,
+                                             attr_scope=attr_scope, probe_counts=probe_counts,
+                                             **extra_kwargs)
         return find_tree_elements(tree, identifier=identifier, label=label,
                                   value=value, role=role)
 

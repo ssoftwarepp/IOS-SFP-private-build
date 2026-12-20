@@ -35,6 +35,7 @@
 #include "Record.h"
 #include "Toast.h"
 #include "Play.h"
+#include "PaddleOCRBridge.h"
 #include "TouchIndicator/TouchIndicatorWindow.h"
 #include <roothide.h>
 
@@ -397,6 +398,7 @@ static void zxStartSpringBoardServices(void) {
             call_system("chown -R mobile:mobile /var/mobile/Library/ZXTouch");
             [@"7-before-socketServer" writeToFile:@"/var/mobile/d7.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
 
+            [[ZXPaddleOCRBridge sharedBridge] warmWorkerAsync];
             socketServer();
         });
     });

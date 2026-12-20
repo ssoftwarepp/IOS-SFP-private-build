@@ -11,6 +11,7 @@
 
 + (void)setScreenSize:(CGFloat)x height:(CGFloat) y;
 + (int)getScreenOrientation;
++ (int)getCachedScreenOrientation;
 + (CGFloat)getScreenWidth;
 + (CGFloat)getScreenHeight;
 + (CGFloat)getScale;
@@ -20,6 +21,16 @@
 + (UIImage*)screenShotUIImage;
 + (void)releaseUIImage:(UIImage**)img;
 + (CGImageRef)createScreenShotCGImageRef;
++ (BOOL)capturePortraitBGRAInto:(uint8_t *)dest
+                       capacity:(size_t)capacity
+                          width:(size_t *)outWidth
+                         height:(size_t *)outHeight;
++ (BOOL)capturePhysicalBGRAInto:(uint8_t *)dest
+                       capacity:(size_t)capacity
+                          width:(size_t *)outWidth
+                         height:(size_t *)outHeight
+                orientationMode:(NSString *)orientationMode
+                 outOrientation:(int *)outOrientation;
 
 @end
 

@@ -22,6 +22,7 @@
 #import <objc/runtime.h>
 #import "Config.h"
 #import "ConfigManager.h"
+#import "CloudUpdateHelper.h"
 #import "RemoteDashboardServer.h"
 
 #define SETTING_CELL_SWITCH 0
@@ -150,6 +151,11 @@ static UIImage *ZXSettingsSymbol(NSString *name) {
     if ([title containsString:@"切换应用"]) return @"arrow.triangle.2.circlepath";
     if ([title containsString:@"示例"]) return @"folder";
     if ([title containsString:@"注册表"]) return @"list.bullet.rectangle";
+    if ([title containsString:@"云更新"]) return @"icloud";
+    if ([title containsString:@"云端脚本"]) return @"icloud.and.arrow.down";
+    if ([title containsString:@"底座"]) return @"arrow.down.app";
+    if ([title containsString:@"远程 6000"]) return @"lock.shield";
+    if ([title containsString:@"Respring"]) return @"arrow.clockwise.circle";
     if ([title containsString:@"深色"]) return @"moon";
     if ([title containsString:@"ZXTouch"]) return @"info.circle";
     return @"gearshape";
@@ -218,7 +224,12 @@ static UIImage *ZXSettingsSymbol(NSString *name) {
             @{@"type": @(SETTING_CELL_SWITCH), @"title": NSLocalizedString(@"switchAppBeforePlaying", nil), @"switch_click_handler": NSStringFromSelector(@selector(handleSwitchAppBeforePlaying:)), @"switch_init_status": @(switchAppBeforeRunScript)},
             @{@"type": @(SETTING_CELL_SWITCH), @"title": @"脚本结束时弹窗", @"switch_click_handler": NSStringFromSelector(@selector(handleScriptFinishedPopupToggle:)), @"switch_init_status": @(showFinishedPopup)},
             @{@"type": @(SETTING_CELL_ENTRY), @"title": @"示例脚本", @"secondary_title": EXAMPLE_SCRIPTS_PATH, @"row_click_handler": NSStringFromSelector(@selector(handleExamplesTap:))},
-            @{@"type": @(SETTING_CELL_ENTRY), @"title": @"脚本注册表", @"secondary_title": SCRIPT_REGISTRY_PATH, @"row_click_handler": NSStringFromSelector(@selector(handleRegistryTap:))}
+            @{@"type": @(SETTING_CELL_ENTRY), @"title": @"脚本注册表", @"secondary_title": SCRIPT_REGISTRY_PATH, @"row_click_handler": NSStringFromSelector(@selector(handleRegistryTap:))},
+            @{@"type": @(SETTING_CELL_ENTRY), @"title": @"云更新配置", @"secondary_title": [self cloudServerSummary], @"row_click_handler": NSStringFromSelector(@selector(handleCloudConfigTap:))},
+            @{@"type": @(SETTING_CELL_ENTRY), @"title": @"云端脚本导入", @"secondary_title": @"从服务器拉取并安装受保护脚本", @"row_click_handler": NSStringFromSelector(@selector(handleCloudCatalogTap:))},
+            @{@"type": @(SETTING_CELL_ENTRY), @"title": @"检查底座更新", @"secondary_title": @"检查当前越狱方案的新版 .deb", @"row_click_handler": NSStringFromSelector(@selector(handleCloudPlatformTap:))},
+            @{@"type": @(SETTING_CELL_SWITCH), @"title": @"Respring 后自动恢复常驻脚本", @"switch_click_handler": NSStringFromSelector(@selector(handleAutoResumeDaemonToggle:)), @"switch_init_status": @([[configManager getValueFromKey:@"auto_resume_daemon"] boolValue])},
+            @{@"type": @(SETTING_CELL_SWITCH), @"title": @"允许远程 6000 端口", @"switch_click_handler": NSStringFromSelector(@selector(handleRemoteSocketToggle:)), @"switch_init_status": @([[configManager getValueFromKey:@"allow_remote_socket"] boolValue])}
         ],
         @[
             @{@"type": @(SETTING_CELL_SWITCH), @"title": @"深色模式", @"switch_click_handler": NSStringFromSelector(@selector(handleDarkModeToggle:)), @"switch_init_status": @(darkMode)}
@@ -279,7 +290,12 @@ static UIImage *ZXSettingsSymbol(NSString *name) {
             @{@"type": @(SETTING_CELL_SWITCH), @"title": NSLocalizedString(@"switchAppBeforePlaying", nil), @"switch_click_handler": NSStringFromSelector(@selector(handleSwitchAppBeforePlaying:)), @"switch_init_status": @(switchAppBeforeRunScript)},
             @{@"type": @(SETTING_CELL_SWITCH), @"title": @"脚本结束时弹窗", @"switch_click_handler": NSStringFromSelector(@selector(handleScriptFinishedPopupToggle:)), @"switch_init_status": @(showFinishedPopup)},
             @{@"type": @(SETTING_CELL_ENTRY), @"title": @"示例脚本", @"secondary_title": EXAMPLE_SCRIPTS_PATH, @"row_click_handler": NSStringFromSelector(@selector(handleExamplesTap:))},
-            @{@"type": @(SETTING_CELL_ENTRY), @"title": @"脚本注册表", @"secondary_title": SCRIPT_REGISTRY_PATH, @"row_click_handler": NSStringFromSelector(@selector(handleRegistryTap:))}
+            @{@"type": @(SETTING_CELL_ENTRY), @"title": @"脚本注册表", @"secondary_title": SCRIPT_REGISTRY_PATH, @"row_click_handler": NSStringFromSelector(@selector(handleRegistryTap:))},
+            @{@"type": @(SETTING_CELL_ENTRY), @"title": @"云更新配置", @"secondary_title": [self cloudServerSummary], @"row_click_handler": NSStringFromSelector(@selector(handleCloudConfigTap:))},
+            @{@"type": @(SETTING_CELL_ENTRY), @"title": @"云端脚本导入", @"secondary_title": @"从服务器拉取并安装受保护脚本", @"row_click_handler": NSStringFromSelector(@selector(handleCloudCatalogTap:))},
+            @{@"type": @(SETTING_CELL_ENTRY), @"title": @"检查底座更新", @"secondary_title": @"检查当前越狱方案的新版 .deb", @"row_click_handler": NSStringFromSelector(@selector(handleCloudPlatformTap:))},
+            @{@"type": @(SETTING_CELL_SWITCH), @"title": @"Respring 后自动恢复常驻脚本", @"switch_click_handler": NSStringFromSelector(@selector(handleAutoResumeDaemonToggle:)), @"switch_init_status": @([[configManager getValueFromKey:@"auto_resume_daemon"] boolValue])},
+            @{@"type": @(SETTING_CELL_SWITCH), @"title": @"允许远程 6000 端口", @"switch_click_handler": NSStringFromSelector(@selector(handleRemoteSocketToggle:)), @"switch_init_status": @([[configManager getValueFromKey:@"allow_remote_socket"] boolValue])}
         ],
         @[
             @{@"type": @(SETTING_CELL_SWITCH), @"title": @"深色模式", @"switch_click_handler": NSStringFromSelector(@selector(handleDarkModeToggle:)), @"switch_init_status": @(darkMode)}
@@ -289,6 +305,160 @@ static UIImage *ZXSettingsSymbol(NSString *name) {
         ]
     ];
     [_tableView reloadData];
+}
+
+- (NSString *)cloudServerSummary {
+    NSDictionary *cfg = ZXCloudConfigLoad();
+    NSString *url = [cfg[@"server_url"] isKindOfClass:[NSString class]] ? cfg[@"server_url"] : @"";
+    NSString *acc = [cfg[@"account"] isKindOfClass:[NSString class]] ? cfg[@"account"] : @"";
+    if (url.length == 0) return @"未配置";
+    return acc.length ? [NSString stringWithFormat:@"%@ (%@)", url, acc] : url;
+}
+
+- (void)handleRemoteSocketToggle:(UISwitch *)s {
+    [configManager updateKey:@"allow_remote_socket" forValue:@([s isOn])];
+    [configManager save];
+}
+
+- (void)handleAutoResumeDaemonToggle:(UISwitch *)s {
+    [configManager updateKey:@"auto_resume_daemon" forValue:@([s isOn])];
+    [configManager save];
+}
+
+- (void)handleCloudConfigTap:(TableViewCellWithEntry *)cell {
+    NSDictionary *cfg = ZXCloudConfigLoad();
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"云更新配置"
+        message:@"填写 servers_v2 的 HTTPS 地址、账号密码、通道（默认 stable）及可选自签 CA 路径。"
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"https://your-server-host";
+        tf.text = [cfg[@"server_url"] isKindOfClass:[NSString class]] ? cfg[@"server_url"] : @"";
+        tf.keyboardType = UIKeyboardTypeURL;
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"账号";
+        tf.text = [cfg[@"account"] isKindOfClass:[NSString class]] ? cfg[@"account"] : @"";
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"密码";
+        tf.text = [cfg[@"password"] isKindOfClass:[NSString class]] ? cfg[@"password"] : @"";
+        tf.secureTextEntry = YES;
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"通道 (默认 stable)";
+        tf.text = [cfg[@"channel"] isKindOfClass:[NSString class]] ? cfg[@"channel"] : @"stable";
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.placeholder = @"自签 CA 证书路径（生产域名留空）";
+        tf.text = [cfg[@"ca_cert_path"] isKindOfClass:[NSString class]] ? cfg[@"ca_cert_path"] : @"";
+        tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    }];
+    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        NSMutableDictionary *updated = [cfg mutableCopy] ?: [NSMutableDictionary dictionary];
+        updated[@"server_url"] = [alert.textFields[0].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        updated[@"account"] = [alert.textFields[1].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        updated[@"password"] = alert.textFields[2].text ?: @"";
+        NSString *ch = [alert.textFields[3].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        updated[@"channel"] = ch.length ? ch : @"stable";
+        updated[@"ca_cert_path"] = [alert.textFields[4].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        if (updated[@"auto_update_on_run"] == nil) updated[@"auto_update_on_run"] = @YES;
+        BOOL ok = ZXCloudConfigSave(updated);
+        [self reloadSettingsModel];
+        if (!ok) {
+            [Util showAlertBoxWithOneOption:self title:@"保存失败" message:@"无法写入 cloud_update.plist。" buttonString:@"确定"];
+            return;
+        }
+        ZXCloudSyncPerform(@{@"action": @"bind_pubkey"}, ^(NSDictionary *res) {
+            NSString *fp = [res[@"fingerprint"] isKindOfClass:[NSString class]] ? res[@"fingerprint"] : @"";
+            NSString *shortFp = fp.length >= 16 ? [fp substringToIndex:16] : fp;
+            NSString *msg = [res[@"ok"] boolValue]
+                ? [NSString stringWithFormat:@"配置已保存（0600），发布公钥已锁定。\n指纹：%@…", shortFp]
+                : [NSString stringWithFormat:@"配置已保存，但自动绑定公钥未完成：%@\n（可在联网后重试或确认服务端已配 SFP2_RELEASE_PUBKEY）", res[@"error"] ?: @""];
+            [Util showAlertBoxWithOneOption:self title:@"云更新配置" message:msg buttonString:@"确定"];
+        });
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"重置并重新绑定公钥" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        ZXCloudSyncPerform(@{@"action": @"reset_pubkey"}, ^(NSDictionary *res) {
+            NSString *fp = [res[@"fingerprint"] isKindOfClass:[NSString class]] ? res[@"fingerprint"] : @"";
+            NSString *shortFp = fp.length >= 16 ? [fp substringToIndex:16] : fp;
+            NSString *msg = [res[@"ok"] boolValue]
+                ? [NSString stringWithFormat:@"已重新绑定发布公钥。\n新指纹：%@…", shortFp]
+                : (res[@"error"] ?: @"重置公钥失败");
+            [Util showAlertBoxWithOneOption:self title:@"发布公钥" message:msg buttonString:@"确定"];
+        });
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)handleCloudCatalogTap:(TableViewCellWithEntry *)cell {
+    NSDictionary *cfg = ZXCloudConfigLoad();
+    NSString *ch = [cfg[@"channel"] isKindOfClass:[NSString class]] && [cfg[@"channel"] length] ? cfg[@"channel"] : @"stable";
+    ZXCloudSyncPerform(@{@"action": @"list", @"channel": ch}, ^(NSDictionary *result) {
+        if (![result[@"ok"] boolValue]) {
+            [Util showAlertBoxWithOneOption:self title:@"获取云脚本失败" message:result[@"error"] ?: @"请先检查云更新配置" buttonString:@"确定"];
+            return;
+        }
+        NSArray *scripts = [result[@"scripts"] isKindOfClass:[NSArray class]] ? result[@"scripts"] : @[];
+        if (scripts.count == 0) {
+            [Util showAlertBoxWithOneOption:self title:@"云端脚本" message:@"当前通道暂无已发布脚本。" buttonString:@"确定"];
+            return;
+        }
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择要安装的云脚本"
+            message:[NSString stringWithFormat:@"通道：%@", ch]
+            preferredStyle:UIAlertControllerStyleActionSheet];
+        for (NSDictionary *item in scripts) {
+            NSString *sid = [item[@"script_id"] isKindOfClass:[NSString class]] ? item[@"script_id"] : @"";
+            NSString *name = [item[@"name"] isKindOfClass:[NSString class]] ? item[@"name"] : sid;
+            NSString *ver = [item[@"version"] isKindOfClass:[NSString class]] ? item[@"version"] : @"";
+            NSString *title = [NSString stringWithFormat:@"%@ (v%@)", name, ver];
+            [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                ZXCloudSyncPerform(@{@"action": @"install", @"script_id": sid, @"name": name, @"channel": ch}, ^(NSDictionary *inst) {
+                    if (![inst[@"ok"] boolValue]) {
+                        [Util showAlertBoxWithOneOption:self title:@"安装失败" message:inst[@"error"] ?: @"未知错误" buttonString:@"确定"];
+                        return;
+                    }
+                    NSString *msg = [NSString stringWithFormat:@"已安装 %@ v%@", name, inst[@"version"] ?: ver];
+                    [Util showAlertBoxWithOneOption:self title:@"安装完成" message:msg buttonString:@"确定"];
+                });
+            }]];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        if (sheet.popoverPresentationController && cell) {
+            sheet.popoverPresentationController.sourceView = cell;
+            sheet.popoverPresentationController.sourceRect = cell.bounds;
+        }
+        [self presentViewController:sheet animated:YES completion:nil];
+    });
+}
+
+- (void)handleCloudPlatformTap:(TableViewCellWithEntry *)cell {
+    ZXCloudSyncPerform(@{@"action": @"check_platform"}, ^(NSDictionary *result) {
+        if (![result[@"ok"] boolValue]) {
+            [Util showAlertBoxWithOneOption:self title:@"检查底座失败" message:result[@"error"] ?: @"请先检查云更新配置" buttonString:@"确定"];
+            return;
+        }
+        NSDictionary *latest = [result[@"latest"] isKindOfClass:[NSDictionary class]] ? result[@"latest"] : nil;
+        if (![result[@"update"] boolValue] || !latest) {
+            NSString *msg = [NSString stringWithFormat:@"当前底座 %@（%@）已是最新。", result[@"current_version"] ?: @"", result[@"scheme"] ?: @""];
+            [Util showAlertBoxWithOneOption:self title:@"底座更新" message:msg buttonString:@"确定"];
+            return;
+        }
+        NSString *urlStr = [latest[@"download_url"] isKindOfClass:[NSString class]] ? latest[@"download_url"] : @"";
+        NSString *msg = [NSString stringWithFormat:@"发现新版 %@（当前 %@）\n%@\n\n下载地址：%@",
+                         latest[@"version"] ?: @"", result[@"current_version"] ?: @"", latest[@"changelog"] ?: @"", urlStr];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"发现新底座" message:msg preferredStyle:UIAlertControllerStyleAlert];
+        if (urlStr.length > 0) {
+            [alert addAction:[UIAlertAction actionWithTitle:@"复制下载地址" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                UIPasteboard.generalPasteboard.string = urlStr;
+            }]];
+        }
+        [alert addAction:[UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:alert animated:YES completion:nil];
+    });
 }
 
 - (void)handleSwitchAppBeforePlaying:(UISwitch*)s {

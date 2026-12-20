@@ -1,10 +1,10 @@
 # IOS-SFP 接口参考
 
-适用源码：本仓库当前 HTTP、Socket、Python 实现。本文按实际代码说明参数，不把浏览器调试页面当作脚本运行的前置条件。**覆盖范围**：项目公开的 24 个控制台 HTTP 路由、TCP 6000 的主要任务、`zxtouch.client.zxtouch` 的 42 个不以下划线开头的实例方法，以及 `automation`/`batch_scan` 对外辅助函数。这里的“42 个”包含 `disconnect`，不含构造器 `__init__` 与协议私有方法；不是 Python 标准库、iOS 系统 API 或项目所有 Objective-C 内部函数的全集。HTTP 路由源自 [`RemoteDashboardServer.m`](zxtouch/zxtouch/RemoteDashboardServer.m)、[`DashboardTools.inc`](zxtouch/zxtouch/DashboardTools.inc) 和 [`AdvancedTools.inc`](zxtouch/zxtouch/AdvancedTools.inc)；手机端 Python 源自 [`client.py`](layout/usr/share/zxtouch/python/zxtouch/client.py)、[`automation.py`](layout/usr/share/zxtouch/python/zxtouch/automation.py) 和 [`batch_scan.py`](layout/usr/share/zxtouch/python/zxtouch/batch_scan.py)。
+适用源码：本仓库当前 HTTP、Socket、Python 实现（对应 `1.0.2-sfp30-batchab20261211`）。本文按实际代码说明参数，不把浏览器调试页面当作脚本运行的前置条件。**覆盖范围**：项目公开的 25 个控制台 HTTP 路由、TCP 6000 的主要任务、`zxtouch.client.zxtouch` 的 42 个不以下划线开头的实例方法，以及 `automation`/`batch_scan` 对外辅助函数。这里的“42 个”包含 `disconnect`，不含构造器 `__init__` 与协议私有方法；不是 Python 标准库、iOS 系统 API 或项目所有 Objective-C 内部函数的全集。HTTP 路由源自 [`RemoteDashboardServer.m`](zxtouch/zxtouch/RemoteDashboardServer.m)、[`DashboardTools.inc`](zxtouch/zxtouch/DashboardTools.inc) 和 [`AdvancedTools.inc`](zxtouch/zxtouch/AdvancedTools.inc)；手机端 Python 源自 [`client.py`](layout/usr/share/zxtouch/python/zxtouch/client.py)、[`automation.py`](layout/usr/share/zxtouch/python/zxtouch/automation.py) 和 [`batch_scan.py`](layout/usr/share/zxtouch/python/zxtouch/batch_scan.py)。
 
 ## 1. 入口、认证与坐标
 
-- HTTP 控制台：`http://<设备IP>:8080/`。所有 **24 条**路由（包括 `/`）都要求 URL 查询参数 `token=<配对令牌>`；令牌不匹配返回 HTTP 403、`{"ok":false,"error":"配对令牌无效。"}`。令牌放在 URL 查询串，**不是** JSON body 或 `Authorization` header。服务需在配置中启用且有令牌；见源码 `RemoteDashboardServer.m:83-97,452-503`。
+- HTTP 控制台：`http://<设备IP>:8080/`。所有 **25 条**路由（包括 `/`）都要求 URL 查询参数 `token=<配对令牌>`；令牌不匹配返回 HTTP 403、`{"ok":false,"error":"配对令牌无效。"}`。令牌放在 URL 查询串，**不是** JSON body 或 `Authorization` header。服务需在配置中启用且有令牌；见源码 `RemoteDashboardServer.m:83-97,452-503`。
 - HTTP JSON POST：`Content-Type: application/json`；两个文件上传路由使用 `multipart/form-data`。普通成功响应为 HTTP 200；错误 JSON 均包含布尔字段 `ok:false` 和字符串字段 `error`，特殊状态码逐路由列出。截图、下载、首页成功时返回原始文件/HTML，而非 JSON。
 - Socket：TCP `<设备IP>:6000`，Python `zxtouch(ip)` 可在手机脚本中使用 `127.0.0.1`；Socket 请求不使用 HTTP token。浏览器只是调试客户端，脚本在手机端独立连接 TCP 6000。
 - **截图物理像素**：截图宽高、颜色点/搜索、模板匹配及其 ROI、Vision/PaddleOCR ROI 与结果框、`touch()` 均按截图左上角原点的像素。`region` 顺序统一为 `[x, y, width, height]`，前两项是左上角，不是右下角。`/api/status` 的 `screen.width/height` 是数值字符串。
@@ -73,13 +73,13 @@
 
 ### `GET /api/screenshot`
 
-无其他参数。成功 HTTP 200，`Content-Type: image/png`，body 为 PNG 二进制截图；底层失败 HTTP 502 错误 JSON。截图尺寸就是后续图色 ROI 的物理像素边界。源：`DashboardTools.inc:1-8`。
+默认无其他参数返回整屏 PNG；支持可选裁剪查询参数 `x`、`y`、`width`、`height`（四个整数必须同时提供，`x,y>=0`、`width,height>0`、范围 `0..10000`，单位截图物理像素），在手机端方向校正后裁剪再编码；另支持可选 `format`（`png` 默认，或 `jpeg`/`jpg`）和 `quality`（JPEG 压缩质量，整数 `1..100`，默认 `80`）。成功 HTTP 200，`Content-Type: image/png` 或 `image/jpeg`，body 为图片二进制；参数非法 HTTP 400、底层或越界失败 HTTP 502 错误 JSON。整屏截图尺寸就是后续图色 ROI 的物理像素边界。源：`DashboardTools.inc:1-53`。
 
 ### `GET /api/ax/tree`、`POST /api/ax/point`、`POST /api/ax/tap`
 
-- `/api/ax/tree` 无其他参数。成功 `{"ok":true,"tree":{...}}`；`tree` 有 `pid`（number，前台进程 ID）、`count`（number，节点数）、`candidateCount`（number，额外候选计数）、`limitReached`（boolean，采集触及上限）、`root`（AX 节点）。底层失败/缺失 root 为 HTTP 502。
+- `/api/ax/tree` 参数：`mode` 可选 `legacy` / `visible2095`，默认 `legacy`；`budgetMs` 可选整数 100..30000，默认 3000；`attrScope` 可选 `numeric`（默认，仅读数字属性）/ `string`（仅读字符串属性）/ `both`（数字与字符串都读）；`probeCounts` 可选 `0` / `1`（或 `false` / `true`，默认 `0`），控制是否执行额外的 `3015`/`2095` 统计探测。成功 `{"ok":true,"tree":{...}}`；`tree` 有 `pid`（number，前台进程 ID）、`mode`、`attrScope`、`probeCounts`、`backend`、`count`（number，节点数）、`candidateCount`（number，实际返回的候选/2095 节点数）、`sourceCounts`（2095 与 3015 原始数组长度；未探测或无法读取时为 null）、`limitReached`（boolean，采集触及预算或 2000 候选上限）、`diagnostics`（阶段、符号、属性统计、问题样本）、`root`（AX 节点）。底层失败/缺失 root 为 HTTP 502；非法参数为 HTTP 400；错误文本包含 `ZXTouchAX` 错误码、`stage`、PID、属性 ID、节点索引和 JSON diagnostics。
 - AX 节点常见字段：`role`（角色字符串）、`children`（子节点数组）、`frame`（`{x,y,width,height}`，逻辑点）、`identifier`、`label`、`value`、`elementType`、`windowContextId`、`source`、`snapshotPath`；除节点结构外具体属性由可用性决定，并非每个节点都有。树结合真实子节点和窗口/数字候选集合，`role:"AXCandidateGroup"` 的分组并不表示纯粹的递归 `AXChildren` 关系。源：`AccessibilityTree.xm:76-168,274-337,481-484`。
-- `/api/ax/point` JSON：`x`,`y` 均必填有限 number，范围 0..10000（含边界），单位为屏幕**逻辑点**。成功 `{"ok":true,"result":{"pid":number,"x":number,"y":number,"element":AX节点}}`；无命中或底层失败 HTTP 502，格式错误 400。源：`AdvancedTools.inc:1-17`。
+- `/api/ax/point` JSON：`x`,`y` 均必填有限 number，范围 0..10000（含边界）；可选 `coordUnit`（`"logical"` 默认或 `"physical"`，物理像素由服务端按 `screenScale` 换算为逻辑点）、`budgetMs`（整数 `500..15000`，默认 `3000`）、`attrScope`（`"numeric"` 默认 / `"string"` / `"both"`）、`allowSystemWide`（布尔，默认 `true`，仅在应用直连重试仍失败时尝试无参数 `AXUIElementCreateSystemWide` 直连兜底）。成功 `{"ok":true,"result":{"pid":number,"hitPid":number,"x":number,"y":number,"element":AX节点,"diagnostics":{...}}}`；无命中或底层失败 HTTP 502（含完整 `diagnostics` JSON，超界带 `outOfLogicalBounds`），格式错误 400。源：`AdvancedTools.inc:1-38`。
 - `/api/ax/tap` JSON：`x`,`y` 必填有限 number、范围 `[0,10000)`，单位逻辑点；`jitter` 可选 number/boolean，默认 false；`minDelayMs` 可选 number，默认 0；`maxDelayMs` 可选 number，默认 `minDelayMs`。两项延时均须有限且满足 `0<=minDelayMs<=maxDelayMs<=2000`（毫秒）。`jitter=false` 时仍校验延时，但实际传入 0。命中点先乘 `screenScale` 再发触摸。成功 `{"ok":true,"x":原输入,"y":原输入}`；输入 HTTP 400，触摸失败 502。源：`DashboardTools.inc:23-52`。
 
 ### `POST /api/color/pick`、`POST /api/color/search`
@@ -110,15 +110,23 @@ JSON 请求的每个参数如下：
 | `minScale` | 可选 number，默认 1 | 起始模板倍率，范围 `0.25..3`，不大于 `maxScale`。 |
 | `maxScale` | 可选 number，默认 1 | 结束模板倍率，范围 `0.25..3`，不小于 `minScale`。 |
 | `steps` | 可选整数，默认 1 | 从最小到最大倍率采样的尺度数，`1..9`；为 1 时仅使用 `minScale`。 |
+| `gray` | 可选 boolean，默认 `false` | 设为 `true` 时按 BT.601 亮度（`0.299R + 0.587G + 0.114B`）执行单通道灰度匹配，仍保留透明 PNG / `masks` 的 Alpha=255 掩模语义。 |
+| `engine` | 可选 string，默认 `opencv` | 匹配引擎：`opencv`（`zxtouch-ocr-worker` 原生 OpenCV）或 `legacy_ssd`（旧滑窗回退）。 |
+| `frameId` | 可选正整数 | 复用 worker 内存中已缓存底图槽位的帧 ID（0 截屏 0 传图；失效时返回 `FRAME_EXPIRED`）。 |
+| `captureSlot` | 可选 string | 底图槽位控制：`cur`（抓取新帧并轮转旧帧到 `prev`）或 `prev`（复用上一帧）。 |
 
-成功 `{"ok":true,"result":{"matches":[{"index":0,"x":120,"y":240,"width":48,"height":48,"scale":1.0,"score":0.97}],"count":1,"width":750,"height":1334}}`：`x/y/width/height` 和顶层 `width/height` 都是截图物理像素的 **number**；`score` 为 0..1，`scale` 是模板倍率，`count` 等于 `matches` 数量。HTTP 层检查类型和文件，数值范围由设备端校验；输入 HTTP 400、文件缺失 404、底层匹配失败 502。**此接口是原生 RGB 找图，没有 `gray` 参数**；Python OpenCV 的 `gray` 是另一套实现。源：`AdvancedTools.inc:42-104`、`MaskedTemplateMatch.mm:41-204`。
+成功 `{"ok":true,"result":{"matches":[{"index":0,"x":120,"y":240,"width":48,"height":48,"scale":1.0,"score":0.97}],"count":1,"width":750,"height":1334,"gray":false,"frameId":1,"engine":"opencv","orientation":1,"captureMs":4.2,"workerMs":6.1}}`：`x/y/width/height` 和顶层 `width/height` 都是截图物理像素的 **number**；`score` 为 0..1，`scale` 是模板倍率，`count` 等于 `matches` 数量，`gray` 指示本次是否使用灰度匹配。HTTP 层检查类型和文件，数值范围由设备端校验；输入 HTTP 400、文件缺失 404、底层匹配失败 502。源：`AdvancedTools.inc:77-166`、`MaskedTemplateMatch.mm`。
+
+### `POST /api/image/crop`
+
+`multipart/form-data` 表单：必填文件字段 `image` 与四个整数表单字段 `x`、`y`、`width`、`height`（`x,y>=0`、`width,height>0`、范围 `0..10000` 且不得超出源图宽高）；可选 `format`（默认 `jpeg`，可选 `jpg`/`png`）与 `quality`（整数 `1..100`，默认 `80`）。成功 HTTP 200 返回裁剪后的 `image/jpeg` 或 `image/png` 二进制；输入非法/越界 HTTP 400，裁剪或编码失败 HTTP 500。源：`AdvancedTools.inc:218-263`。
 
 ### `POST /api/ocr`
 
 JSON：`region` 可选四数字数组 `[x,y,width,height]`，默认 `[0,0,0,0]`；每项有限 number、范围 0..10000（含），单位截图物理像素；宽高为零时按引擎的全屏语义处理。`engine` 可选 string，取 `vision`（默认，iOS Vision）或 `paddleocr`（本机 worker）。
 
 - Vision 成功：`{"ok":true,"texts":[{"text":"字","x":"100","y":"200","width":"30","height":"18"}]}`。框四项是 **string**，像素坐标；无文本是 `texts:[]`。Vision 此 HTTP 路由使用默认的准确模式、无自定义词、无纠错。
-- PaddleOCR 成功：`{"ok":true,"texts":[{"text":"字","x":100,"y":200,"width":30,"height":18,"confidence":0.94}],"engine":"paddleocr","provider":"...","worker_pid":123}`。`x/y/width/height` 和 `confidence` 是 number；`provider` 为引擎提供者字符串，`worker_pid` 为 worker 进程 ID。
+- PaddleOCR 成功：`{"ok":true,"texts":[{"text":"字","x":100,"y":200,"width":30,"height":18,"confidence":0.94}],"engine":"paddleocr","provider":"...","worker_pid":123}`。`x/y/width/height` 和 `confidence` 是 number；`provider` 为引擎提供者字符串，`worker_pid` 为 worker 进程 ID。可选参数 `minConfidence`（默认 `0.3`，范围 `0..1`）控制最低置信度过滤。
 - 输入 HTTP 400、截图/识别失败 502；非 SpringBoard 服务的编译分支请求 PaddleOCR 返回 503。PaddleOCR ROI 必须落在实际截图内。源：`AdvancedTools.inc:106-146`、`PaddleOCRBridge.m:166-182,228-239`。
 
 HTTP 示例（配对令牌以命令行环境变量提供）：
@@ -126,8 +134,9 @@ HTTP 示例（配对令牌以命令行环境变量提供）：
 ```bash
 curl --get --data-urlencode "token=$PAIR_TOKEN" "http://$DEVICE_IP:8080/api/status"
 curl --get --data-urlencode "token=$PAIR_TOKEN" "http://$DEVICE_IP:8080/api/screenshot" --output screen.png
+curl --get --data-urlencode "token=$PAIR_TOKEN" "http://$DEVICE_IP:8080/api/ax/tree?mode=legacy&budgetMs=3000&attrScope=numeric&probeCounts=0"
 curl -X POST "http://$DEVICE_IP:8080/api/image/matches?token=$PAIR_TOKEN" -H 'Content-Type: application/json' -d '{"templates":[{"name":"button.png"}],"region":[0,0,750,1334],"threshold":0.9,"maxResults":5}'
-curl -X POST "http://$DEVICE_IP:8080/api/ocr?token=$PAIR_TOKEN" -H 'Content-Type: application/json' -d '{"engine":"paddleocr","region":[0,0,0,0]}'
+curl -X POST "http://$DEVICE_IP:8080/api/ocr?token=$PAIR_TOKEN" -H 'Content-Type: application/json' -d '{"engine":"paddleocr","region":[0,0,0,0],"minConfidence":0.3}'
 ```
 
 ## 4. Socket 6000 协议
@@ -136,10 +145,10 @@ curl -X POST "http://$DEVICE_IP:8080/api/ocr?token=$PAIR_TOKEN" -H 'Content-Type
 
 | 任务 | 请求参数 | 成功响应 |
 | --- | --- | --- |
-| 30 截图 | 无；发送 `30\r\n` | `0;;image/png;;N\r\n` + 精确 `N` 字节 PNG。 |
+| 30 截图 | 无（全屏 PNG：`30\r\n`）；全屏 JPEG：`30jpeg;;<quality>`（`1..100`）；区域裁剪：`<x>;;<y>;;<width>;;<height>[;;jpeg;;<quality>]`（物理像素非负整数，`width>0, height>0`，在手机端方向校正后用 `CGImageCreateWithImageInRect` 裁剪再编码） | `0;;image/png;;N\r\n` 或 `0;;image/jpeg;;N\r\n` + 精确 `N` 字节图片数据；越界或非法坐标返回 `-1;;原因\r\n`。 |
 | 31 平面元素 | 无；手机端 ios-mcp 服务需响应 | `0;;application/json;;N\r\n` + `N` 字节 JSON-RPC 结果；客户端解出 `elements` 平面数组。 |
-| 32 AX 树 | 无 | `0;;application/json;;N\r\n` + `N` 字节 `{pid,count,candidateCount,limitReached,root}`。 |
-| 33 原生多图 | 一个参数：UTF-8 JSON 的 Base64 文本，键 `templates` 为 1..12 个设备端 PNG **绝对路径**；其余键 `masks`、`screenshot`（设备端 PNG 绝对路径）、`region`、`threshold`、`maxResults`、`minScale`、`maxScale`、`steps` 同 HTTP 多图参数；`masks` 与模板等长且允许 `null` | `0;;application/json;;N\r\n` + `N` 字节 JSON `{matches,count,width,height}`。 |
+| 32 AX 树 | `<budgetMs>;;<mode>[;;<attrScope>[;;<probeCounts>[;;<extraBase64JSON>]]]`；`budgetMs` 100..30000（默认 3000），`mode` 为 `legacy`/`visible2095`（默认 `legacy`），`attrScope` 为 `numeric`/`string`/`both`（默认 `numeric`），`probeCounts` 为 `0`/`1`（默认 `0`）；第 5 段可选 Base64 JSON 支持 `compactAttrs`（boolean，跳过 `windowContextId`/`displayId`）、`maxAttempts`（`1..4` 整数）、`filter`（JSON 对象 `{label?,identifier?,elementType?,role?,contains?,index?}`，命中即提前结束遍历）；兼容 1–4 段老请求 | `0;;application/json;;N\r\n` + `N` 字节 `{pid,mode,attrScope,probeCounts,count,candidateCount,sourceCounts,budgetMs,elapsedMs,mainQueueWaitMs,filterMatched?,limitReached,root}`。 |
+| 33 原生多图 | 一个参数：UTF-8 JSON 的 Base64 文本，支持 `templates`（1..12 个设备端 PNG 绝对路径）或 `items`（1..32 项独立区域/阈值批查）；其余键 `masks`、`screenshot`、`region`、`threshold`、`maxResults`、`minScale`、`maxScale`、`steps`、`gray`（可选 boolean，默认 `false`）、`engine`（`opencv`/`legacy_ssd`）、`frameId`、`captureSlot`（`cur`/`prev`）、`orientationMode`（`auto`/`portrait_fast`/`raw`）、`lazyConvert`（boolean）、`includeFrameDiff`（boolean）、`diffRegion`（4 项整数数组） | `0;;application/json;;N\r\n` + `N` 字节 JSON `{matches,count,width,height,gray,frameId?,engine?,orientation?,frameDiff?,captureMs?,workerMs?,results?}`。 |
 | 34 AX 坐标命中 | 一个参数：Base64(UTF-8 JSON `{"x":逻辑点,"y":逻辑点}`) | `0;;application/json;;N\r\n` + `N` 字节 JSON `{pid,x,y,element}`。 |
 | 35 结束进程 | 一个参数：应用 Bundle ID（不得含 `;;` 和控制字符）；例如 `35com.apple.Preferences\r\n` | `0;;N\r\n`，`N=1` 为确认退出，或运行态不可读但终止请求已发出；`N=0` 为已安装且确认未运行；失败 `-1;;原因\r\n`。 |
 | 42 已安装应用 | 无 | `0;;application/json;;N\r\n` + JSON `{apps:[{bundleId,name,type}]}`，包含系统与用户安装应用。 |
@@ -147,6 +156,7 @@ curl -X POST "http://$DEVICE_IP:8080/api/ocr?token=$PAIR_TOKEN" -H 'Content-Type
 | 44 清除应用数据 | Bundle ID | 定长 JSON `{bundleId,removedEntries}`；失败 `-1;;原因\r\n`。 |
 | 45 前台进程名 | 无 | 定长 JSON `{name:可执行文件名}`；SpringBoard 返回 `SpringBoard`。 |
 | 46 设置剪切板 | Base64 编码的 UTF-8 文本 | `0\r\n`；失败 `-1;;原因\r\n`。 |
+| 49 PaddleOCR | 可选 Base64(UTF-8 JSON `{"region":[x,y,w,h],"minConfidence":0.3,"screenshot":"/abs/path.png"}`)；省略 `region` 默认全屏 `[0,0,0,0]`，省略 `minConfidence` 默认 `0.3`，省略 `screenshot` 实时截屏 | `0;;application/json;;N\r\n` + JSON `{texts:[{text,x,y,width,height,confidence}],engine:"paddleocr",provider,worker_pid}`；失败 `-1;;原因\r\n`。 |
 | 27/1 Vision OCR | 第一个参数 `1`，然后 `region`、`custom_words`、`minimum_height`、`recognition_level`、`languages`、`auto_correct`、`debug_image_path` | 普通文本响应 `0;;text,,x,,y,,width,,height;;...\r\n`。 |
 | 27/2 OCR 语言 | 第一个参数 `2`，然后 `recognition_level` | 普通文本响应，可用语言字符串列表。 |
 
@@ -236,21 +246,51 @@ with urlopen(request, timeout=10) as response:
 
 ### 5.3 截图、图色与原生找图
 
-- `screenshot()`：**截取当前设备屏幕**；无参数，返回原始 **PNG bytes**；头格式/类型/长度错误 `RuntimeError`，连接提前关闭 `ConnectionError`。源：`client.py:58-84`。
+- `screenshot(timeout=15,*,region=None)`：**截取当前设备屏幕或指定矩形区域**，返回原始 **PNG bytes**。`region` 可选 `(x,y,width,height)` 物理像素（非负整数、`width>0, height>0`），省略时发 `30\r\n` 返回整屏；传入时发 `30<x>;;<y>;;<width>;;<height>\r\n` 在手机原生层方向校正后直接裁剪并仅编码该区域 PNG。区域非法抛 `ValueError`（不发包），头格式/类型/长度或设备越界报错抛 `RuntimeError`，连接提前关闭抛 `ConnectionError`，超时关闭连接并抛 `TimeoutError`。源：`client.py:122-170`、`Task.xm:TASK_SCREENSHOT`。
 - `pick_color(x,y)`：**读取截图指定像素的 RGB 颜色**。`x,y` 必填截图物理像素坐标；返回 `(True,{"red":str,"green":str,"blue":str})` 或 `(False,错误字符串)`。
 - `search_color(region,red_min,red_max,green_min,green_max,blue_min,blue_max,pixel_to_skip=0)`：**在指定矩形中寻找首个符合 RGB 三通道范围的像素**。`region` 必填 `(x,y,width,height)` 物理像素；`red_min/red_max`、`green_min/green_max`、`blue_min/blue_max` 分别为 R/G/B 的最小和最大通道值（0..255）；`pixel_to_skip` 为每次取样跳过的像素数，默认 0（逐像素）。找到时 `(True,{"x":str,"y":str,"red":str,"green":str,"blue":str})`；设备错误 `(False,str)`。`region` 不是四项时报 `RuntimeError`。源：`client.py:233-276`。
 - `image_match(template_path,acceptable_value=0.8,max_try_times=2,scaleRation=0.8)`：**在当前屏幕中定位一张模板并返回它的矩形**；旧任务 21。`template_path` 必填设备上单张模板路径；`acceptable_value` 通过阈值；`max_try_times` 最大尺度尝试次数；`scaleRation` 每轮模板缩放倍率（拼写是源码原名）。成功 `(True,{x:str,y:str,width:str,height:str})`；失败 `(False,str)`。与任务 33 的分数、ROI、掩模能力不同。源：`client.py:202-218`。
-- `match_templates(templates,*,masks=None,region=None,threshold=0.85,max_results=30,min_scale=1,max_scale=1,steps=1)`：**在手机端对当前屏幕做多模板、多倍率、可掩模找图**；只抓当前屏，不使用网页。`templates` 必填 1..12 项设备端 PNG **绝对路径**；`masks` 可选对应掩模路径或 `None`，数组须等长；`region` 可选四项像素 ROI，默认全图；负起点按 0 截断，右/下边界截到截图尺寸，最终区域须非空；`threshold` 范围 `(0,1]`；`max_results` 1..100；`min_scale/max_scale` 倍率范围 0.25..3；`steps` 1..9。返回 JSON 解码后的 `{matches,count,width,height}` 字典，结果字段与 HTTP 多图相同；协议/底层错误抛 `RuntimeError`，短包 `ConnectionError`。本地参数由服务端最终校验。源：`client.py:503-533`。
+- `match_templates(templates=None,*,masks=None,region=None,threshold=0.85,max_results=30,min_scale=1,max_scale=1,steps=1,gray=False,frame_id=None,capture_slot=None,engine=None,items=None,orientation_mode=None,lazy_convert=None,include_frame_diff=None,diff_region=None,timeout=25)`：**在手机端做多模板、多倍率、可掩模找图**（默认通过常驻 `arm64` 进程 `zxtouch-ocr-worker` + `mmap` 共享内存零拷贝 `"ZXTS"` 走 OpenCV 引擎，保留 `engine="legacy_ssd"` 回退）。支持两种查询形态：1）传统 `templates`（1..12 项设备端 PNG 绝对路径）+ 可选等长 `masks` + 共享 `region/threshold/gray`；2）批查 `items`（1..32 项字典 `{template,mask?,region?,threshold?,max_results?,min_scale?,max_scale?,steps?,gray?}`，一次 Socket 往返按各自区域与阈值独立匹配并在响应里额外返回 `results:[{index,matches,count},...]`）。`frame_id` 可复用 worker 内存中已缓存的底图（`cur`/`prev` 双槽位，0 截屏 0 传图；失效返回 `FRAME_EXPIRED`）；`capture_slot` 可传 `"cur"`（抓新帧并轮转旧帧到 `prev`）或 `"prev"`（复用上一帧）；`touch()`/`touch_with_list()`/`switch_to_app()`/`kill_process()` 会自动清空客户端记录的 `self._last_frame_id`。Batch B（v25/sfp30）新增：`orientation_mode`（`"auto"`/`"portrait_fast"`/`"raw"`，控制直读物理 IOSurface 像素并在 worker 端按需 `cv::rotate` 旋转）、`lazy_convert`（布尔值，延迟按需转换匹配 ROI 的 BGR/灰度，减少全屏颜色空间转换开销）、`include_frame_diff`（布尔值，计算当前帧与上一帧的平均灰度差 `frameDiff`）及 `diff_region`（`[x,y,width,height]`，限定帧差统计区域）。OpenCV 引擎内置 128 项 LRU 模板缓存（`stat` 校验 `mtime`/`size` 自动热更）、大 ROI（>260×260 且模板 ≥24×24）1/2 灰度金字塔粗搜 + 1x 精搜、彩色模式均值色差守卫（`max(|ΔB|,|ΔG|,|ΔR|) <= 35` 防灰/彩按钮误判），无透明像素走 `TM_CCOEFF_NORMED`，含透明像素或外部 `mask` 走 `TM_CCORR_NORMED` 掩模匹配。`gray=True` 按 BT.601（`0.299R + 0.587G + 0.114B`）单通道灰度匹配。返回 `{matches,count,width,height,gray,frameId,engine,orientation?,frameDiff?,captureMs?,workerMs?,results?}`。源：`client.py:934-1030`、`MaskedTemplateMatch.mm`、`ocrworker/TemplateMatchCV.mm`。
 
 ### 5.4 AX 与 OCR
 
 - `get_ui_elements(timeout=10)`：**从设备本机 ios-mcp 取得平面无障碍元素快照**；`timeout` 为整次请求的最大等待秒数，必须是大于零的有限数字，默认 10。请求任务 31，返回 ios-mcp 平面响应字典（包含 `elements` 数组）；任务失败或服务不存在时抛 `RuntimeError`。`find_elements(*,text=None,type=None,clickable=None,snapshot=None,timeout=10)` **从任务 31 的平面快照中筛选元素**；`text` 是精确匹配文字、`type` 是精确匹配元素类型、`clickable` 是精确匹配布尔状态，省略 (`None`) 表示不筛；`snapshot` 可传已取得的平面字典或数组，默认重新抓取并使用 `timeout`。若传入 `snapshot`，该参数不参与已有数据的本地筛选。任务 31 与任务 32 是两种不同来源。源：`client.py:494-511,576-581`、`ax.py:43-51`。
-- `get_element_tree(timeout=10)`：**读取当前前台 App 的 AX 树和候选元素集合**；`timeout` 为整次请求最大等待秒数，默认 10；请求任务 32，返回 `{pid,count,candidateCount,limitReached,root}` 字典；缺少 `root`、头错误或底层失败抛 `RuntimeError`。`find_tree_elements(*,identifier=None,label=None,value=None,role=None,tree=None,timeout=10)` **按 AX 属性遍历并筛选树节点**；四个筛选项分别对 AX 节点同名字段精确相等，`None` 不筛，`tree` 默认新抓树并使用 `timeout`；传入已有 `tree` 则直接筛选且不使用超时参数；结果是前序遍历节点列表，重复标签保留。源：`client.py:545-574`。
-- `get_element_at_point(x,y,timeout=10)`：**命中给定屏幕位置下的 AX 元素**，只查询、不点击。`x,y` 必填 AX **逻辑点**坐标；`timeout` 为整次查询最大等待秒数，默认 10；返回 `{pid,x,y,element}` 字典，底层失败抛 `RuntimeError`。源：`client.py:529-533`。
+- `get_element_tree(timeout=None,budget_ms=3000,mode="legacy",attr_scope="numeric",probe_counts=False,compact_attrs=False,max_attempts=None,filter=None)`：**读取当前前台 App 的 AX 树和候选元素集合**；`timeout` 为整次请求最大等待秒数，缺省为 `max(10, budget_ms/1000 + 5)`；`budget_ms` 为 100..30000 整数；`mode` 为 `"legacy"` 或 `"visible2095"`；`attr_scope` 为 `"numeric"`（仅数字属性，默认）、`"string"`（仅字符串属性）或 `"both"`（两者都读）；`probe_counts` 为布尔值，默认 `False`（跳过额外 `3015`/`2095` 统计查询）。Batch A（v25/sfp30）新增：`compact_attrs`（布尔值，默认 `False`，为 `True` 时跳过 `windowContextId`/`displayId` 精简单节点 IPC）、`max_attempts`（`1..4` 整数，限制原生采集尝试次数）、`filter`（字典 `{label?,identifier?,elementType?,role?,contains?,index?}`，在设备端流式匹配并在命中 `index` 后提前结束遍历）。请求任务 32，返回 `{pid,mode,attrScope,probeCounts,count,candidateCount,sourceCounts,budgetMs,elapsedMs,mainQueueWaitMs,filterMatched?,limitReached,root}` 字典；缺少 `root`、头错误或底层失败抛 `RuntimeError`。`find_tree_elements(*,identifier=None,label=None,value=None,role=None,tree=None,timeout=None,budget_ms=3000,mode="legacy",attr_scope="numeric",probe_counts=False,compact_attrs=False,max_attempts=None,filter=None)` **按 AX 属性遍历并筛选树节点**；四个筛选项分别对 AX 节点同名字段精确相等（`label` 支持 `re:` 正则前缀），`None` 不筛，`tree` 默认新抓树并透传采集与 Batch A 参数；传入已有 `tree` 则直接筛选且不发请求。源：`client.py:1032-1137`。
+- `get_element_at_point(x,y,timeout=None,*,coord_unit="logical",budget_ms=3000,attr_scope="numeric",allow_system_wide=True,fallback_tree=False)`：**命中给定屏幕位置下的 AX 元素**，只查询、不点击。`x,y` 默认 AX **逻辑点**（传 `coord_unit="physical"` 时由设备端按 `screenScale` 折算）；`budget_ms` 控制原生总预算（`500..15000` ms，默认 `3000`）；`attr_scope` 控制命中后属性来源（`"numeric"` 默认 / `"string"` / `"both"`）；`allow_system_wide` 控制应用直连重试失败后是否允许 `SystemWide` 无参数直连兜底；`fallback_tree=True` 时原生报错再回退到元素树几何命中。返回 `{pid,hitPid,x,y,element,diagnostics}` 字典，底层失败抛 `RuntimeError`。源：`client.py:764-834`。
 
 三种 AX 设备查询共用超时语义：`timeout` 必须为有限正数（单位秒），无效值抛 `ValueError` 且不发送请求；在发送/读取响应头和完整 JSON 数据的整次过程中共用同一截止时间。超时抛 `TimeoutError` 并关闭当前 TCP 连接；下一次查询需新建 `zxtouch("127.0.0.1")` 实例，避免旧设备响应被误认为下一次查询结果。服务端 AX 树内部另有 3 秒单次遍历预算、最多 4 次采集尝试及单条 AX 消息 0.5 秒超时；客户端 `timeout` 限制的是等待设备完整响应的总时长。
-- `ocr(region,custom_words=[],minimum_height="",recognition_level=0,languages=[],auto_correct=0,debug_image_path="")`：**使用 iOS Vision 从当前屏幕区域识别文字及位置**。`region` 必填 `(x,y,width,height)` 物理像素；`custom_words` 是提示识别的词语字符串列表，默认空；`minimum_height` 是相对于图像高度的最小文字高度，空串/非正数由 Vision 设为 `1/32`；`recognition_level` 为 0 准确、1 快速；`languages` 为优先级排序的识别语言列表，空列表表示系统默认；`auto_correct` 为 0 不纠错、1 纠错；`debug_image_path` 是设备端调试图输出路径，空串不输出。成功 `(True,[{"text":str,"x":str,"y":str,"width":str,"height":str},...])`，设备失败 `(False,str)`，ROI 数量错误抛 `RuntimeError`。本方法使用 iOS Vision，不调用 PaddleOCR worker。源：`client.py:419-462`、`TextRecognizer.xm:26-105`。
+- `paddle_ocr(region=(0,0,0,0),*,min_confidence=0.3,screenshot=None,timeout=35)`：**通过 TCP 6000 任务 49 直接调用手机端 PaddleOCR worker 识别文字及坐标**，无需经过 8080 HTTP 控制台。`region` 为物理像素 `(x,y,width,height)`，默认 `(0,0,0,0)` 表示全屏；`min_confidence` 为 `0..1` 置信度阈值，默认 `0.3`；`screenshot` 可选设备端 PNG 绝对路径，省略时实时内存截屏；`timeout` 为整次等待秒数，默认 35 秒（超时关闭当前连接并抛 `TimeoutError`）。成功返回 `{"texts":[{"text":str,"x":int,"y":int,"width":int,"height":int,"confidence":float},...],"engine":"paddleocr","provider":str,"worker_pid":int}`；参数非法抛 `ValueError`，底层失败抛 `RuntimeError`。源：`client.py:568-595`、`Task.xm:TASK_PADDLE_OCR`、`PaddleOCRBridge.m:203-290`。
+- `ocr(region,custom_words=[],minimum_height="",recognition_level=0,languages=[],auto_correct=0,debug_image_path="",engine="vision",min_confidence=0.3,screenshot=None,timeout=35)`：**从当前屏幕区域识别文字及位置**。`engine` 默认 `"vision"`（走原任务 27 iOS Vision，返回 `(True,[{"text":str,"x":str,"y":str,"width":str,"height":str},...])`）；设为 `"paddleocr"` 时走任务 49 PaddleOCR，返回 `(True,[{"text":str,"x":int,"y":int,"width":int,"height":int,"confidence":float},...])` 或 `(False,str)`。`region` 必填 `(x,y,width,height)` 物理像素；`custom_words`、`minimum_height`、`recognition_level`、`languages`、`auto_correct`、`debug_image_path` 仅用于 `engine="vision"`；`min_confidence`、`screenshot`、`timeout` 用于 `engine="paddleocr"`。源：`client.py:597-649`、`TextRecognizer.xm:26-105`。
 - `get_supported_ocr_languages(recognition_level)`：**查询 iOS Vision 当前识别模式支持的语言列表**。`recognition_level` 必填 0 准确/1 快速，用于查询该模式的可用语言；返回普通 `(bool,list[str]|str)`。源：`client.py:464-482`。
+
+手机端 PaddleOCR 与 AX 参数化调用示例：
+
+```python
+from zxtouch.client import zxtouch
+from zxtouch.automation import tap_element
+
+phone = zxtouch("127.0.0.1")
+try:
+    # 1) 直接调用手机端 PaddleOCR（TCP 6000 任务 49，无需 8080 控制台）
+    ocr_res = phone.paddle_ocr((0, 0, 0, 0), min_confidence=0.4)
+    for item in ocr_res["texts"]:
+        print(item["text"], item["x"], item["y"], item["width"], item["height"], item["confidence"])
+
+    # 2) 对设备端已有 PNG 文件执行局部区域 PaddleOCR
+    roi_res = phone.paddle_ocr((40, 200, 670, 300), min_confidence=0.5,
+                               screenshot="/var/mobile/Library/ZXTouch/templates/page.png")
+
+    # 3) 兼容旧 ocr() 返回形态切换 PaddleOCR
+    ok, texts = phone.ocr((0, 0, 0, 0), engine="paddleocr", min_confidence=0.4)
+
+    # 4) AX 树参数化抓取（numeric 最快；需要字符串属性或双源计数时再切 both / probe_counts=True）
+    tree = phone.get_element_tree(mode="legacy", budget_ms=3000, attr_scope="numeric", probe_counts=False)
+    tap_element(phone, label="确认", mode="visible2095", budget_ms=5000, attr_scope="numeric", probe_counts=False)
+finally:
+    phone.disconnect()
+```
+
+任务 49（`TASK_PADDLE_OCR`）常见错误前缀：`OCR_BUSY`（worker 正在处理上一请求）、`OCR_WORKER_MISSING`（`zxtouch-ocr-worker` 未安装或无执行权限）、`OCR_ROI_INVALID`（区域超出截图边界）、`OCR_CONFIDENCE_INVALID`（置信度不在 `0..1`）、`OCR_SEND_*` / `OCR_RECV_*` / `OCR_RESPONSE_INVALID`（worker IPC 超时或返回异常）。
 
 ### 5.5 文字、键盘与设备信息
 
@@ -278,7 +318,7 @@ with urlopen(request, timeout=10) as response:
 ### AX、颜色
 
 - `locate_elements(tree,*,identifier=None,label=None,value=None,role=None,element_type=None,window_context_id=None)`：**按属性从 AX 树中找出所有符合条件的节点**。`tree` 为任务 32 的整树或 AX 根节点；其余六项分别精确筛选节点的 `identifier`、`label`、`value`、`role`、`elementType`、`windowContextId`；默认 `None` 表示不筛。按前序返回节点列表，保留重名结果。源：`automation.py:20-33`。
-- `tap_element(device,*,index=0,tree=None,identifier=None,label=None,value=None,role=None,element_type=None,window_context_id=None,delay=0.05,inset_pixels=2)`：**定位 AX 节点，在其内部选点并发送按下/抬起动作**。`device` 为 `zxtouch` 实例；`index` 是匹配节点的 **0 起始**序号；`tree` 缺省时重新抓 AX 树；六个筛选同 `locate_elements`；`inset_pixels` 默认 2，源码实际在转换屏幕倍率之前应用，是 **AX 逻辑点内缩量**，每轴最多对应宽/高的三分之一；`delay` 默认 0.05，但当前实现没有使用。函数在内缩矩形随机选一个点，不固定点按中心；乘 `get_screen_scale()` 得到物理坐标再触摸，返回 `{x:物理像素浮点数,y:物理像素浮点数,node:原节点}`。节点未命中抛 `LookupError`，无有效 frame 抛 `ValueError`。源：`automation.py:36-65`。
+- `tap_element(device,*,index=0,tree=None,identifier=None,label=None,value=None,role=None,element_type=None,window_context_id=None,delay=0.05,inset_pixels=2,mode="legacy",budget_ms=3000,attr_scope="numeric",probe_counts=False)`：**定位 AX 节点，在其内部选点并发送按下/抬起动作**。`device` 为 `zxtouch` 实例；`index` 是匹配节点的 **0 起始**序号；`tree` 缺省时重新抓 AX 树并透传 `mode`/`budget_ms`/`attr_scope`/`probe_counts`；六个筛选同 `locate_elements`；`inset_pixels` 默认 2，源码实际在转换屏幕倍率之前应用，是 **AX 逻辑点内缩量**，每轴最多对应宽/高的三分之一；`delay` 默认 0.05，但当前实现没有使用。函数在内缩矩形随机选一个点，不固定点按中心；乘 `get_screen_scale()` 得到物理坐标再触摸，返回 `{x:物理像素浮点数,y:物理像素浮点数,node:原节点}`。节点未命中抛 `LookupError`，无有效 frame 抛 `ValueError`。源：`automation.py:38-73`。
 - `find_color(device,rgb,region,tolerance=0)`：**按给定 RGB 和每通道容差扫描设备屏幕区域**。`device` 为 `zxtouch`；`rgb` 是三个 0..255 整数 `[R,G,B]`；`region` 是物理像素 `(x,y,width,height)`；`tolerance` 是每通道允许误差 0..255，默认 0。返回颜色命中的 `{x,y,red,green,blue}`（值为设备返回字符串），无命中/设备失败时返回 `None`；颜色/容差格式错误抛 `ValueError`。源：`automation.py:68-79`。
 
 ### OpenCV 灰度/彩色多图
@@ -354,8 +394,8 @@ finally:
 | 场景 | 输入坐标 | 返回坐标 | 是否灰度 | 资源位置 |
 | --- | --- | --- | --- | --- |
 | HTTP `/api/ax/point` / `/api/ax/tap` | 逻辑点 | AX frame 逻辑点 | 不适用 | 手机 AX。 |
-| HTTP `/api/color/*`、`/api/image/matches`、`/api/ocr` | 截图物理像素 | 截图物理像素；旧文本接口坐标为 string | 原生多图 RGB | 手机独立模板目录或 `.bdl` 包。 |
-| Python `match_templates()` | 截图物理像素 | 截图物理像素 number | 原生 RGB | 手机 PNG 绝对路径。 |
+| HTTP `/api/color/*`、`/api/image/matches`、`/api/ocr` | 截图物理像素 | 截图物理像素；旧文本接口坐标为 string | 原生多图默认彩色，支持 `gray:true` | 手机独立模板目录或 `.bdl` 包。 |
+| Python `match_templates()` | 截图物理像素 | 截图物理像素 number | 默认彩色，支持 `gray=True` | 手机 PNG 绝对路径。 |
 | Python `find_img_all(gray=True)` | 截图物理像素 | 截图物理像素 int | 默认灰度，可选彩色 | Python 运行进程可读取的图片路径。 |
 | Python `tap_element()` | AX frame 逻辑点 | 返回触摸物理像素 | 不适用 | 手机 AX。 |
 

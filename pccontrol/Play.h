@@ -11,5 +11,7 @@ void stopScriptPlaying(NSError **error);
 BOOL isScriptPlaying();
 void playHasStoppedCallBack();
 void initScriptPlayer();
+void zxSetActiveDaemonBundle(NSString *bundlePath);
+void zxMaybeAutoResumeDaemonScript(void);
 
 #endif

@@ -1,6 +1,7 @@
 #include "Runner.h"
 #include "SocketServer.h"
 #include "Common.h"
+#include "Play.h"
 
 // SpringBoard side of zxtouch-runner (see zxtouch-runner/main.m for why it
 // exists). Jobs travel over the runner's own connection to the socket server,
@@ -11,6 +12,7 @@
 @property (nonatomic) pid_t pid;
 @property (nonatomic) int status;
 @property (nonatomic) BOOL finished;
+@property (nonatomic, strong) NSDictionary *resultJSON;
 @end
 
 @implementation ZXRunnerJob
@@ -40,7 +42,10 @@ static BOOL zxRunnerSend(CFWriteStreamRef stream, NSString *line)
 {
     NSData *data = [[line stringByAppendingString:@"\r\n"] dataUsingEncoding:NSUTF8StringEncoding];
     [gRunnerWriteLock lock];
-    int rc = notifyClientData((const UInt8 *)data.bytes, (CFIndex)data.length, stream);
+    [gRunnerLock lock];
+    BOOL current = stream && stream == gRunnerStream;
+    [gRunnerLock unlock];
+    int rc = current ? notifyClientData((const UInt8 *)data.bytes, (CFIndex)data.length, stream) : -1;
     [gRunnerWriteLock unlock];
     return rc == 0;
 }
@@ -64,10 +69,31 @@ void zxRunnerRegister(const char *secret, CFWriteStreamRef stream)
         return;
     }
 
+    NSArray<ZXRunnerJob *> *orphaned = nil;
+    CFWriteStreamRef previousStream = NULL;
+    [gRunnerWriteLock lock];
     [gRunnerLock lock];
+    if (gRunnerStream && gRunnerStream != stream) {
+        previousStream = gRunnerStream;
+        CFRetain(previousStream);
+        orphaned = gRunnerJobs.allValues;
+        for (ZXRunnerJob *job in orphaned) {
+            if (!job.finished) {
+                job.status = -1;
+                job.finished = YES;
+            }
+        }
+    }
     gRunnerStream = stream;
     [gRunnerLock unlock];
+    [gRunnerWriteLock unlock];
+    for (ZXRunnerJob *job in orphaned) dispatch_semaphore_signal(job.signal);
+    if (previousStream) {
+        zxSocketDisconnectClient(previousStream);
+        CFRelease(previousStream);
+    }
     NSLog(@"com.zjx.springboard: zxtouch-runner connected.");
+    zxMaybeAutoResumeDaemonScript();
 }
 
 void zxRunnerHandleEvent(const char *payload, CFWriteStreamRef stream)
@@ -89,6 +115,12 @@ void zxRunnerHandleEvent(const char *payload, CFWriteStreamRef stream)
         job = gRunnerJobs[jobId];
         if ([parts[0] isEqualToString:@"STARTED"]) {
             job.pid = value;
+        } else if ([parts[0] isEqualToString:@"RESULT"]) {
+            NSData *decoded = [[NSData alloc] initWithBase64EncodedString:parts[2] options:0];
+            id obj = decoded ? [NSJSONSerialization JSONObjectWithData:decoded options:0 error:nil] : nil;
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                job.resultJSON = (NSDictionary *)obj;
+            }
         } else if ([parts[0] isEqualToString:@"DONE"]) {
             job.status = value;
             job.finished = YES;
@@ -113,6 +145,7 @@ void zxRunnerStreamClosed(CFWriteStreamRef stream)
     zxRunnerInit();
 
     NSArray<ZXRunnerJob *> *orphaned = nil;
+    [gRunnerWriteLock lock];
     [gRunnerLock lock];
     if (stream && stream == gRunnerStream) {
         gRunnerStream = NULL;
@@ -125,6 +158,7 @@ void zxRunnerStreamClosed(CFWriteStreamRef stream)
         }
     }
     [gRunnerLock unlock];
+    [gRunnerWriteLock unlock];
 
     // The runner kills its children when it loses us. Release anyone waiting
     // rather than leaving a script thread blocked forever.
@@ -157,6 +191,7 @@ int zxRunnerRunCommand(const char *command, pid_t *processGroup, volatile sig_at
 
     [gRunnerLock lock];
     CFWriteStreamRef stream = gRunnerStream;
+    if (stream) CFRetain(stream);
     long long jobId = ++gRunnerNextJob;
     if (stream) gRunnerJobs[@(jobId)] = job;
     [gRunnerLock unlock];
@@ -167,10 +202,12 @@ int zxRunnerRunCommand(const char *command, pid_t *processGroup, volatile sig_at
         [gRunnerLock lock];
         [gRunnerJobs removeObjectForKey:@(jobId)];
         [gRunnerLock unlock];
+        CFRelease(stream);
         return -1;
     }
 
-    BOOL killSent = NO;
+    BOOL cancelSent = NO;
+    pid_t killedPid = 0;
     for (;;) {
         dispatch_semaphore_wait(job.signal, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC));
 
@@ -182,14 +219,135 @@ int zxRunnerRunCommand(const char *command, pid_t *processGroup, volatile sig_at
         [gRunnerLock unlock];
 
         if (processGroup) *processGroup = finished ? 0 : pid;
-        if (finished) return status;
+        if (finished) {
+            CFRelease(stream);
+            return status;
+        }
 
         // ScriptPlayer's stop sets cancelRequested and also tries kill() itself,
         // which a sandboxed SpringBoard may not be allowed to do to a process
         // the runner started. Ask the runner, which owns that group.
-        if (cancelRequested && *cancelRequested && pid > 0 && !killSent) {
-            zxRunnerSend(stream, [NSString stringWithFormat:@"KILL;;%d", pid]);
-            killSent = YES;
+        if (cancelRequested && *cancelRequested) {
+            if (!cancelSent) {
+                zxRunnerSend(stream, [NSString stringWithFormat:@"CANCEL;;%lld", jobId]);
+                cancelSent = YES;
+            }
+            if (pid > 0 && pid != killedPid) {
+                zxRunnerSend(stream, [NSString stringWithFormat:@"KILL;;%d", pid]);
+                killedPid = pid;
+            }
         }
     }
+}
+
+static int zxRunnerRunStructured(NSString *verb,
+                                 NSDictionary *params,
+                                 pid_t *processGroup,
+                                 volatile sig_atomic_t *cancelRequested,
+                                 double timeoutSeconds,
+                                 NSDictionary **outResult)
+{
+    zxRunnerInit();
+    if (processGroup) *processGroup = 0;
+    if (outResult) *outResult = nil;
+    if (!verb.length || !params) return -1;
+
+    NSData *json = [NSJSONSerialization dataWithJSONObject:params options:0 error:nil];
+    if (!json) return -1;
+    NSString *encoded = [json base64EncodedStringWithOptions:0];
+
+    ZXRunnerJob *job = [ZXRunnerJob new];
+    job.signal = dispatch_semaphore_create(0);
+
+    [gRunnerLock lock];
+    CFWriteStreamRef stream = gRunnerStream;
+    if (stream) CFRetain(stream);
+    long long jobId = ++gRunnerNextJob;
+    if (stream) gRunnerJobs[@(jobId)] = job;
+    [gRunnerLock unlock];
+    if (!stream) return -1;
+
+    if (!zxRunnerSend(stream, [NSString stringWithFormat:@"%@;;%lld;;%@", verb, jobId, encoded])) {
+        [gRunnerLock lock];
+        [gRunnerJobs removeObjectForKey:@(jobId)];
+        [gRunnerLock unlock];
+        CFRelease(stream);
+        return -1;
+    }
+
+    NSDate *deadline = (timeoutSeconds > 0) ? [NSDate dateWithTimeIntervalSinceNow:timeoutSeconds] : nil;
+    BOOL cancelSent = NO;
+    pid_t killedPid = 0;
+    for (;;) {
+        dispatch_semaphore_wait(job.signal, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC));
+
+        [gRunnerLock lock];
+        pid_t pid = job.pid;
+        BOOL finished = job.finished;
+        int status = job.status;
+        NSDictionary *resultJSON = job.resultJSON;
+        if (finished) [gRunnerJobs removeObjectForKey:@(jobId)];
+        [gRunnerLock unlock];
+
+        if (processGroup) *processGroup = finished ? 0 : pid;
+        if (finished) {
+            if (outResult) *outResult = resultJSON;
+            CFRelease(stream);
+            return status;
+        }
+
+        if (deadline && [deadline timeIntervalSinceNow] <= 0) {
+            [gRunnerLock lock];
+            [gRunnerJobs removeObjectForKey:@(jobId)];
+            [gRunnerLock unlock];
+            if (!cancelSent) {
+                zxRunnerSend(stream, [NSString stringWithFormat:@"CANCEL;;%lld", jobId]);
+            }
+            if (pid > 0 && pid != killedPid) {
+                zxRunnerSend(stream, [NSString stringWithFormat:@"KILL;;%d", pid]);
+            }
+            if (outResult) *outResult = @{@"ok": @NO, @"error": @"云同步操作超时"};
+            CFRelease(stream);
+            return -1;
+        }
+
+        if (cancelRequested && *cancelRequested) {
+            if (!cancelSent) {
+                zxRunnerSend(stream, [NSString stringWithFormat:@"CANCEL;;%lld", jobId]);
+                cancelSent = YES;
+            }
+            if (pid > 0 && pid != killedPid) {
+                zxRunnerSend(stream, [NSString stringWithFormat:@"KILL;;%d", pid]);
+                killedPid = pid;
+            }
+        }
+    }
+}
+
+int zxRunnerRunSFB(NSString *bundlePath,
+                   BOOL autoUpdate,
+                   pid_t *processGroup,
+                   volatile sig_atomic_t *cancelRequested,
+                   NSDictionary **outResult)
+{
+    if (!bundlePath.length) return -1;
+    return zxRunnerRunStructured(@"RUN_SFB",
+                                 @{@"bundle_path": bundlePath, @"auto_update": @(autoUpdate)},
+                                 processGroup,
+                                 cancelRequested,
+                                 0.0,
+                                 outResult);
+}
+
+NSDictionary *zxRunnerCloudSync(NSDictionary *request, double timeoutSeconds)
+{
+    NSDictionary *res = nil;
+    int rc = zxRunnerRunStructured(@"CLOUD_SYNC",
+                                   request ?: @{},
+                                   NULL,
+                                   NULL,
+                                   timeoutSeconds > 0 ? timeoutSeconds : 60.0,
+                                   &res);
+    if (res) return res;
+    return @{@"ok": @NO, @"error": rc < 0 ? @"zxtouch-runner 未连接" : @"云同步未返回结果"};
 }

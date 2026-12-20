@@ -17,4 +17,14 @@ BOOL zxRunnerWaitAvailable(double seconds);
 // Returns the exit code, 128 + signal, or -1 if it could not be run.
 int zxRunnerRunCommand(const char *command, pid_t *processGroup, volatile sig_atomic_t *cancelRequested);
 
+// Runs a protected .sfb bundle in memory through zxtouch-runner.
+int zxRunnerRunSFB(NSString *bundlePath,
+                   BOOL autoUpdate,
+                   pid_t *processGroup,
+                   volatile sig_atomic_t *cancelRequested,
+                   NSDictionary **outResult);
+
+// Executes a cloud sync command (list / install / update / check_platform) via zxtouch-runner.
+NSDictionary *zxRunnerCloudSync(NSDictionary *request, double timeoutSeconds);
+
 #endif

@@ -7,7 +7,31 @@
             !isfinite([x doubleValue]) || !isfinite([y doubleValue]) ||
             [x doubleValue] < 0 || [y doubleValue] < 0 || [x doubleValue] > 10000 || [y doubleValue] > 10000)
             return [owner jsonResponse:@{ @"ok": @NO, @"error": @"坐标格式错误" } status:400];
-        NSData *parameters = [NSJSONSerialization dataWithJSONObject:@{ @"x": x, @"y": y } options:0 error:nil];
+        NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithDictionary:@{ @"x": x, @"y": y }];
+        id coordUnit = body[@"coordUnit"];
+        if (coordUnit && (![coordUnit isKindOfClass:[NSString class]] ||
+            (![coordUnit isEqualToString:@"logical"] && ![coordUnit isEqualToString:@"physical"])))
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"坐标单位须为 logical 或 physical" } status:400];
+        if (coordUnit) payload[@"coordUnit"] = coordUnit;
+        id budgetMs = body[@"budgetMs"];
+        if (budgetMs) {
+            if (![budgetMs isKindOfClass:[NSNumber class]] || !isfinite([budgetMs doubleValue]) ||
+                [budgetMs intValue] < 500 || [budgetMs intValue] > 15000)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"预算须为 500 到 15000 毫秒" } status:400];
+            payload[@"budgetMs"] = @([budgetMs intValue]);
+        }
+        id attrScope = body[@"attrScope"];
+        if (attrScope && (![attrScope isKindOfClass:[NSString class]] ||
+            ![@[@"numeric", @"string", @"both"] containsObject:attrScope]))
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"属性来源须为 numeric、string 或 both" } status:400];
+        if (attrScope) payload[@"attrScope"] = attrScope;
+        id allowSystemWide = body[@"allowSystemWide"];
+        if (allowSystemWide) {
+            if (![allowSystemWide isKindOfClass:[NSNumber class]])
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"系统兜底开关须为布尔值" } status:400];
+            payload[@"allowSystemWide"] = @([allowSystemWide boolValue]);
+        }
+        NSData *parameters = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
         NSString *command = [@"34" stringByAppendingString:[parameters base64EncodedStringWithOptions:0]];
         NSString *failure = nil;
         NSData *result = [owner framedSocketCommand:command mime:@"application/json" error:&failure];
@@ -97,6 +121,32 @@
                 parameters[key] = value;
             }
         }
+        id grayValue = body[@"gray"];
+        if (grayValue && grayValue != [NSNull null]) {
+            if (![grayValue isKindOfClass:[NSNumber class]])
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"gray 参数必须是布尔值" } status:400];
+            parameters[@"gray"] = @([grayValue boolValue]);
+        }
+        id engineValue = body[@"engine"];
+        if (engineValue && engineValue != [NSNull null]) {
+            if (![engineValue isKindOfClass:[NSString class]] ||
+                (![engineValue isEqualToString:@"opencv"] && ![engineValue isEqualToString:@"legacy_ssd"]))
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"engine 参数仅支持 opencv 或 legacy_ssd" } status:400];
+            parameters[@"engine"] = engineValue;
+        }
+        id frameIdValue = body[@"frameId"];
+        if (frameIdValue && frameIdValue != [NSNull null]) {
+            if (![frameIdValue isKindOfClass:[NSNumber class]] || [frameIdValue longLongValue] <= 0)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"frameId 必须是正整数" } status:400];
+            parameters[@"frameId"] = frameIdValue;
+        }
+        id slotValue = body[@"captureSlot"];
+        if (slotValue && slotValue != [NSNull null]) {
+            if (![slotValue isKindOfClass:[NSString class]] ||
+                (![slotValue isEqualToString:@"cur"] && ![slotValue isEqualToString:@"prev"]))
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"captureSlot 仅支持 cur 或 prev" } status:400];
+            parameters[@"captureSlot"] = slotValue;
+        }
         id region = body[@"region"];
         if (region) {
             if (![region isKindOfClass:[NSArray class]] || [region count] != 4)
@@ -129,11 +179,20 @@
             return [owner jsonResponse:@{ @"ok": @NO, @"error": @"OCR 引擎无效" } status:400];
         if ([engine isEqualToString:@"paddleocr"]) {
 #if ZX_DASHBOARD_SPRINGBOARD_SERVER
+            double minConfidence = 0.3;
+            id confidenceValue = body[@"minConfidence"] ?: body[@"min_confidence"];
+            if (confidenceValue && confidenceValue != [NSNull null]) {
+                if (![confidenceValue isKindOfClass:[NSNumber class]] || !isfinite([confidenceValue doubleValue]) ||
+                    [confidenceValue doubleValue] < 0.0 || [confidenceValue doubleValue] > 1.0)
+                    return [owner jsonResponse:@{ @"ok": @NO, @"error": @"minConfidence 必须在 0 到 1 之间" } status:400];
+                minConfidence = [confidenceValue doubleValue];
+            }
             NSString *captureError = nil;
             NSData *png = [owner framedSocketCommand:@"30" mime:@"image/png" error:&captureError];
             if (!png) return [owner jsonResponse:@{ @"ok": @NO, @"error": captureError ?: @"截图失败" } status:502];
             NSString *failure = nil;
-            NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge] recognizePNG:png region:region error:&failure];
+            NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge] recognizePNG:png region:region
+                                                                    minConfidence:minConfidence error:&failure];
             if (!result) return [owner jsonResponse:@{ @"ok": @NO, @"error": failure ?: @"PaddleOCR 失败" } status:502];
             return [owner jsonResponse:@{ @"ok": @YES, @"texts": result[@"texts"], @"engine": @"paddleocr",
                                           @"provider": result[@"provider"], @"worker_pid": result[@"worker_pid"] } status:200];
@@ -154,4 +213,51 @@
                                                 @"y": fields[2], @"width": fields[3], @"height": fields[4] }];
         }
         return [owner jsonResponse:@{ @"ok": @YES, @"texts": texts } status:200];
+    }];
+
+    [self.server addHandlerForMethod:@"POST" path:@"/api/image/crop" requestClass:[GCDWebServerMultiPartFormRequest class] processBlock:^GCDWebServerResponse *(GCDWebServerMultiPartFormRequest *request) {
+        ZXRemoteDashboardServer *owner = weakSelf;
+        if (!owner || ![owner requestIsAuthorized:request]) return [owner unauthorizedResponse];
+        GCDWebServerMultiPartFile *upload = [request firstFileForControlName:@"image"];
+        if (!upload || !upload.temporaryPath.length)
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"请提供 image 文件字段" } status:400];
+        NSArray<NSString *> *keys = @[@"x", @"y", @"width", @"height"];
+        NSInteger vals[4] = {0, 0, 0, 0};
+        for (NSUInteger i = 0; i < 4; i++) {
+            NSString *raw = [[request firstArgumentForControlName:keys[i]] string];
+            if (!raw.length)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪区域必须同时提供 x、y、width、height" } status:400];
+            NSScanner *scanner = [NSScanner scannerWithString:raw];
+            if (![scanner scanInteger:&vals[i]] || !scanner.isAtEnd)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪坐标必须为整数" } status:400];
+        }
+        if (vals[0] < 0 || vals[1] < 0 || vals[2] <= 0 || vals[3] <= 0 ||
+            vals[0] > 10000 || vals[1] > 10000 || vals[2] > 10000 || vals[3] > 10000)
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪坐标超出范围" } status:400];
+        NSString *fmt = [[[request firstArgumentForControlName:@"format"] string] lowercaseString] ?: @"jpeg";
+        BOOL useJPEG = [fmt isEqualToString:@"jpeg"] || [fmt isEqualToString:@"jpg"];
+        if (!useJPEG && ![fmt isEqualToString:@"png"])
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"format 必须为 png 或 jpeg" } status:400];
+        NSInteger qualityVal = 80;
+        NSString *qStr = [[request firstArgumentForControlName:@"quality"] string];
+        if (qStr.length) {
+            NSScanner *qScan = [NSScanner scannerWithString:qStr];
+            if (![qScan scanInteger:&qualityVal] || !qScan.isAtEnd || qualityVal < 1 || qualityVal > 100)
+                return [owner jsonResponse:@{ @"ok": @NO, @"error": @"quality 必须为 1 到 100 的整数" } status:400];
+        }
+        NSData *srcData = [NSData dataWithContentsOfFile:upload.temporaryPath];
+        UIImage *srcImage = srcData.length ? [UIImage imageWithData:srcData] : nil;
+        CGImageRef cg = srcImage.CGImage;
+        if (!cg) return [owner jsonResponse:@{ @"ok": @NO, @"error": @"无法解码源图片" } status:400];
+        size_t imgW = CGImageGetWidth(cg), imgH = CGImageGetHeight(cg);
+        if ((size_t)vals[0] >= imgW || (size_t)vals[1] >= imgH ||
+            (size_t)vals[0] + (size_t)vals[2] > imgW || (size_t)vals[1] + (size_t)vals[3] > imgH)
+            return [owner jsonResponse:@{ @"ok": @NO, @"error": @"裁剪区域超出图片范围" } status:400];
+        CGImageRef croppedCG = CGImageCreateWithImageInRect(cg, CGRectMake((CGFloat)vals[0], (CGFloat)vals[1], (CGFloat)vals[2], (CGFloat)vals[3]));
+        if (!croppedCG) return [owner jsonResponse:@{ @"ok": @NO, @"error": @"图片裁剪失败" } status:500];
+        UIImage *outImage = [UIImage imageWithCGImage:croppedCG scale:1.0 orientation:UIImageOrientationUp];
+        CGImageRelease(croppedCG);
+        NSData *outData = useJPEG ? UIImageJPEGRepresentation(outImage, (CGFloat)qualityVal / 100.0) : UIImagePNGRepresentation(outImage);
+        if (!outData.length) return [owner jsonResponse:@{ @"ok": @NO, @"error": @"图片编码失败" } status:500];
+        return [GCDWebServerDataResponse responseWithData:outData contentType:(useJPEG ? @"image/jpeg" : @"image/png")];
     }];

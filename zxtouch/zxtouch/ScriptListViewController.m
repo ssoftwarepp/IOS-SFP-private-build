@@ -15,6 +15,7 @@
 #include "Config.h"
 #import "ScriptManagement/MoreOptionsPopOverTableViewController.h"
 #import "Socket.h"
+#import "CloudUpdateHelper.h"
 #import "Util.h"
 
 @interface ScriptListViewController ()
@@ -284,6 +285,61 @@
     if (isDir)
     {
         if ([[path pathExtension].lowercaseString isEqualToString:@"bdl"]) {
+            if (ZXBundleIsProtected(path)) {
+                [tableView deselectRowAtIndexPath:indexPath animated:YES];
+                NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"info.plist"]];
+                NSString *ver = [info[@"Version"] isKindOfClass:[NSString class]] ? info[@"Version"] : @"";
+                NSString *title = [[path lastPathComponent] stringByDeletingPathExtension];
+                NSString *subtitle = ver.length ? [NSString stringWithFormat:@"受保护云脚本（v%@）", ver] : @"受保护脚本包（不可查看源码）";
+                UIAlertController *sheet = [UIAlertController alertControllerWithTitle:title message:subtitle preferredStyle:UIAlertControllerStyleActionSheet];
+                [sheet addAction:[UIAlertAction actionWithTitle:@"运行脚本" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                    Socket *sock = [[Socket alloc] init];
+                    [sock connect:@"127.0.0.1" byPort:6000];
+                    [sock send:[NSString stringWithFormat:@"19%@", path]];
+                    NSString *reply = [sock recv:1024];
+                    [sock close];
+                    if (reply.length == 0 || [reply characterAtIndex:0] != '0') {
+                        [Util showAlertBoxWithOneOption:self title:@"运行失败" message:reply.length ? reply : @"IOS-SFP 服务无响应" buttonString:@"确定"];
+                    }
+                }]];
+                if ([[NSFileManager defaultManager] fileExistsAtPath:[path stringByAppendingPathComponent:@"index.html"]]) {
+                    [sheet addAction:[UIAlertAction actionWithTitle:@"脚本设置" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                        Socket *sock = [[Socket alloc] init];
+                        [sock connect:@"127.0.0.1" byPort:6000];
+                        [sock send:[NSString stringWithFormat:@"36%@", path]];
+                        [sock recv:1024];
+                        [sock close];
+                    }]];
+                }
+                BOOL daemonOn = ZXDaemonModeForBundle(path);
+                NSString *daemonTitle = daemonOn ? @"24h 常驻守护：已开启（点击关闭）" : @"24h 常驻守护：已关闭（点击开启）";
+                [sheet addAction:[UIAlertAction actionWithTitle:daemonTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                    ZXSetDaemonModeForBundle(path, !daemonOn);
+                    [self._scriptListTableView reloadData];
+                }]];
+                [sheet addAction:[UIAlertAction actionWithTitle:@"检查云更新" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                    ZXCloudSyncPerform(@{@"action": @"update", @"bundle_path": path}, ^(NSDictionary *result) {
+                        if (![result[@"ok"] boolValue]) {
+                            [Util showAlertBoxWithOneOption:self title:@"更新失败" message:result[@"error"] ?: @"未知错误" buttonString:@"确定"];
+                            return;
+                        }
+                        NSString *msg = [result[@"updated"] boolValue]
+                            ? [NSString stringWithFormat:@"已更新到 v%@\n%@", result[@"version"] ?: @"", result[@"changelog"] ?: @""]
+                            : [NSString stringWithFormat:@"当前已是最新版本（v%@）", result[@"version"] ?: ver];
+                        [Util showAlertBoxWithOneOption:self title:@"云更新" message:msg buttonString:@"确定"];
+                        self->scriptList = [self updateScriptList];
+                        [self._scriptListTableView reloadData];
+                    });
+                }]];
+                [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+                UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
+                if (sheet.popoverPresentationController && cell) {
+                    sheet.popoverPresentationController.sourceView = cell;
+                    sheet.popoverPresentationController.sourceRect = cell.bounds;
+                }
+                [self presentViewController:sheet animated:YES completion:nil];
+                return;
+            }
             NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"info.plist"]];
             NSString *entry = [info[@"Entry"] isKindOfClass:[NSString class]] ? info[@"Entry"] : @"";
             if ([entry.pathExtension.lowercaseString isEqualToString:@"raw"]) {

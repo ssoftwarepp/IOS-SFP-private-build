@@ -6,6 +6,7 @@
 //
 
 #import "ScriptListTableCell.h"
+#import "CloudUpdateHelper.h"
 #import "Socket.h"
 #import "Util.h"
 
@@ -104,11 +105,23 @@
 
     if ([[path pathExtension] isEqualToString:@"bdl"]) // is script. can play
     {
-        NSString *entry = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"info.plist"]][@"Entry"];
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"info.plist"]];
+        NSString *entry = [info[@"Entry"] isKindOfClass:[NSString class]] ? info[@"Entry"] : @"";
         NSString *entryExtension = [[entry pathExtension] lowercaseString];
+        BOOL protectedBundle = ZXBundleIsProtected(path);
+        NSString *version = [info[@"Version"] isKindOfClass:[NSString class]] ? info[@"Version"] : @"";
+        if (protectedBundle) {
+            NSString *baseName = [[path lastPathComponent] stringByDeletingPathExtension];
+            NSString *verPart = version.length > 0 ? [NSString stringWithFormat:@" (v%@)", version] : @"";
+            NSString *daemonPart = ZXDaemonModeForBundle(path) ? @" [24h]" : @"";
+            _scriptTitle.text = [NSString stringWithFormat:@"%@%@%@", baseName, verPart, daemonPart];
+        }
         UIImage *icon = nil;
         UIColor *tint = [UIColor systemBlueColor];
-        if ([entryExtension isEqualToString:@"raw"]) {
+        if (protectedBundle) {
+            icon = [self symbolNamed:@"lock.shield.fill" fallback:@"script-icon"];
+            tint = [UIColor systemIndigoColor];
+        } else if ([entryExtension isEqualToString:@"raw"]) {
             icon = [self symbolNamed:@"waveform.path.ecg" fallback:@"script-icon"];
             tint = [UIColor systemOrangeColor];
         } else if ([entryExtension isEqualToString:@"py"]) {

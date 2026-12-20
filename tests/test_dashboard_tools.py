@@ -21,9 +21,9 @@ class DashboardToolsTests(unittest.TestCase):
         advanced = (ROOT / "zxtouch/zxtouch/AdvancedTools.inc").read_text(encoding="utf-8")
         advanced_routes = re.findall(r'path:@"(/api/[^\"]+)"', advanced)
         self.assertEqual(advanced_routes, ["/api/ax/point", "/api/image/templates",
-                                           "/api/image/matches", "/api/ocr"])
+                                           "/api/image/matches", "/api/ocr", "/api/image/crop"])
         self.assertEqual(advanced.count("[owner requestIsAuthorized:request]"), len(advanced_routes))
-        self.assertIn('framedSocketCommand:@"30" mime:@"image/png"', server)
+        self.assertIn('framedSocketCommand:command mime:mime', server)
 
     def test_framing_and_path_checks(self):
         source = (ROOT / "zxtouch/zxtouch/RemoteDashboardServer.m").read_text(encoding="utf-8")
@@ -31,6 +31,7 @@ class DashboardToolsTests(unittest.TestCase):
         self.assertIn('stringByResolvingSymlinksInPath', source)
         self.assertIn('while (offset < (NSUInteger)size)', source)
         self.assertIn('size > 16 * 1024 * 1024', source)
+        self.assertIn('while (header.length < 65536)', source)
         self.assertIn('#import "DashboardTools.inc"', source)
         self.assertIn('- (NSData *)framedSocketCommand:(NSString *)command mime:(NSString *)mime error:(NSString **)error\n{', source)
         self.assertIn('[down lengthOfBytesUsingEncoding:NSUTF8StringEncoding]', source)
@@ -59,6 +60,9 @@ class DashboardToolsTests(unittest.TestCase):
         self.assertIn('id="axBudget"', html)
         self.assertIn('mode=${JSON.stringify(axSnapshotMode)}', html)
         self.assertIn('/api/ax/tree?mode=${encodeURIComponent(mode)}&budgetMs=${budget}', html)
+        self.assertIn('id="axDiagnostics"', html)
+        self.assertIn('id="axCopyDiagnostics"', html)
+        self.assertIn('id="axDownloadDiagnostics"', html)
         for control in ('axOverlay', 'axImage', 'axCopyCode', 'axDownloadCode',
                         'standaloneTemplate', 'visionCrop', 'screenExport'):
             self.assertIn('id="{}"'.format(control), html)

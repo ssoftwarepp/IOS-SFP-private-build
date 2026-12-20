@@ -37,10 +37,15 @@ def locate_elements(tree, *, identifier=None, label=None, value=None, role=None,
 
 def tap_element(device, *, index=0, tree=None, identifier=None, label=None,
                 value=None, role=None, element_type=None, window_context_id=None,
-                delay=0.05, inset_pixels=2, mode="legacy", budget_ms=3000):
+                delay=0.05, inset_pixels=2, mode="legacy", budget_ms=3000,
+                attr_scope="numeric", probe_counts=False):
     """Requery and tap an AX element center; zero-based index disambiguates duplicates."""
     if tree is None:
-        tree = device.get_element_tree(mode=mode, budget_ms=budget_ms)
+        if attr_scope == "numeric" and not probe_counts:
+            tree = device.get_element_tree(mode=mode, budget_ms=budget_ms)
+        else:
+            tree = device.get_element_tree(mode=mode, budget_ms=budget_ms,
+                                           attr_scope=attr_scope, probe_counts=probe_counts)
     matches = locate_elements(tree, identifier=identifier, label=label, value=value,
                               role=role, element_type=element_type,
                               window_context_id=window_context_id)

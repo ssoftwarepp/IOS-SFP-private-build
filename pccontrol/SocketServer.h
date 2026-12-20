@@ -18,4 +18,8 @@ static void TCPServerAcceptCallBack(CFSocketRef socket, CFSocketCallBackType typ
 int notifyClient(UInt8* msg, CFWriteStreamRef client);
 int notifyClientData(const UInt8 *data, CFIndex length, CFWriteStreamRef client);
 BOOL zxSocketClientIsLoopback(CFWriteStreamRef client);
+void zxSocketDisconnectClient(CFWriteStreamRef client);
+NSDictionary *zxSocketResourceSnapshot(void);
+typedef BOOL (^ZXSocketClientClosedCheck)(void);
+ZXSocketClientClosedCheck zxSocketCurrentRequestClosedCheck(void);
 

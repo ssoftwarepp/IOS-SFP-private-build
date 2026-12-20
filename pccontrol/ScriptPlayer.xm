@@ -7,6 +7,8 @@
 #include "AlertBox.h"
 #include "Config.h"
 #include "Common.h"
+#include "Runner.h"
+#include "Toast.h"
 #import "../zxtouch/zxtouch/RuntimeLogs.h"
 #import <sys/stat.h>
 #include <errno.h>
@@ -329,12 +331,15 @@ static NSString *ZXPythonModulePath(void)
         _playIndicator.windowLevel = UIWindowLevelStatusBar;
         [_playIndicator setBackgroundColor:[UIColor clearColor]];
         [_playIndicator setUserInteractionEnabled:NO];
+        _playIndicator.accessibilityElementsHidden = YES;
+        _playIndicator.isAccessibilityElement = NO;
 
         circleView = [[UIView alloc] initWithFrame:indicatorFrame];
 
         //circleView.alpha = 1;
         circleView.layer.cornerRadius = 10;  // half the width/height
         circleView.backgroundColor = [UIColor greenColor];
+        circleView.isAccessibilityElement = NO;
         [_playIndicator addSubview:circleView];
 
         _playIndicator.hidden = NO;
@@ -360,6 +365,15 @@ static NSString *ZXPythonModulePath(void)
             [self playFromPythonFile:entryFilePath foregroundApp:foregroundApp err:&err];
         });
         
+    }
+    else if ([[fileExtension lowercaseString] isEqualToString:@"sfb"])
+    {
+        currentScriptType = 2;
+        NSString *bundleCopy = [scriptBundlePath copy];
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+            NSError *err = nil;
+            [self playFromSFBFile:bundleCopy foregroundApp:foregroundApp err:&err];
+        });
     }
 }
 
@@ -532,6 +546,63 @@ static NSString *ZXPythonModulePath(void)
         NSLog(@"com.zjx.springboard: %@ — %@", title, message);
         showAlertBox(title, message, 999);
     }
+    if (!stoppedByUser) [self playHasStopped];
+}
+
+-(void) playFromSFBFile:(NSString*) bundlePath foregroundApp:(NSString*) foregroundApp err:(NSError**) err
+{
+    isPlaying = true;
+
+    if (switchAppBeforePlaying && foregroundApp.length > 0)
+    {
+        bringAppForeground(foregroundApp);
+    }
+
+    if (!zxRunnerWaitAvailable(5.0))
+    {
+        showAlertBox(@"Runner unavailable",
+                     @"zxtouch-runner 守护进程未连接，无法运行受保护脚本。请重启设备或检查 launchd 服务。",
+                     999);
+        isPlaying = false;
+        [self clear];
+        return;
+    }
+
+    NSDictionary *playCfg = [NSDictionary dictionaryWithContentsOfFile:SCRIPT_PLAY_CONFIG_PATH];
+    NSDictionary *ind = [playCfg isKindOfClass:[NSDictionary class]] ? playCfg[@"individual_configs"] : nil;
+    NSDictionary *entryCfg = [ind isKindOfClass:[NSDictionary class]] ? ind[bundlePath] : nil;
+    BOOL daemonMode = [entryCfg isKindOfClass:[NSDictionary class]] && [entryCfg[@"daemon_mode"] boolValue];
+    if (daemonMode) {
+        zxSetActiveDaemonBundle(bundlePath);
+    }
+
+    NSDictionary *meta = nil;
+    int exitCode = zxRunnerRunSFB(bundlePath, YES, &pythonProcessGroup, &scriptStopRequested, &meta);
+    BOOL stoppedByUser = scriptStopRequested != 0;
+    scriptStopRequested = 0;
+    if (stoppedByUser || !daemonMode) {
+        zxSetActiveDaemonBundle(nil);
+    }
+
+    if ([meta[@"updated"] boolValue]) {
+        NSString *ver = [meta[@"updated_version"] isKindOfClass:[NSString class]] ? meta[@"updated_version"] : @"";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [Toast showToastWithContent:[NSString stringWithFormat:@"脚本已自动更新至 v%@", ver]
+                                   type:0 duration:2.5f position:0 fontSize:14];
+        });
+    }
+
+    if ([meta[@"rolled_back"] boolValue]) {
+        NSString *msg = [meta[@"rollback_message"] isKindOfClass:[NSString class]]
+            ? meta[@"rollback_message"] : @"新版本启动异常，已自动回退到上一版本。";
+        showAlertBox(@"脚本已自动回滚", msg, 999);
+    } else if (!stoppedByUser && exitCode != 0) {
+        NSString *reason = [meta[@"error"] isKindOfClass:[NSString class]] && [meta[@"error"] length] > 0
+            ? meta[@"error"]
+            : [NSString stringWithFormat:@"受保护脚本异常退出（退出码 %d），请查看运行日志。", exitCode];
+        showAlertBox(@"Script Error", reason, 999);
+    }
+
     if (!stoppedByUser) [self playHasStopped];
 }
 

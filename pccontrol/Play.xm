@@ -12,6 +12,7 @@
 static BOOL switchAppBeforeRunScript = true;
 ScriptPlayer *scriptPlayer;
 static float currentRunSpeed = 1.0f;
+static NSString *const kActiveDaemonPath = @"/var/mobile/Library/ZXTouch/config/tweak/active_daemon.plist";
 static int zxStartScript(NSString *path, int repeatTime, float playSpeed, float interval, NSError **error);
 
 void initScriptPlayer()
@@ -113,7 +114,42 @@ static int zxStartScript(NSString *path, int repeatTime, float playSpeed, float 
 
 void stopScriptPlaying(NSError **error)
 {
+    zxSetActiveDaemonBundle(nil);
     [scriptPlayer forceStop:error];
+}
+
+void zxSetActiveDaemonBundle(NSString *bundlePath)
+{
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (bundlePath.length == 0) {
+        [fm removeItemAtPath:kActiveDaemonPath error:nil];
+        return;
+    }
+    NSDictionary *payload = @{@"bundle_path": bundlePath, @"updated_at": @((long long)[[NSDate date] timeIntervalSince1970])};
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:payload format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+    [data writeToFile:kActiveDaemonPath options:NSDataWritingAtomic error:nil];
+}
+
+void zxMaybeAutoResumeDaemonScript(void)
+{
+    NSDictionary *tweakCfg = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/ZXTouch/config/tweak/config.plist"];
+    if (![tweakCfg isKindOfClass:[NSDictionary class]] || ![tweakCfg[@"auto_resume_daemon"] boolValue]) return;
+
+    NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:kActiveDaemonPath];
+    NSString *bundlePath = [saved isKindOfClass:[NSDictionary class]] && [saved[@"bundle_path"] isKindOfClass:[NSString class]]
+        ? saved[@"bundle_path"] : nil;
+    if (bundlePath.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:bundlePath]) return;
+
+    NSDictionary *playCfg = [NSDictionary dictionaryWithContentsOfFile:SCRIPT_PLAY_CONFIG_PATH];
+    NSDictionary *ind = [playCfg isKindOfClass:[NSDictionary class]] ? playCfg[@"individual_configs"] : nil;
+    NSDictionary *entry = [ind isKindOfClass:[NSDictionary class]] ? ind[bundlePath] : nil;
+    if (![entry isKindOfClass:[NSDictionary class]] || ![entry[@"daemon_mode"] boolValue]) return;
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(10 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        if (isScriptPlaying() || zxScriptSettingsVisible()) return;
+        NSError *err = nil;
+        zxStartScript(bundlePath, 0, 1.0f, 0.0f, &err);
+    });
 }
 
 BOOL isScriptPlaying()

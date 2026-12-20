@@ -14,10 +14,15 @@
 //                     41STARTED;;<job>;;<pid>     running; pid is also its process group
 //                     41DONE;;<job>;;<status>     exit code, or 128 + signal number
 //                     41FAILED;;<job>;;<errno>    the shell could not be started
+//                     41RESULT;;<job>;;<b64json>  structured result for SFB/cloud jobs
 //   tweak -> runner   RUN;;<job>;;<base64 command>
+//                     RUN_SFB;;<job>;;<base64 json>
+//                     CLOUD_SYNC;;<job>;;<base64 json>
 //                     KILL;;<pgid>
 
 #import <Foundation/Foundation.h>
+#import "SFBExecutor.h"
+#import "CloudUpdater.h"
 #include <roothide.h>
 #include <spawn.h>
 #include <signal.h>
@@ -43,6 +48,8 @@ static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
 static int gSock = -1;
 static unsigned long gGeneration = 0;
 static NSMutableSet<NSNumber *> *gGroups;
+static NSMutableSet<NSNumber *> *gKilledGroups;
+static NSMutableSet<NSString *> *gCanceledJobs;
 
 static char gShellPath[PATH_MAX];
 
@@ -131,6 +138,89 @@ static void prepareEnvironment(void)
     setenv("TMPDIR", "/var/tmp", 0);
 }
 
+static void sendResultJSON(unsigned long generation, NSString *jobId, NSDictionary *payload)
+{
+    NSData *json = [NSJSONSerialization dataWithJSONObject:(payload ?: @{}) options:0 error:nil];
+    NSString *b64 = json ? [json base64EncodedStringWithOptions:0] : @"e30=";
+    sendLine(generation, [NSString stringWithFormat:@"41RESULT;;%@;;%@", jobId, b64]);
+}
+
+static void runSFBJob(unsigned long generation, NSString *jobId, NSDictionary *params)
+{
+    NSString *bundlePath = [params[@"bundle_path"] isKindOfClass:[NSString class]] ? params[@"bundle_path"] : @"";
+    BOOL autoUpdate = (params[@"auto_update"] == nil) ? YES : [params[@"auto_update"] boolValue];
+    if (bundlePath.length == 0) {
+        sendResultJSON(generation, jobId, @{@"ok": @NO, @"error": @"缺少脚本包路径"});
+        sendLine(generation, [NSString stringWithFormat:@"41DONE;;%@;;-1", jobId]);
+        return;
+    }
+
+    SFBExecutionResult *res = SFBRunEncryptedBundle(
+        bundlePath,
+        autoUpdate,
+        ^int(pid_t *outPid, int (^doSpawn)(pid_t *pid)) {
+            pthread_mutex_lock(&gLock);
+            int err = (generation == gGeneration && gSock >= 0) ? doSpawn(outPid) : ENOTCONN;
+            if (err == 0 && outPid && *outPid > 0) {
+                [gGroups addObject:@(*outPid)];
+                [gKilledGroups removeObject:@(*outPid)];
+            }
+            pthread_mutex_unlock(&gLock);
+            return err;
+        },
+        ^(pid_t pid) {
+            sendLine(generation, [NSString stringWithFormat:@"41STARTED;;%@;;%d", jobId, pid]);
+        },
+        ^(pid_t pid, BOOL *outWasCanceled) {
+            pthread_mutex_lock(&gLock);
+            BOOL canceled = [gKilledGroups containsObject:@(pid)] || [gCanceledJobs containsObject:jobId];
+            [gKilledGroups removeObject:@(pid)];
+            if ([gGroups containsObject:@(pid)]) {
+                kill(-pid, SIGKILL);
+                [gGroups removeObject:@(pid)];
+            }
+            pthread_mutex_unlock(&gLock);
+            if (outWasCanceled) *outWasCanceled = canceled;
+        },
+        ^BOOL(void) {
+            pthread_mutex_lock(&gLock);
+            BOOL alive = (generation == gGeneration && gSock >= 0 && ![gCanceledJobs containsObject:jobId]);
+            pthread_mutex_unlock(&gLock);
+            return alive;
+        }
+    );
+    pthread_mutex_lock(&gLock);
+    [gCanceledJobs removeObject:jobId];
+    pthread_mutex_unlock(&gLock);
+
+    NSMutableDictionary *meta = [NSMutableDictionary dictionary];
+    meta[@"ok"] = @(res.errorMessage.length == 0 && !res.spawnFailed);
+    if (res.updated) {
+        meta[@"updated"] = @YES;
+        if (res.updatedVersion) meta[@"updated_version"] = res.updatedVersion;
+    }
+    if (res.rolledBack) {
+        meta[@"rolled_back"] = @YES;
+        if (res.rollbackMessage) meta[@"rollback_message"] = res.rollbackMessage;
+    }
+    if (res.errorMessage.length > 0) {
+        meta[@"error"] = res.errorMessage;
+    }
+    sendResultJSON(generation, jobId, meta);
+    if (res.spawnFailed) {
+        sendLine(generation, [NSString stringWithFormat:@"41FAILED;;%@;;%d", jobId, res.spawnErrno ?: EIO]);
+    } else {
+        sendLine(generation, [NSString stringWithFormat:@"41DONE;;%@;;%d", jobId, res.exitCode]);
+    }
+}
+
+static void runCloudSyncJob(unsigned long generation, NSString *jobId, NSDictionary *params)
+{
+    NSDictionary *result = SFBHandleCloudSyncRequest(params ?: @{});
+    sendResultJSON(generation, jobId, result);
+    sendLine(generation, [NSString stringWithFormat:@"41DONE;;%@;;%d", jobId, [result[@"ok"] boolValue] ? 0 : 1]);
+}
+
 static void runJob(unsigned long generation, NSString *jobId, NSString *command)
 {
     posix_spawn_file_actions_t actions;
@@ -157,7 +247,12 @@ static void runJob(unsigned long generation, NSString *jobId, NSString *command)
 
     char *argv[] = { (char *)"sh", (char *)"-c", (char *)command.UTF8String, NULL };
     pid_t pid = 0;
-    int err = posix_spawn(&pid, gShellPath, &actions, &attrs, argv, environ);
+    pthread_mutex_lock(&gLock);
+    int err = generation == gGeneration && gSock >= 0
+        ? posix_spawn(&pid, gShellPath, &actions, &attrs, argv, environ)
+        : ENOTCONN;
+    if (err == 0) [gGroups addObject:@(pid)];
+    pthread_mutex_unlock(&gLock);
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attrs);
 
@@ -165,10 +260,6 @@ static void runJob(unsigned long generation, NSString *jobId, NSString *command)
         sendLine(generation, [NSString stringWithFormat:@"41FAILED;;%@;;%d", jobId, err]);
         return;
     }
-
-    pthread_mutex_lock(&gLock);
-    [gGroups addObject:@(pid)];
-    pthread_mutex_unlock(&gLock);
 
     sendLine(generation, [NSString stringWithFormat:@"41STARTED;;%@;;%d", jobId, pid]);
 
@@ -179,7 +270,11 @@ static void runJob(unsigned long generation, NSString *jobId, NSString *command)
     } while (waited < 0 && errno == EINTR);
 
     pthread_mutex_lock(&gLock);
-    [gGroups removeObject:@(pid)];
+    // A shell can exit before its background children; retire its group together.
+    if ([gGroups containsObject:@(pid)]) {
+        kill(-pid, SIGKILL);
+        [gGroups removeObject:@(pid)];
+    }
     pthread_mutex_unlock(&gLock);
 
     int code = -1;
@@ -208,21 +303,54 @@ static void handleLine(unsigned long generation, NSString *line)
             }
         });
     }
+    else if (parts.count == 3 && [parts[0] isEqualToString:@"RUN_SFB"]) {
+        NSString *jobId = parts[1];
+        NSData *decoded = [[NSData alloc] initWithBase64EncodedString:parts[2] options:0];
+        id obj = decoded ? [NSJSONSerialization JSONObjectWithData:decoded options:0 error:nil] : nil;
+        if (![obj isKindOfClass:[NSDictionary class]]) {
+            sendResultJSON(generation, jobId, @{@"ok": @NO, @"error": @"无效的 RUN_SFB 参数"});
+            sendLine(generation, [NSString stringWithFormat:@"41FAILED;;%@;;%d", jobId, EINVAL]);
+            return;
+        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                runSFBJob(generation, jobId, (NSDictionary *)obj);
+            }
+        });
+    }
+    else if (parts.count == 3 && [parts[0] isEqualToString:@"CLOUD_SYNC"]) {
+        NSString *jobId = parts[1];
+        NSData *decoded = [[NSData alloc] initWithBase64EncodedString:parts[2] options:0];
+        id obj = decoded ? [NSJSONSerialization JSONObjectWithData:decoded options:0 error:nil] : nil;
+        if (![obj isKindOfClass:[NSDictionary class]]) {
+            sendResultJSON(generation, jobId, @{@"ok": @NO, @"error": @"无效的 CLOUD_SYNC 参数"});
+            sendLine(generation, [NSString stringWithFormat:@"41DONE;;%@;;1", jobId]);
+            return;
+        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                runCloudSyncJob(generation, jobId, (NSDictionary *)obj);
+            }
+        });
+    }
+    else if (parts.count == 2 && [parts[0] isEqualToString:@"CANCEL"]) {
+        NSString *jobId = parts[1];
+        if (jobId.length > 0) {
+            pthread_mutex_lock(&gLock);
+            [gCanceledJobs addObject:jobId];
+            pthread_mutex_unlock(&gLock);
+        }
+    }
     else if (parts.count == 2 && [parts[0] isEqualToString:@"KILL"]) {
         pid_t pgid = (pid_t)[parts[1] intValue];
         pthread_mutex_lock(&gLock);
-        BOOL ours = pgid > 1 && [gGroups containsObject:@(pgid)];
-        pthread_mutex_unlock(&gLock);
         // Only groups this runner started, never an arbitrary pid it is handed.
-        if (ours) kill(-pgid, SIGKILL);
+        if (pgid > 1 && [gGroups containsObject:@(pgid)]) {
+            [gKilledGroups addObject:@(pgid)];
+            kill(-pgid, SIGKILL);
+        }
+        pthread_mutex_unlock(&gLock);
     }
-}
-
-static void killAllGroups(void)
-{
-    pthread_mutex_lock(&gLock);
-    for (NSNumber *pgid in gGroups) kill(-pgid.intValue, SIGKILL);
-    pthread_mutex_unlock(&gLock);
 }
 
 static int connectToTweak(void)
@@ -232,6 +360,8 @@ static int connectToTweak(void)
 
     int one = 1;
     setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    struct timeval sendTimeout = {5, 0};
+    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof(sendTimeout));
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -251,6 +381,8 @@ int main(void)
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
         gGroups = [NSMutableSet set];
+        gKilledGroups = [NSMutableSet set];
+        gCanceledJobs = [NSMutableSet set];
         resolveShell();
         prepareEnvironment();
     }
@@ -295,12 +427,11 @@ int main(void)
 
             pthread_mutex_lock(&gLock);
             gSock = -1;
+            ++gGeneration;
+            // Finish the generation before any queued runJob can spawn or register.
+            for (NSNumber *pgid in gGroups) kill(-pgid.intValue, SIGKILL);
             pthread_mutex_unlock(&gLock);
             close(s);
-
-            // SpringBoard is gone. Scripts talk to it constantly, so leaving
-            // them running with nothing on the other end helps no one.
-            killAllGroups();
         }
         sleep(1);
     }

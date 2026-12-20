@@ -25,9 +25,65 @@
 #include "Runner.h"
 #include "AccessibilityTree.h"
 #include "MaskedTemplateMatch.h"
+#import "PaddleOCRBridge.h"
 #import "ScriptSettings.h"
+#import <time.h>
+#import <math.h>
 
 extern CFRunLoopRef recordRunLoop;
+
+static NSData *zxCaptureScreenPNGData(NSString **error) {
+    CGImageRef screenshot = NULL;
+    @try {
+        screenshot = [Screen createScreenShotCGImageRef];
+        if (!screenshot) {
+            if (error) *error = @"Unable to capture screenshot";
+            return nil;
+        }
+        UIImageOrientation imageOrientation = UIImageOrientationUp;
+        int screenOrientation = [Screen getScreenOrientation];
+        if (screenOrientation == 4) {
+            imageOrientation = UIImageOrientationRight;
+        } else if (screenOrientation == 3) {
+            imageOrientation = UIImageOrientationLeft;
+        } else if (screenOrientation == 2) {
+            imageOrientation = UIImageOrientationDown;
+        }
+        UIImage *image = [UIImage imageWithCGImage:screenshot
+                                             scale:[Screen getScale]
+                                       orientation:imageOrientation];
+        if (image && imageOrientation != UIImageOrientationUp) {
+            CGFloat scale = [Screen getScale];
+            CGSize orientedSize = CGSizeMake(CGImageGetWidth(screenshot) / scale,
+                                             CGImageGetHeight(screenshot) / scale);
+            if (imageOrientation == UIImageOrientationLeft ||
+                imageOrientation == UIImageOrientationRight) {
+                orientedSize = CGSizeMake(orientedSize.height, orientedSize.width);
+            }
+            UIGraphicsBeginImageContextWithOptions(orientedSize, YES, scale);
+            [image drawInRect:CGRectMake(0, 0, orientedSize.width, orientedSize.height)];
+            UIImage *orientedImage = UIGraphicsGetImageFromCurrentImageContext();
+            UIGraphicsEndImageContext();
+            image = orientedImage;
+        }
+        NSData *pngData = image ? UIImagePNGRepresentation(image) : nil;
+        if (!pngData || [pngData length] == 0) {
+            if (error) *error = @"Unable to encode screenshot as PNG";
+            return nil;
+        }
+        return pngData;
+    }
+    @catch (NSException *exception) {
+        NSLog(@"com.zjx.springboard: Screenshot capture failed: %@", exception.reason);
+        if (error) *error = @"Unable to capture screenshot";
+        return nil;
+    }
+    @finally {
+        if (screenshot) {
+            CGImageRelease(screenshot);
+        }
+    }
+}
 
 static void zxReplyJSON(id object, CFWriteStreamRef stream) {
     NSData *body = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
@@ -41,18 +97,79 @@ static void zxReplyJSON(id object, CFWriteStreamRef stream) {
         notifyClientData((const UInt8 *)body.bytes, (CFIndex)body.length, stream);
 }
 
-static BOOL zxAccessPasteboard(void (^operation)(void)) {
+static double zxTaskMonotonicSeconds(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec / 1000000000.0;
+}
+
+typedef NS_ENUM(NSInteger, ZXPasteboardResult) {
+    ZXPasteboardResultCancelled,
+    ZXPasteboardResultCompleted,
+    ZXPasteboardResultStartedUnknown,
+    ZXPasteboardResultFailed
+};
+
+static ZXPasteboardResult zxAccessPasteboard(void (^operation)(void)) {
+    ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();
+    if (clientClosed()) return ZXPasteboardResultCancelled;
     if ([NSProcessInfo processInfo].operatingSystemVersion.majorVersion >= 16) {
         static dispatch_queue_t queue;
         static dispatch_once_t once;
         dispatch_once(&once, ^{ queue = dispatch_queue_create("com.zjx.zxtouch.pasteboard", DISPATCH_QUEUE_SERIAL); });
         dispatch_semaphore_t finished = dispatch_semaphore_create(0);
-        dispatch_async(queue, ^{ operation(); dispatch_semaphore_signal(finished); });
-        return dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0;
+        volatile int32_t *requestState = (volatile int32_t *)calloc(3, sizeof(*requestState));
+        if (!requestState) return ZXPasteboardResultCancelled;
+        requestState[1] = 2;
+        dispatch_async(queue, ^{
+            @try {
+                if (__sync_bool_compare_and_swap(&requestState[0], 0, 1) && !clientClosed()) {
+                    operation();
+                    requestState[2] = 1;
+                }
+            } @catch (NSException *exception) {
+                requestState[2] = -1;
+                NSLog(@"IOS-SFP pasteboard operation failed: %@", exception.reason);
+            } @finally {
+                dispatch_semaphore_signal(finished);
+                if (__sync_sub_and_fetch(&requestState[1], 1) == 0) free((void *)requestState);
+            }
+        });
+        BOOL completed = dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0;
+        if (!completed && !__sync_bool_compare_and_swap(&requestState[0], 0, 2))
+            completed = dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0;
+        ZXPasteboardResult result = completed ?
+            (requestState[2] == 1 ? ZXPasteboardResultCompleted :
+             requestState[2] == -1 ? ZXPasteboardResultFailed : ZXPasteboardResultCancelled) :
+            (__sync_add_and_fetch(&requestState[0], 0) == 2 ? ZXPasteboardResultCancelled : ZXPasteboardResultStartedUnknown);
+        if (__sync_sub_and_fetch(&requestState[1], 1) == 0) free((void *)requestState);
+        return result;
     }
-    if ([NSThread isMainThread]) operation();
-    else dispatch_sync(dispatch_get_main_queue(), operation);
-    return YES;
+    __block ZXPasteboardResult result = ZXPasteboardResultCancelled;
+    void (^run)(void) = ^{
+        if (clientClosed()) return;
+        @try {
+            operation();
+            result = ZXPasteboardResultCompleted;
+        } @catch (NSException *exception) {
+            result = ZXPasteboardResultFailed;
+            NSLog(@"IOS-SFP pasteboard operation failed: %@", exception.reason);
+        }
+    };
+    if ([NSThread isMainThread]) {
+        run();
+    } else {
+        double submittedAt = zxTaskMonotonicSeconds();
+        __block double enteredAt = 0;
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            enteredAt = zxTaskMonotonicSeconds();
+            run();
+        });
+        double waitSeconds = enteredAt - submittedAt;
+        if (waitSeconds > 1.0)
+            zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP mainQueue pasteboard wait=%.3fs", waitSeconds]);
+    }
+    return result;
 }
 
 static NSString *zxBundleIDFromRequest(UInt8 *data) {
@@ -314,6 +431,12 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
     else if (taskType == TASK_GET_DEVICE_INFO)
     {
         @autoreleasepool {
+            if (strcmp((const char *)eventData, "33") == 0) {
+                NSDictionary *snapshot = zxDeviceDashboardSnapshot();
+                if (snapshot) zxReplyJSON(snapshot, writeStreamRef);
+                else notifyClient((UInt8 *)"-1;;Dashboard snapshot cancelled or unavailable\r\n", writeStreamRef);
+                return;
+            }
             NSError *err = nil;
             NSString *deviceInfo = getDeviceInfoFromRawData(eventData,  &err);
             if (err)
@@ -404,8 +527,64 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 result = zxMaskedTemplateMatches(request, &error);
             } else if ([request[@"x"] isKindOfClass:[NSNumber class]] &&
                        [request[@"y"] isKindOfClass:[NSNumber class]]) {
-                result = zxCopyAccessibilityElementAtPoint(CGPointMake([request[@"x"] doubleValue],
-                                                                      [request[@"y"] doubleValue]), &error);
+                double reqX = [request[@"x"] doubleValue];
+                double reqY = [request[@"y"] doubleValue];
+                NSString *coordUnit = [request[@"coordUnit"] isKindOfClass:[NSString class]] ? request[@"coordUnit"] : @"logical";
+                if (![coordUnit isEqualToString:@"logical"] && ![coordUnit isEqualToString:@"physical"]) {
+                    error = [NSError errorWithDomain:@"ZXTouchAXTask34" code:3400 userInfo:@{
+                        NSLocalizedDescriptionKey: @"AXPOINT-20261203-01/task34/v7 stage=point-validate code=3400 axStatus=null diagnostics={\"error\":\"coordUnit must be logical or physical\"}"}];
+                } else {
+                    CGFloat scale = [Screen getScale];
+                    if (scale <= 0 || !isfinite(scale)) scale = 1.0;
+                    CGFloat physW = [Screen getScreenWidth];
+                    CGFloat physH = [Screen getScreenHeight];
+                    int orientation = [Screen getScreenOrientation];
+                    CGFloat orientedW = (orientation == 3 || orientation == 4) ? physH : physW;
+                    CGFloat orientedH = (orientation == 3 || orientation == 4) ? physW : physH;
+                    double logicalW = orientedW > 0 ? orientedW / scale : 0;
+                    double logicalH = orientedH > 0 ? orientedH / scale : 0;
+                    if ([coordUnit isEqualToString:@"physical"]) {
+                        reqX /= scale;
+                        reqY /= scale;
+                    }
+                    NSMutableDictionary *opts = [NSMutableDictionary dictionary];
+                    opts[@"coordUnit"] = coordUnit;
+                    opts[@"screenScale"] = @(scale);
+                    if (logicalW > 0 && logicalH > 0) {
+                        opts[@"logicalWidth"] = @(logicalW);
+                        opts[@"logicalHeight"] = @(logicalH);
+                    }
+                    if ([request[@"budgetMs"] isKindOfClass:[NSNumber class]]) {
+                        opts[@"budgetMs"] = request[@"budgetMs"];
+                    }
+                    if ([request[@"attrScope"] isKindOfClass:[NSString class]]) {
+                        opts[@"attrScope"] = request[@"attrScope"];
+                    }
+                    if ([request[@"allowSystemWide"] isKindOfClass:[NSNumber class]]) {
+                        opts[@"allowSystemWide"] = request[@"allowSystemWide"];
+                    }
+                    result = zxCopyAccessibilityElementAtPointWithOptions(CGPointMake(reqX, reqY), opts, &error);
+                }
+            }
+            if (taskType == TASK_ACCESSIBILITY_AT_POINT) {
+                static const UInt8 fallback[] = "-1;;AXPOINT-20261203-01/task34/v7 stage=protocol-size code=3417 diagnostics={}\r\n";
+                if (!result) {
+                    NSString *description = error.localizedDescription ?: @"Invalid AX position";
+                    NSString *message = [NSString stringWithFormat:@"-1;;%@\r\n", description];
+                    NSData *line = [message dataUsingEncoding:NSUTF8StringEncoding];
+                    BOOL safe = line.length > 0 && line.length <= 65536 &&
+                        [description rangeOfString:@";;"].location == NSNotFound &&
+                        [description rangeOfString:@"\r"].location == NSNotFound &&
+                        [description rangeOfString:@"\n"].location == NSNotFound;
+                    if (safe) notifyClientData((const UInt8 *)line.bytes,(CFIndex)line.length,writeStreamRef);
+                    else notifyClientData(fallback,sizeof(fallback)-1,writeStreamRef);
+                    return;
+                }
+                if (result.length == 0 || result.length > 65536 ||
+                    ![[NSString alloc] initWithData:result encoding:NSUTF8StringEncoding]) {
+                    notifyClientData(fallback,sizeof(fallback)-1,writeStreamRef);
+                    return;
+                }
             }
             if (!result) {
                 NSString *message = [NSString stringWithFormat:@"-1;;%@\r\n",
@@ -428,8 +607,69 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
             NSArray<NSString *> *parts = [options componentsSeparatedByString:@";;"];
             NSString *budgetText = parts.firstObject;
             NSString *mode = parts.count > 1 ? parts[1] : @"legacy";
-            if (parts.count > 2 || ![@[@"legacy", @"visible2095"] containsObject:mode]) {
+            NSString *attrScopeText = parts.count > 2 && [parts[2] length] ? parts[2] : @"numeric";
+            NSString *probeCountsText = parts.count > 3 && [parts[3] length] ? parts[3] : @"0";
+            NSString *extraText = parts.count > 4 && [parts[4] length] ? parts[4] : nil;
+            if (parts.count > 5 || ![@[@"legacy", @"visible2095"] containsObject:mode]) {
                 notifyClient((UInt8 *)"-1;;AX mode must be legacy or visible2095\r\n", writeStreamRef);
+                return;
+            }
+            NSDictionary *extraOptions = nil;
+            if (extraText.length) {
+                NSData *extraData = nil;
+                if ([extraText hasPrefix:@"{"]) {
+                    extraData = [extraText dataUsingEncoding:NSUTF8StringEncoding];
+                } else {
+                    extraData = [[NSData alloc] initWithBase64EncodedString:extraText options:0];
+                }
+                id parsedExtra = extraData ? [NSJSONSerialization JSONObjectWithData:extraData options:0 error:nil] : nil;
+                if (![parsedExtra isKindOfClass:[NSDictionary class]]) {
+                    notifyClient((UInt8 *)"-1;;AX extra options must be a JSON object\r\n", writeStreamRef);
+                    return;
+                }
+                NSDictionary *extraDict = (NSDictionary *)parsedExtra;
+                id compactVal = extraDict[@"compactAttrs"];
+                if (compactVal && compactVal != [NSNull null] && ![compactVal isKindOfClass:[NSNumber class]]) {
+                    notifyClient((UInt8 *)"-1;;AX compactAttrs must be a boolean\r\n", writeStreamRef);
+                    return;
+                }
+                id maxAttemptsVal = extraDict[@"maxAttempts"];
+                if (maxAttemptsVal && maxAttemptsVal != [NSNull null]) {
+                    if (![maxAttemptsVal isKindOfClass:[NSNumber class]]) {
+                        notifyClient((UInt8 *)"-1;;AX maxAttempts must be an integer from 1 to 4\r\n", writeStreamRef);
+                        return;
+                    }
+                    NSInteger ma = [maxAttemptsVal integerValue];
+                    if (ma < 1 || ma > 4) {
+                        notifyClient((UInt8 *)"-1;;AX maxAttempts must be an integer from 1 to 4\r\n", writeStreamRef);
+                        return;
+                    }
+                }
+                id filterVal = extraDict[@"filter"];
+                if (filterVal && filterVal != [NSNull null] && ![filterVal isKindOfClass:[NSDictionary class]]) {
+                    notifyClient((UInt8 *)"-1;;AX filter must be a JSON object\r\n", writeStreamRef);
+                    return;
+                }
+                extraOptions = extraDict;
+            }
+            ZXAXAttributeScope attrScope = ZXAXAttributeScopeNumeric;
+            if ([attrScopeText isEqualToString:@"numeric"]) {
+                attrScope = ZXAXAttributeScopeNumeric;
+            } else if ([attrScopeText isEqualToString:@"string"]) {
+                attrScope = ZXAXAttributeScopeString;
+            } else if ([attrScopeText isEqualToString:@"both"]) {
+                attrScope = ZXAXAttributeScopeBoth;
+            } else {
+                notifyClient((UInt8 *)"-1;;AX attrScope must be numeric, string, or both\r\n", writeStreamRef);
+                return;
+            }
+            BOOL probeCounts = NO;
+            if ([probeCountsText isEqualToString:@"0"] || [probeCountsText isEqualToString:@"false"]) {
+                probeCounts = NO;
+            } else if ([probeCountsText isEqualToString:@"1"] || [probeCountsText isEqualToString:@"true"]) {
+                probeCounts = YES;
+            } else {
+                notifyClient((UInt8 *)"-1;;AX probeCounts must be 0 or 1\r\n", writeStreamRef);
                 return;
             }
             NSTimeInterval budget = 3.0;
@@ -442,9 +682,16 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 }
                 budget = milliseconds / 1000.0;
             }
-            NSData *treeData = [mode isEqualToString:@"visible2095"] ?
-                zxCopyAccessibilityVisible2095WithBudget(budget, &error) :
-                zxCopyAccessibilityTreeWithBudget(budget, &error);
+            NSData *treeData = nil;
+            if (extraOptions) {
+                treeData = [mode isEqualToString:@"visible2095"] ?
+                    zxCopyAccessibilityVisible2095WithExtras(budget, attrScope, probeCounts, extraOptions, &error) :
+                    zxCopyAccessibilityTreeWithExtras(budget, attrScope, probeCounts, extraOptions, &error);
+            } else {
+                treeData = [mode isEqualToString:@"visible2095"] ?
+                    zxCopyAccessibilityVisible2095WithOptions(budget, attrScope, probeCounts, &error) :
+                    zxCopyAccessibilityTreeWithOptions(budget, attrScope, probeCounts, &error);
+            }
             if (!treeData) {
                 NSLog(@"com.zjx.springboard: AX hierarchy failed: %@", error);
                 NSString *detail = error ? [NSString stringWithFormat:@"%@: %ld: %@",
@@ -535,9 +782,62 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
             }
 
             CGImageRef screenshot = NULL;
+            CGImageRef croppedCG = NULL;
             BOOL responseHeaderSent = NO;
 
             @try {
+                BOOL hasRegion = NO;
+                NSInteger rx = 0, ry = 0, rw = 0, rh = 0;
+                BOOL useJPEG = NO;
+                NSInteger jpegQuality = 80;
+                if (eventData && eventData[0] != '\0') {
+                    NSString *regionText = [NSString stringWithUTF8String:(const char *)eventData];
+                    NSArray<NSString *> *parts = [regionText componentsSeparatedByString:@";;"];
+                    NSUInteger fmtIdx = NSNotFound;
+                    if (parts.count == 1 || parts.count == 2) {
+                        fmtIdx = 0;
+                    } else if (parts.count == 4) {
+                        hasRegion = YES;
+                    } else if (parts.count == 5 || parts.count == 6) {
+                        hasRegion = YES;
+                        fmtIdx = 4;
+                    } else {
+                        notifyClient((UInt8 *)"-1;;Screenshot region must be x;;y;;width;;height\r\n", writeStreamRef);
+                        return;
+                    }
+                    if (hasRegion) {
+                        NSInteger vals[4] = {0, 0, 0, 0};
+                        for (NSUInteger i = 0; i < 4; i++) {
+                            NSScanner *scanner = [NSScanner scannerWithString:parts[i]];
+                            if (![scanner scanInteger:&vals[i]] || !scanner.isAtEnd) {
+                                notifyClient((UInt8 *)"-1;;Screenshot region coordinates must be integers\r\n", writeStreamRef);
+                                return;
+                            }
+                        }
+                        rx = vals[0]; ry = vals[1]; rw = vals[2]; rh = vals[3];
+                        if (rx < 0 || ry < 0 || rw <= 0 || rh <= 0 || rx > 10000 || ry > 10000 || rw > 10000 || rh > 10000) {
+                            notifyClient((UInt8 *)"-1;;Screenshot region coordinates out of range\r\n", writeStreamRef);
+                            return;
+                        }
+                    }
+                    if (fmtIdx != NSNotFound) {
+                        NSString *fmt = [parts[fmtIdx] lowercaseString];
+                        if ([fmt isEqualToString:@"jpeg"] || [fmt isEqualToString:@"jpg"]) {
+                            useJPEG = YES;
+                        } else if (![fmt isEqualToString:@"png"]) {
+                            notifyClient((UInt8 *)"-1;;Screenshot format must be png or jpeg\r\n", writeStreamRef);
+                            return;
+                        }
+                        if (fmtIdx + 1 < parts.count) {
+                            NSScanner *qScanner = [NSScanner scannerWithString:parts[fmtIdx + 1]];
+                            if (![qScanner scanInteger:&jpegQuality] || !qScanner.isAtEnd || jpegQuality < 1 || jpegQuality > 100) {
+                                notifyClient((UInt8 *)"-1;;Screenshot quality must be an integer in 1..100\r\n", writeStreamRef);
+                                return;
+                            }
+                        }
+                    }
+                }
+
                 screenshot = [Screen createScreenShotCGImageRef];
                 if (!screenshot) {
                     notifyClient((UInt8 *)"-1;;Unable to capture screenshot\r\n", writeStreamRef);
@@ -573,14 +873,45 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                     image = orientedImage;
                 }
 
-                NSData *pngData = image ? UIImagePNGRepresentation(image) : nil;
-                if (!pngData || [pngData length] == 0) {
-                    notifyClient((UInt8 *)"-1;;Unable to encode screenshot as PNG\r\n", writeStreamRef);
+                if (hasRegion) {
+                    CGImageRef orientedCG = image.CGImage;
+                    if (!orientedCG) {
+                        notifyClient((UInt8 *)"-1;;Unable to crop screenshot\r\n", writeStreamRef);
+                        return;
+                    }
+                    size_t imgW = CGImageGetWidth(orientedCG);
+                    size_t imgH = CGImageGetHeight(orientedCG);
+                    if ((size_t)rx >= imgW || (size_t)ry >= imgH ||
+                        (size_t)rx + (size_t)rw > imgW || (size_t)ry + (size_t)rh > imgH) {
+                        notifyClient((UInt8 *)"-1;;Screenshot region outside screen bounds\r\n", writeStreamRef);
+                        return;
+                    }
+                    CGRect cropRect = CGRectMake((CGFloat)rx, (CGFloat)ry, (CGFloat)rw, (CGFloat)rh);
+                    croppedCG = CGImageCreateWithImageInRect(orientedCG, cropRect);
+                    if (!croppedCG) {
+                        notifyClient((UInt8 *)"-1;;Unable to crop screenshot\r\n", writeStreamRef);
+                        return;
+                    }
+                    image = [UIImage imageWithCGImage:croppedCG
+                                                scale:[Screen getScale]
+                                          orientation:UIImageOrientationUp];
+                }
+
+                NSData *encodedData = nil;
+                NSString *mimeType = useJPEG ? @"image/jpeg" : @"image/png";
+                if (image) {
+                    encodedData = useJPEG
+                        ? UIImageJPEGRepresentation(image, (CGFloat)jpegQuality / 100.0)
+                        : UIImagePNGRepresentation(image);
+                }
+                if (!encodedData || [encodedData length] == 0) {
+                    notifyClient((UInt8 *)(useJPEG ? "-1;;Unable to encode screenshot as JPEG\r\n" : "-1;;Unable to encode screenshot as PNG\r\n"), writeStreamRef);
                     return;
                 }
 
-                NSString *header = [NSString stringWithFormat:@"0;;image/png;;%lu\r\n",
-                                                             (unsigned long)[pngData length]];
+                NSString *header = [NSString stringWithFormat:@"0;;%@;;%lu\r\n",
+                                                             mimeType,
+                                                             (unsigned long)[encodedData length]];
                 NSData *headerData = [header dataUsingEncoding:NSUTF8StringEncoding];
                 if (!headerData || notifyClientData((const UInt8 *)[headerData bytes],
                                                     (CFIndex)[headerData length],
@@ -589,10 +920,10 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 }
                 responseHeaderSent = YES;
 
-                if (notifyClientData((const UInt8 *)[pngData bytes],
-                                     (CFIndex)[pngData length],
+                if (notifyClientData((const UInt8 *)[encodedData bytes],
+                                     (CFIndex)[encodedData length],
                                      writeStreamRef) != 0) {
-                    NSLog(@"com.zjx.springboard: Failed to send screenshot PNG payload.");
+                    NSLog(@"com.zjx.springboard: Failed to send screenshot payload.");
                 }
             }
             @catch (NSException *exception) {
@@ -602,6 +933,9 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 }
             }
             @finally {
+                if (croppedCG) {
+                    CGImageRelease(croppedCG);
+                }
                 if (screenshot) {
                     CGImageRelease(screenshot);
                 }
@@ -645,9 +979,13 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
     {
         __block NSString *text = nil;
         void (^readClipboard)(void) = ^{ text = UIPasteboard.generalPasteboard.string ?: @""; };
-        if (!zxAccessPasteboard(readClipboard))
-            notifyClient((UInt8 *)"-1;;Clipboard read timed out\r\n", writeStreamRef);
-        else zxReplyJSON(@{@"text": text}, writeStreamRef);
+        ZXPasteboardResult result = zxAccessPasteboard(readClipboard);
+        if (result == ZXPasteboardResultCompleted) zxReplyJSON(@{@"text": text}, writeStreamRef);
+        else if (result == ZXPasteboardResultStartedUnknown)
+            notifyClient((UInt8 *)"-1;;Clipboard operation started; completion unknown\r\n", writeStreamRef);
+        else if (result == ZXPasteboardResultFailed)
+            notifyClient((UInt8 *)"-1;;Clipboard operation failed\r\n", writeStreamRef);
+        else notifyClient((UInt8 *)"-1;;Clipboard read timed out\r\n", writeStreamRef);
     }
     else if (taskType == TASK_SET_CLIPBOARD_TEXT)
     {
@@ -659,9 +997,13 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
             return;
         }
         void (^writeClipboard)(void) = ^{ UIPasteboard.generalPasteboard.string = text; };
-        if (!zxAccessPasteboard(writeClipboard))
-            notifyClient((UInt8 *)"-1;;Clipboard write timed out\r\n", writeStreamRef);
-        else notifyClient((UInt8 *)"0\r\n", writeStreamRef);
+        ZXPasteboardResult result = zxAccessPasteboard(writeClipboard);
+        if (result == ZXPasteboardResultCompleted) notifyClient((UInt8 *)"0\r\n", writeStreamRef);
+        else if (result == ZXPasteboardResultStartedUnknown)
+            notifyClient((UInt8 *)"-1;;Clipboard operation started; completion unknown\r\n", writeStreamRef);
+        else if (result == ZXPasteboardResultFailed)
+            notifyClient((UInt8 *)"-1;;Clipboard operation failed\r\n", writeStreamRef);
+        else notifyClient((UInt8 *)"-1;;Clipboard write timed out\r\n", writeStreamRef);
     }
     else if (taskType == TASK_INPUT_TEXT)
     {
@@ -686,6 +1028,107 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
         if (parts.count > 2 || duration < 1 || duration > 5000 || !zxPressKey(key, (NSUInteger)duration))
             notifyClient((UInt8 *)"-1;;Invalid key or HID dispatch failed\r\n", writeStreamRef);
         else notifyClient((UInt8 *)"0\r\n", writeStreamRef);
+    }
+    else if (taskType == TASK_PADDLE_OCR)
+    {
+        @autoreleasepool {
+            if (!writeStreamRef) return;
+            NSDictionary *request = @{};
+            if (eventData && eventData[0] != '\0') {
+                NSData *encoded = [[NSData alloc] initWithBase64EncodedString:
+                    [NSString stringWithUTF8String:(const char *)eventData] options:0];
+                id parsed = encoded ? [NSJSONSerialization JSONObjectWithData:encoded options:0 error:nil] : nil;
+                if (![parsed isKindOfClass:[NSDictionary class]]) {
+                    notifyClient((UInt8 *)"-1;;Invalid PaddleOCR JSON request\r\n", writeStreamRef);
+                    return;
+                }
+                request = (NSDictionary *)parsed;
+            }
+            NSArray *region = request[@"region"] ?: @[@0, @0, @0, @0];
+            if (![region isKindOfClass:[NSArray class]] || region.count != 4) {
+                notifyClient((UInt8 *)"-1;;Invalid PaddleOCR region\r\n", writeStreamRef);
+                return;
+            }
+            for (id value in region) {
+                if (![value isKindOfClass:[NSNumber class]] || !isfinite([value doubleValue]) ||
+                    [value doubleValue] < 0 || [value doubleValue] > 10000) {
+                    notifyClient((UInt8 *)"-1;;PaddleOCR region coordinate out of range\r\n", writeStreamRef);
+                    return;
+                }
+            }
+            double minConfidence = 0.3;
+            id confidenceValue = request[@"minConfidence"] ?: request[@"min_confidence"];
+            if (confidenceValue && confidenceValue != [NSNull null]) {
+                if (![confidenceValue isKindOfClass:[NSNumber class]] || !isfinite([confidenceValue doubleValue]) ||
+                    [confidenceValue doubleValue] < 0.0 || [confidenceValue doubleValue] > 1.0) {
+                    notifyClient((UInt8 *)"-1;;PaddleOCR minConfidence must be 0..1\r\n", writeStreamRef);
+                    return;
+                }
+                minConfidence = [confidenceValue doubleValue];
+            }
+            NSData *png = nil;
+            id screenshotValue = request[@"screenshot"];
+            if (screenshotValue && screenshotValue != [NSNull null]) {
+                if (![screenshotValue isKindOfClass:[NSString class]] || ![(NSString *)screenshotValue hasPrefix:@"/"]) {
+                    notifyClient((UInt8 *)"-1;;PaddleOCR screenshot must be an absolute path\r\n", writeStreamRef);
+                    return;
+                }
+                NSError *readError = nil;
+                png = [NSData dataWithContentsOfFile:(NSString *)screenshotValue options:0 error:&readError];
+                if (!png || png.length == 0 || png.length > 25 * 1024 * 1024) {
+                    notifyClient((UInt8 *)"-1;;Unable to read PaddleOCR screenshot file\r\n", writeStreamRef);
+                    return;
+                }
+            } else {
+                NSString *captureError = nil;
+                png = zxCaptureScreenPNGData(&captureError);
+                if (!png) {
+                    NSString *detail = [captureError ?: @"Unable to capture screenshot" stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+                    detail = [detail stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+                    NSString *reply = [NSString stringWithFormat:@"-1;;%@\r\n", detail];
+                    notifyClient((UInt8 *)reply.UTF8String, writeStreamRef);
+                    return;
+                }
+            }
+            NSString *failure = nil;
+            NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge] recognizePNG:png region:region
+                                                                    minConfidence:minConfidence error:&failure];
+            if (!result) {
+                NSString *detail = [failure ?: @"PaddleOCR failed" stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+                detail = [detail stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+                NSString *reply = [NSString stringWithFormat:@"-1;;%@\r\n", detail];
+                notifyClient((UInt8 *)reply.UTF8String, writeStreamRef);
+                return;
+            }
+            zxReplyJSON(result, writeStreamRef);
+        }
+    }
+    else if (taskType == TASK_CLOUD_SYNC)
+    {
+        @autoreleasepool {
+            if (!writeStreamRef) return;
+            if (!zxSocketClientIsLoopback(writeStreamRef)) {
+                notifyClient((UInt8 *)"-1;;Cloud sync is only allowed from local clients\r\n", writeStreamRef);
+                return;
+            }
+            NSDictionary *request = @{};
+            if (eventData && eventData[0] != '\0') {
+                NSData *encoded = [[NSData alloc] initWithBase64EncodedString:
+                    [NSString stringWithUTF8String:(const char *)eventData] options:0];
+                id parsed = encoded ? [NSJSONSerialization JSONObjectWithData:encoded options:0 error:nil] : nil;
+                if (![parsed isKindOfClass:[NSDictionary class]]) {
+                    notifyClient((UInt8 *)"-1;;Invalid cloud sync JSON request\r\n", writeStreamRef);
+                    return;
+                }
+                request = (NSDictionary *)parsed;
+            }
+            if (!zxRunnerWaitAvailable(3.0)) {
+                zxReplyJSON(@{@"ok": @NO, @"error": @"zxtouch-runner 未连接"}, writeStreamRef);
+                return;
+            }
+            NSDictionary *result = zxRunnerCloudSync(request, 65.0);
+            zxReplyJSON(result, writeStreamRef);
+        }
     }
     else if (taskType == TASK_CLEAR_APP_DATA)
     {

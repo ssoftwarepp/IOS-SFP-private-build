@@ -11,4 +11,10 @@ pccontrol/backups
 layout/usr/lib/python3.7/test
 zxtouch-xcode-install/
 others/
+keys/
+dist/
+certs/
+tools/.release_ui_state.json
+
+
 
