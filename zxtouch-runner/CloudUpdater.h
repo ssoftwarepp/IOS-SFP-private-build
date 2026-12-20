@@ -31,6 +31,10 @@ NSString *SFBLoadOrCreateDeviceId(void);
 NSData *SFBPinnedPublicKey(void);
 NSDictionary *SFBBindPublicKey(BOOL forceReset, NSError **error);
 
+// TLS CA certificate TOFU probe & pin (for pure-IP / self-signed HTTPS servers).
+NSDictionary *SFBProbeServerCertificate(NSError **error);
+NSDictionary *SFBTrustAndPinServerCertificate(NSString *expectedSHA256, BOOL forceResetPubKey, NSError **error);
+
 // Resolves 32-byte master key in RAM (caller must SFBZeroData when done):
 // - keyMode 1: tries online /unlock (4s), refreshes device-bound offline cache (.key.enc);
 //              clears cache on 401/410; falls back to .key.enc when offline.

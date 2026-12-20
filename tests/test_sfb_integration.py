@@ -133,6 +133,11 @@ class SFBIntegrationAndSecurityTests(unittest.TestCase):
         self.assertIn('SFBStageUpdateForBundle', updater_m)
         self.assertIn('SFBCommitStagedUpdate', updater_m)
         self.assertIn('.update_ready', updater_m)
+        self.assertIn('SFBProbeServerCertificate', updater_m)
+        self.assertIn('SFBTrustAndPinServerCertificate', updater_m)
+        self.assertIn('server_ca.pem', updater_m)
+        self.assertIn('"probe_cert"', updater_m)
+        self.assertIn('"trust_cert"', updater_m)
 
         exec_m = (ROOT / 'zxtouch-runner/SFBExecutor.m').read_text(encoding='utf-8')
         self.assertIn('SFBIsDaemonModeEnabledForBundle', exec_m)
@@ -148,6 +153,9 @@ class SFBIntegrationAndSecurityTests(unittest.TestCase):
         self.assertIn('auto_resume_daemon', settings_m)
         self.assertIn('bind_pubkey', settings_m)
         self.assertIn('reset_pubkey', settings_m)
+        self.assertIn('probe_cert', settings_m)
+        self.assertIn('trust_cert', settings_m)
+        self.assertIn('promptAutoTrustServerCertificateResetPubKey:', settings_m)
 
         wf = (ROOT / '.github/workflows/build.yml').read_text(encoding='utf-8')
         self.assertNotIn('SFB_KEYS_HEADER_B64', wf)

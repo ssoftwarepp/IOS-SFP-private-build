@@ -21,6 +21,7 @@ NSString *const SFBCloudErrorDomain = @"com.zjx.zxtouch.cloud";
 
 static NSString *const kDeviceIdPath = @"/var/mobile/Library/ZXTouch/config/tweak/device_id";
 static NSString *const kDeviceSealKeyPath = @"/var/mobile/Library/ZXTouch/config/tweak/.device_seal.key";
+static NSString *const kAutoPinnedCAPath = @"/var/mobile/Library/ZXTouch/config/tweak/server_ca.pem";
 static NSString *const kScriptsRoot = @"/var/mobile/Library/ZXTouch/scripts";
 static const uint64_t kMaxUIZipTotalUnpacked = 4ULL * 1024ULL * 1024ULL;
 static const NSUInteger kMaxUIZipFiles = 32;
@@ -292,6 +293,94 @@ didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
 
 @end
 
+#pragma mark - TLS Certificate TOFU Probe Delegate
+
+static NSString *SFBCertificateDERToPEM(NSData *der) {
+    if (der.length == 0) return nil;
+    NSString *b64 = [der base64EncodedStringWithOptions:(NSDataBase64Encoding64CharacterLineLength |
+                                                         NSDataBase64EncodingEndLineWithLineFeed)];
+    return [NSString stringWithFormat:@"-----BEGIN CERTIFICATE-----\n%@\n-----END CERTIFICATE-----\n", b64];
+}
+
+static NSArray *SFBCopyTrustChainCertificates(SecTrustRef trust) {
+    if (!trust) return @[];
+    if (@available(iOS 15.0, *)) {
+        CFArrayRef chain = SecTrustCopyCertificateChain(trust);
+        if (chain) {
+            return (__bridge_transfer NSArray *)chain;
+        }
+        return @[];
+    }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    CFIndex count = SecTrustGetCertificateCount(trust);
+    NSMutableArray *arr = [NSMutableArray arrayWithCapacity:(NSUInteger)MAX(count, 0)];
+    for (CFIndex i = 0; i < count; i++) {
+        SecCertificateRef cert = SecTrustGetCertificateAtIndex(trust, i);
+        if (cert) [arr addObject:(__bridge id)cert];
+    }
+    return arr;
+#pragma clang diagnostic pop
+}
+
+@interface SFBCertProbeDelegate : NSObject <NSURLSessionDelegate>
+@property (nonatomic) BOOL didReceiveTrust;
+@property (nonatomic) BOOL systemTrusted;
+@property (nonatomic) BOOL anchorValidForHost;
+@property (nonatomic) NSUInteger chainCount;
+@property (nonatomic, copy) NSString *anchorSubject;
+@property (nonatomic, copy) NSString *anchorSHA256;
+@property (nonatomic, copy) NSString *leafSHA256;
+@property (nonatomic, copy) NSString *anchorPEM;
+@property (nonatomic, copy) NSString *anchorErrorText;
+@end
+
+@implementation SFBCertProbeDelegate
+
+- (void)URLSession:(NSURLSession *)session
+didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
+ completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential *))completionHandler {
+    if (![challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust]) {
+        completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+        return;
+    }
+    SecTrustRef trust = challenge.protectionSpace.serverTrust;
+    if (trust) {
+        self.didReceiveTrust = YES;
+        CFErrorRef sysErr = NULL;
+        self.systemTrusted = SecTrustEvaluateWithError(trust, &sysErr);
+        if (sysErr) CFRelease(sysErr);
+
+        NSArray *chain = SFBCopyTrustChainCertificates(trust);
+        self.chainCount = chain.count;
+        if (chain.count > 0) {
+            SecCertificateRef leaf = (__bridge SecCertificateRef)chain.firstObject;
+            SecCertificateRef anchor = (__bridge SecCertificateRef)chain.lastObject;
+            NSData *leafDER = (__bridge_transfer NSData *)SecCertificateCopyData(leaf);
+            NSData *anchorDER = (__bridge_transfer NSData *)SecCertificateCopyData(anchor);
+            self.leafSHA256 = SFBSHA256HexOfData(leafDER) ?: @"";
+            self.anchorSHA256 = SFBSHA256HexOfData(anchorDER) ?: @"";
+            self.anchorPEM = SFBCertificateDERToPEM(anchorDER) ?: @"";
+            NSString *summary = (__bridge_transfer NSString *)SecCertificateCopySubjectSummary(anchor);
+            self.anchorSubject = summary ?: @"";
+
+            // Verify that pinning this anchor actually validates the peer cert (IP SAN / expiry / EKU).
+            SecTrustSetAnchorCertificates(trust, (__bridge CFArrayRef)@[(__bridge id)anchor]);
+            SecTrustSetAnchorCertificatesOnly(trust, true);
+            CFErrorRef pinErr = NULL;
+            self.anchorValidForHost = SecTrustEvaluateWithError(trust, &pinErr);
+            if (pinErr) {
+                NSError *nsErr = (__bridge_transfer NSError *)pinErr;
+                self.anchorErrorText = nsErr.localizedDescription ?: @"";
+            }
+        }
+    }
+    // Never transmit credentials or accept an unpinned cert during probe.
+    completionHandler(NSURLSessionAuthChallengeCancelAuthenticationChallenge, nil);
+}
+
+@end
+
 #pragma mark - Synchronous HTTP Helpers
 
 static NSString *SFBBasicAuthHeader(NSDictionary *cfg) {
@@ -413,6 +502,113 @@ NSDictionary *SFBBindPublicKey(BOOL forceReset, NSError **error) {
         return nil;
     }
     return @{@"ok": @YES, @"bound": @YES, @"fingerprint": fp ?: @""};
+}
+
+static NSDictionary *SFBInspectServerCertificateInternal(NSDictionary *cfg, NSError **error) {
+    NSString *base = SFBServerBaseURL(cfg, error);
+    if (!base) return nil;
+    if (![base hasPrefix:@"https://"]) {
+        if (error) *error = SFBCloudError(SFBCloudErrorNotConfigured, @"仅 https:// 服务器支持抓拉 TLS 证书");
+        return nil;
+    }
+    NSURL *url = [NSURL URLWithString:[base stringByAppendingString:@"/health"]];
+    if (!url) {
+        if (error) *error = SFBCloudError(SFBCloudErrorNotConfigured, @"服务器 URL 无效");
+        return nil;
+    }
+
+    NSURLSessionConfiguration *sc = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    sc.timeoutIntervalForRequest = 10.0;
+    sc.timeoutIntervalForResource = 12.0;
+    sc.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+
+    SFBCertProbeDelegate *del = [SFBCertProbeDelegate new];
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:sc delegate:del delegateQueue:nil];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
+    req.HTTPMethod = @"HEAD";
+    req.timeoutInterval = 10.0;
+
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block NSError *netErr = nil;
+    NSURLSessionDataTask *task = [session dataTaskWithRequest:req
+                                            completionHandler:^(NSData *data, NSURLResponse *response, NSError *err) {
+        netErr = err;
+        dispatch_semaphore_signal(sem);
+    }];
+    [task resume];
+    dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+    [session finishTasksAndInvalidate];
+
+    if (!del.didReceiveTrust || del.anchorSHA256.length != 64 || del.anchorPEM.length == 0) {
+        if (error) *error = SFBCloudError(SFBCloudErrorNetwork, netErr.localizedDescription ?: @"无法获取服务器 TLS 证书");
+        return nil;
+    }
+    return @{
+        @"ok": @YES,
+        @"system_trusted": @(del.systemTrusted),
+        @"anchor_valid": @(del.anchorValidForHost),
+        @"anchor_error": del.anchorErrorText ?: @"",
+        @"subject": del.anchorSubject ?: @"",
+        @"sha256": del.anchorSHA256,
+        @"leaf_sha256": del.leafSHA256 ?: @"",
+        @"chain_count": @(del.chainCount),
+        @"anchor_pem": del.anchorPEM,
+    };
+}
+
+NSDictionary *SFBProbeServerCertificate(NSError **error) {
+    NSDictionary *cfg = SFBLoadCloudConfig();
+    NSDictionary *info = SFBInspectServerCertificateInternal(cfg, error);
+    if (!info) return nil;
+    NSMutableDictionary *pub = [info mutableCopy];
+    [pub removeObjectForKey:@"anchor_pem"];
+    return pub;
+}
+
+NSDictionary *SFBTrustAndPinServerCertificate(NSString *expectedSHA256, BOOL forceResetPubKey, NSError **error) {
+    NSMutableDictionary *cfg = [SFBLoadCloudConfig() mutableCopy] ?: [NSMutableDictionary dictionary];
+    NSDictionary *info = SFBInspectServerCertificateInternal(cfg, error);
+    if (!info) return nil;
+
+    NSString *sha = info[@"sha256"];
+    if (expectedSHA256.length > 0 && ![sha.lowercaseString isEqualToString:expectedSHA256.lowercaseString]) {
+        if (error) *error = SFBCloudError(SFBCloudErrorSignature, @"服务器证书指纹已变化，已中止锁定");
+        return nil;
+    }
+    if (![info[@"anchor_valid"] boolValue]) {
+        NSString *detail = [info[@"anchor_error"] isKindOfClass:[NSString class]] ? info[@"anchor_error"] : @"";
+        NSString *msg = detail.length > 0
+            ? [NSString stringWithFormat:@"服务器证书与当前 IP/域名不匹配或已失效：%@", detail]
+            : @"服务器证书与当前 IP/域名不匹配（请确认已使用含 IP SAN 且 <=397 天的证书）";
+        if (error) *error = SFBCloudError(SFBCloudErrorSignature, msg);
+        return nil;
+    }
+
+    NSString *pem = info[@"anchor_pem"];
+    NSData *pemData = [pem dataUsingEncoding:NSUTF8StringEncoding];
+    if (!SFBWritePrivateData(kAutoPinnedCAPath, pemData)) {
+        if (error) *error = SFBCloudError(SFBCloudErrorIO, @"保存服务器 CA 证书失败");
+        return nil;
+    }
+    cfg[@"ca_cert_path"] = kAutoPinnedCAPath;
+    cfg[@"pinned_ca_sha256"] = sha;
+    if (!SFBSaveCloudConfig(cfg)) {
+        if (error) *error = SFBCloudError(SFBCloudErrorIO, @"写入 cloud_update.plist 失败");
+        return nil;
+    }
+
+    NSError *bindErr = nil;
+    NSDictionary *bindRes = SFBBindPublicKey(forceResetPubKey, &bindErr);
+    return @{
+        @"ok": @YES,
+        @"ca_cert_path": kAutoPinnedCAPath,
+        @"ca_sha256": sha,
+        @"subject": info[@"subject"] ?: @"",
+        @"chain_count": info[@"chain_count"] ?: @1,
+        @"pubkey_bound": @(bindRes != nil),
+        @"fingerprint": [bindRes[@"fingerprint"] isKindOfClass:[NSString class]] ? bindRes[@"fingerprint"] : @"",
+        @"pubkey_error": bindErr.localizedDescription ?: @"",
+    };
 }
 
 static BOOL SFBDownloadBlobToFile(NSDictionary *cfg,
@@ -1258,8 +1454,32 @@ NSDictionary *SFBHandleCloudSyncRequest(NSDictionary *request) {
     NSDictionary *cfg = SFBLoadCloudConfig();
     NSError *err = nil;
 
+    if ([action isEqualToString:@"probe_cert"]) {
+        NSDictionary *res = SFBProbeServerCertificate(&err);
+        if (!res) return @{@"ok": @NO, @"error": err.localizedDescription ?: @"获取服务器证书失败"};
+        return res;
+    }
+
+    if ([action isEqualToString:@"trust_cert"]) {
+        NSString *expected = [request[@"expected_sha256"] isKindOfClass:[NSString class]] ? request[@"expected_sha256"] : nil;
+        BOOL resetPub = [request[@"reset_pubkey"] boolValue];
+        NSDictionary *res = SFBTrustAndPinServerCertificate(expected, resetPub, &err);
+        if (!res) return @{@"ok": @NO, @"error": err.localizedDescription ?: @"锁定服务器证书失败"};
+        return res;
+    }
+
     if ([action isEqualToString:@"bind_pubkey"] || [action isEqualToString:@"reset_pubkey"]) {
         BOOL reset = [action isEqualToString:@"reset_pubkey"];
+        if (reset && [request[@"reset_ca"] boolValue]) {
+            NSMutableDictionary *mcfg = [cfg mutableCopy] ?: [NSMutableDictionary dictionary];
+            NSString *curCA = [mcfg[@"ca_cert_path"] isKindOfClass:[NSString class]] ? mcfg[@"ca_cert_path"] : @"";
+            if ([curCA isEqualToString:kAutoPinnedCAPath]) {
+                [[NSFileManager defaultManager] removeItemAtPath:kAutoPinnedCAPath error:nil];
+                mcfg[@"ca_cert_path"] = @"";
+                [mcfg removeObjectForKey:@"pinned_ca_sha256"];
+                SFBSaveCloudConfig(mcfg);
+            }
+        }
         NSDictionary *res = SFBBindPublicKey(reset, &err);
         if (!res) return @{@"ok": @NO, @"error": err.localizedDescription ?: @"绑定公钥失败"};
         return res;

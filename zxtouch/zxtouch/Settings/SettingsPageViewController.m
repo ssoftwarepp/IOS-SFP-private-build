@@ -325,10 +325,59 @@ static UIImage *ZXSettingsSymbol(NSString *name) {
     [configManager save];
 }
 
+- (void)promptAutoTrustServerCertificateResetPubKey:(BOOL)resetPubKey fallbackMessage:(NSString *)fallbackMsg {
+    ZXCloudSyncPerform(@{@"action": @"probe_cert"}, ^(NSDictionary *probe) {
+        if (![probe[@"ok"] boolValue] || [probe[@"system_trusted"] boolValue]) {
+            [Util showAlertBoxWithOneOption:self title:@"云更新配置" message:fallbackMsg buttonString:@"确定"];
+            return;
+        }
+        NSString *sha = [probe[@"sha256"] isKindOfClass:[NSString class]] ? probe[@"sha256"] : @"";
+        NSString *subject = [probe[@"subject"] isKindOfClass:[NSString class]] ? probe[@"subject"] : @"";
+        NSInteger chainCount = [probe[@"chain_count"] integerValue];
+        BOOL anchorValid = [probe[@"anchor_valid"] boolValue];
+        if (!anchorValid) {
+            NSString *detail = [probe[@"anchor_error"] isKindOfClass:[NSString class]] ? probe[@"anchor_error"] : @"";
+            NSString *errMsg = [NSString stringWithFormat:@"检测到自签证书（%@），但与当前 IP/域名不匹配或已失效：\n%@",
+                                subject, detail.length ? detail : @"请检查 IP SAN 与有效期（<=397 天）"];
+            [Util showAlertBoxWithOneOption:self title:@"证书不兼容" message:errMsg buttonString:@"确定"];
+            return;
+        }
+        NSString *fpPretty = sha.length == 64
+            ? [NSString stringWithFormat:@"%@\n%@", [sha substringToIndex:32], [sha substringFromIndex:32]]
+            : sha;
+        NSString *askMsg = [NSString stringWithFormat:@"检测到服务器使用私有/自签 HTTPS 证书：\n证书主题：%@\n证书链长度：%ld\nSHA-256 指纹：\n%@\n\n信任后将自动保存到本机并永久锁定，无需手动传文件。",
+                            subject.length ? subject : @"(未知)", (long)chainCount, fpPretty];
+        UIAlertController *confirm = [UIAlertController alertControllerWithTitle:@"信任自签服务器证书？"
+            message:askMsg preferredStyle:UIAlertControllerStyleAlert];
+        [confirm addAction:[UIAlertAction actionWithTitle:@"信任并锁定" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            ZXCloudSyncPerform(@{
+                @"action": @"trust_cert",
+                @"expected_sha256": sha,
+                @"reset_pubkey": @(resetPubKey),
+            }, ^(NSDictionary *tr) {
+                [self reloadSettingsModel];
+                if (![tr[@"ok"] boolValue]) {
+                    [Util showAlertBoxWithOneOption:self title:@"锁定证书失败" message:tr[@"error"] ?: @"未知错误" buttonString:@"确定"];
+                    return;
+                }
+                NSString *pubFp = [tr[@"fingerprint"] isKindOfClass:[NSString class]] ? tr[@"fingerprint"] : @"";
+                NSString *shortPub = pubFp.length >= 16 ? [pubFp substringToIndex:16] : pubFp;
+                NSString *shortCA = sha.length >= 16 ? [sha substringToIndex:16] : sha;
+                NSString *doneMsg = [tr[@"pubkey_bound"] boolValue]
+                    ? [NSString stringWithFormat:@"已自动下载并锁定服务器 CA 证书（%@…），同时锁定发布公钥（%@…）。", shortCA, shortPub]
+                    : [NSString stringWithFormat:@"服务器 CA 证书已锁定（%@…），但绑定发布公钥未完成：%@", shortCA, tr[@"pubkey_error"] ?: @""];
+                [Util showAlertBoxWithOneOption:self title:@"信任完成" message:doneMsg buttonString:@"确定"];
+            });
+        }]];
+        [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        [self presentViewController:confirm animated:YES completion:nil];
+    });
+}
+
 - (void)handleCloudConfigTap:(TableViewCellWithEntry *)cell {
     NSDictionary *cfg = ZXCloudConfigLoad();
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"云更新配置"
-        message:@"填写 servers_v2 的 HTTPS 地址、账号密码、通道（默认 stable）及可选自签 CA 路径。"
+        message:@"填写 servers_v2 的 HTTPS 地址、账号密码、通道（默认 stable）。自签证书可留空自动拉取并锁定。"
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
         tf.placeholder = @"https://your-server-host";
@@ -352,18 +401,20 @@ static UIImage *ZXSettingsSymbol(NSString *name) {
         tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
     }];
     [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-        tf.placeholder = @"自签 CA 证书路径（生产域名留空）";
+        tf.placeholder = @"CA 路径（留空则首次自动拉取并锁定）";
         tf.text = [cfg[@"ca_cert_path"] isKindOfClass:[NSString class]] ? cfg[@"ca_cert_path"] : @"";
         tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
     }];
     [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
         NSMutableDictionary *updated = [cfg mutableCopy] ?: [NSMutableDictionary dictionary];
-        updated[@"server_url"] = [alert.textFields[0].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        NSString *serverUrl = [alert.textFields[0].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        NSString *caPath = [alert.textFields[4].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        updated[@"server_url"] = serverUrl;
         updated[@"account"] = [alert.textFields[1].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
         updated[@"password"] = alert.textFields[2].text ?: @"";
         NSString *ch = [alert.textFields[3].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         updated[@"channel"] = ch.length ? ch : @"stable";
-        updated[@"ca_cert_path"] = [alert.textFields[4].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+        updated[@"ca_cert_path"] = caPath;
         if (updated[@"auto_update_on_run"] == nil) updated[@"auto_update_on_run"] = @YES;
         BOOL ok = ZXCloudConfigSave(updated);
         [self reloadSettingsModel];
@@ -372,22 +423,38 @@ static UIImage *ZXSettingsSymbol(NSString *name) {
             return;
         }
         ZXCloudSyncPerform(@{@"action": @"bind_pubkey"}, ^(NSDictionary *res) {
-            NSString *fp = [res[@"fingerprint"] isKindOfClass:[NSString class]] ? res[@"fingerprint"] : @"";
-            NSString *shortFp = fp.length >= 16 ? [fp substringToIndex:16] : fp;
-            NSString *msg = [res[@"ok"] boolValue]
-                ? [NSString stringWithFormat:@"配置已保存（0600），发布公钥已锁定。\n指纹：%@…", shortFp]
-                : [NSString stringWithFormat:@"配置已保存，但自动绑定公钥未完成：%@\n（可在联网后重试或确认服务端已配 SFP2_RELEASE_PUBKEY）", res[@"error"] ?: @""];
-            [Util showAlertBoxWithOneOption:self title:@"云更新配置" message:msg buttonString:@"确定"];
+            if ([res[@"ok"] boolValue]) {
+                NSString *fp = [res[@"fingerprint"] isKindOfClass:[NSString class]] ? res[@"fingerprint"] : @"";
+                NSString *shortFp = fp.length >= 16 ? [fp substringToIndex:16] : fp;
+                NSString *msg = [NSString stringWithFormat:@"配置已保存（0600），发布公钥已锁定。\n指纹：%@…", shortFp];
+                [Util showAlertBoxWithOneOption:self title:@"云更新配置" message:msg buttonString:@"确定"];
+                return;
+            }
+            NSString *fallbackMsg = [NSString stringWithFormat:@"配置已保存，但自动绑定公钥未完成：%@\n（可在联网后重试或确认服务端已配 SFP2_RELEASE_PUBKEY）", res[@"error"] ?: @""];
+            if (caPath.length == 0 && [serverUrl hasPrefix:@"https://"]) {
+                [self promptAutoTrustServerCertificateResetPubKey:NO fallbackMessage:fallbackMsg];
+            } else {
+                [Util showAlertBoxWithOneOption:self title:@"云更新配置" message:fallbackMsg buttonString:@"确定"];
+            }
         });
     }]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"重置并重新绑定公钥" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        ZXCloudSyncPerform(@{@"action": @"reset_pubkey"}, ^(NSDictionary *res) {
-            NSString *fp = [res[@"fingerprint"] isKindOfClass:[NSString class]] ? res[@"fingerprint"] : @"";
-            NSString *shortFp = fp.length >= 16 ? [fp substringToIndex:16] : fp;
-            NSString *msg = [res[@"ok"] boolValue]
-                ? [NSString stringWithFormat:@"已重新绑定发布公钥。\n新指纹：%@…", shortFp]
-                : (res[@"error"] ?: @"重置公钥失败");
-            [Util showAlertBoxWithOneOption:self title:@"发布公钥" message:msg buttonString:@"确定"];
+    [alert addAction:[UIAlertAction actionWithTitle:@"重置公钥与信任证书" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        ZXCloudSyncPerform(@{@"action": @"reset_pubkey", @"reset_ca": @YES}, ^(NSDictionary *res) {
+            [self reloadSettingsModel];
+            if ([res[@"ok"] boolValue]) {
+                NSString *fp = [res[@"fingerprint"] isKindOfClass:[NSString class]] ? res[@"fingerprint"] : @"";
+                NSString *shortFp = fp.length >= 16 ? [fp substringToIndex:16] : fp;
+                NSString *msg = [NSString stringWithFormat:@"已重新绑定发布公钥。\n新指纹：%@…", shortFp];
+                [Util showAlertBoxWithOneOption:self title:@"发布公钥" message:msg buttonString:@"确定"];
+                return;
+            }
+            NSString *curUrl = [ZXCloudConfigLoad()[@"server_url"] isKindOfClass:[NSString class]] ? ZXCloudConfigLoad()[@"server_url"] : @"";
+            NSString *errMsg = res[@"error"] ?: @"重置公钥失败";
+            if ([curUrl hasPrefix:@"https://"]) {
+                [self promptAutoTrustServerCertificateResetPubKey:YES fallbackMessage:errMsg];
+            } else {
+                [Util showAlertBoxWithOneOption:self title:@"发布公钥" message:errMsg buttonString:@"确定"];
+            }
         });
     }]];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];

@@ -109,8 +109,9 @@ python tools/release_script.py publish dist/hy_batch_1 \
 ## 四、手机端冷启动与使用步骤
 
 1. **安装公开编译的 `.deb`**（Rootless 或 Roothide）并 Respring。
-2. **配置云更新并自动锁定公钥（TOFU）**：
-   - 打开 `IOS-SFP` → **设置** → **云更新配置**，填好 `https://你的域名`、设备账号密码、通道 `stable`（自签测试才填 `ca_cert_path`）→ 点 **保存**，App 会自动连接 `/api/updates/pubkey` 拉取并锁定公钥指纹。
+2. **配置云更新并自动锁定证书与公钥（双 TOFU）**：
+   - 打开 `IOS-SFP` → **设置** → **云更新配置**，填好 `https://你的IP或域名`、设备账号密码、通道 `stable`，**CA 路径留空** → 点 **保存**。
+   - 若服务器使用自签 IP 证书，App 会自动探测服务器证书链并弹出链尾 CA 的 SHA-256 指纹，点 **「信任并锁定」** 后自动保存至 `/var/mobile/Library/ZXTouch/config/tweak/server_ca.pem`（权限 `0600`）并自动锁定 `/api/updates/pubkey` 发布公钥，全程无需手动往手机传证书文件；若希望手工指定 CA，也可在 CA 路径栏填入手机上的 `.pem`/`.crt` 绝对路径。
 3. **导入云脚本**：
    - 点 **设置** → **云端脚本导入** → 选目标脚本（首次自动拉齐 `payload.sfb`、`ui.zip`、`.assets/` 并预取密封本机离线密钥 `.key.enc`）。
 4. **开启 24h 常驻守护（按脚本）**：
