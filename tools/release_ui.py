@@ -624,11 +624,23 @@ class ReleaseUIHandler(http.server.BaseHTTPRequestHandler):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description='启动 IOS-SFP 本地 PC 网页发版台')
-    p.add_argument('--port', type=int, default=8765)
+    p.add_argument('--port', type=int, default=18765)
     p.add_argument('--no-browser', action='store_true')
     args = p.parse_args(argv)
-    server = http.server.ThreadingHTTPServer(('127.0.0.1', args.port), ReleaseUIHandler)
-    url = f'http://127.0.0.1:{args.port}/'
+    server = None
+    bound_port = args.port
+    candidates = [args.port] + [pt for pt in range(18765, 18786) if pt != args.port]
+    last_err = None
+    for pt in candidates:
+        try:
+            server = http.server.ThreadingHTTPServer(('127.0.0.1', pt), ReleaseUIHandler)
+            bound_port = pt
+            break
+        except OSError as exc:
+            last_err = exc
+    if server is None:
+        raise last_err
+    url = f'http://127.0.0.1:{bound_port}/'
     print(f'IOS-SFP 本地发版工作台已启动：{url}（按 Ctrl+C 停止）', flush=True)
     if not args.no_browser:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
