@@ -70,7 +70,7 @@ jobs:
         run: |
           APP=$(find ./app-build -name "zxtouch.app" -type d | head -1)
           echo "App found at: $APP"
-          brew install ldid 2>/dev/null || true
+          command -v ldid >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ldid 2>/dev/null || true
           ldid -Szxtouch/app-entitlements.plist "$APP/zxtouch"
           EXT="$APP/PlugIns/shortcutext.appex/shortcutext"
           if [ -f "$EXT" ]; then

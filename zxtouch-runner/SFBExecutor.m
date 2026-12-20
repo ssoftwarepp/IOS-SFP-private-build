@@ -411,6 +411,9 @@ SFBExecutionResult *SFBRunEncryptedBundle(NSString *bundlePath,
             (char *)kSFBBootstrapPython,
             NULL,
         };
+        char **argvPtr = argv;
+        posix_spawn_file_actions_t *actionsPtr = &actions;
+        posix_spawnattr_t *attrsPtr = &attrs;
 
         SFBAppendRuntimeLogLine([NSString stringWithFormat:@"Start running protected script: %@ (v%@, daemon=%d)",
                                  bundlePath.lastPathComponent,
@@ -420,7 +423,7 @@ SFBExecutionResult *SFBRunEncryptedBundle(NSString *bundlePath,
         CFAbsoluteTime startTs = CFAbsoluteTimeGetCurrent();
         pid_t pid = 0;
         int spawnErr = spawnHook(&pid, ^int(pid_t *pOut) {
-            return posix_spawn(pOut, pythonPath.fileSystemRepresentation, &actions, &attrs, argv, envp);
+            return posix_spawn(pOut, pythonPath.fileSystemRepresentation, actionsPtr, attrsPtr, argvPtr, envp);
         });
 
         free(envp);
