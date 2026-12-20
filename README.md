@@ -1,29 +1,137 @@
 # IOS-SFP
 
-IOS-SFP 是独立维护的 ZXTouch iOS rootless/roothide 中文分支：在触摸控制与脚本执行基础上增加设备端 AX 查询、图色工具和中文远程控制台。安装、兼容系统、Python API 和历史真机记录见 [README_old.md](README_old.md)。以下区分“源码已有功能”“安装包已验证部分”和“尚未完成的真机 OCR 验收”。
+IOS-SFP 是面向 iOS 15–18 越狱环境（Rootless / Roothide）的自动化运行平台，基于 ZXTouch 深度重构：提供触摸/按键自动化、设备端 AX 元素树与坐标命中、OpenCV 共享内存零拷贝多图匹配、PaddleOCR 离线识别、中文远程控制台，以及**开放式脚本加密（`.sfb`）、离线运行与 24 小时常驻云更新体系**。
 
-## 项目已实现的功能
+- 云更新与脚本加密详细技术文档：[CLOUD_UPDATE.md](CLOUD_UPDATE.md)
+- 协议与 Python SDK 接口参考：[API_REFERENCE.md](API_REFERENCE.md)
+- 历史功能与早期真机实测记录：[README_old.md](README_old.md)
 
-- **触摸和自动化**：Socket 6000 与 Python `zxtouch` 客户端提供点击/滑动、多点触控、切换应用、输入文字、弹框、取色/找色、运行和停止脚本、录制与回放；音量键面板、脚本浏览、录制编辑器和按键模式触发配置沿用现有 ZXTouch 分支。详见 [功能与 Python API](README_old.md)。
-- **屏幕和图像**：任务 30 支持全屏/区域裁剪的 PNG 与 JPEG 截图（控制台提供 `GET /api/screenshot` 与 `POST /api/image/crop`）；原有 `image_match` 使用设备端 Accelerate；任务 33 原生多图默认通过常驻 `arm64` 进程 `zxtouch-ocr-worker` + `mmap` 共享内存零拷贝走 OpenCV 引擎（保留 `legacy_ssd` 回退），支持多模板、批查 `items`、ROI、多尺度、掩模、灰度、`frameId` 双槽复用、物理 IOSurface 直读旋转、延迟 ROI 转换及帧间差分。Python `zxtouch.automation` 的多图匹配另在调用方环境使用 `opencv-python`/`numpy`；此处与 iOS OCR worker 所用的 OpenCV 静态库是两套不同依赖。
-- **无障碍元素**：任务 32 从前台应用或 SpringBoard 取得 AX 应用、窗口和候选元素树，返回标签、标识符、frame 等信息，并标记候选上限；任务 34 按屏幕逻辑坐标命中 AX 元素。任务 31 的扁平元素查询则需要手机上另行运行 ios-mcp 服务，不属于任务 32 的依赖。iOS 15.8.8 上已有任务 32 的桌面与设置页真机记录，见 [实测说明](README_old.md)。
-- **中文远程控制台**：提供脚本编辑、截图、图色、元素树、AX 框叠加与点击、定位代码/标注图导出。`POST /api/ocr` 可显式选择 `engine: "vision"`（原任务 27）或 `engine: "paddleocr"`（PNG 截图通过独立 worker 运行 ONNX Runtime/OpenCV CPU 推理）；请求使用配对令牌。相关源码见 [控制台路由](zxtouch/zxtouch/DashboardTools.inc)和 [图像/OCR 路由](zxtouch/zxtouch/AdvancedTools.inc)。
-- **PaddleOCR worker 代码与资源**：仓库含独立 `ocrworker` 的检测/识别推理源码、ONNX Runtime 1.20.1 与 OpenCV 4.10.0 的 iOS arm64 安装树、头文件、静态库、两份 PP-OCRv5 ONNX 模型、字典和配置文件；目录和校验信息见下文。顶层 [Makefile](Makefile) 检测到 ONNX Runtime 头文件后会加入 `ocrworker` 子项目。
-- **脚本加密（`.sfb`）、离线运行与 24 小时常驻云更新**：开放式架构（GitHub 公开编译、零内置密钥），通过首次绑定自动锁定服务端发布公钥（TOFU），`zxtouch-runner` 原生实现 `AES-256-CBC + HMAC-SHA256` + `ECDSA P-256` 内存管道执行（明文 `.py` 不落盘）、本机 Keychain 绑定离线密钥缓存（支持断网/重启离线跑、拷给其他手机解不开）、30 分钟后台静默预下载 + `.update_ready`/`exit(75)` 优雅热更新、按脚本开关的 24h 常驻守护与闪退回滚续跑、可选 Respring 自动恢复，以及 20 MiB/48h 日志轮转清理。详见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。
+---
 
-## 尚未实现或验证的部分
+## 一、系统架构与组件分工
 
-- **IOS-SFP 的设备端 OCR 验收尚未完成**：私有仓库 [Actions 构建 45062307131](https://github.com/ssoftwarepp/IOS-SFP-private-build/actions/runs/45062307131) 已通过 App 构建、Rootless/Roothide `.deb` 打包、worker 和模型的实际包内容校验；尚无设备安装和 OCR 真机调用记录。
-- **模型部署已通过安装包校验**：顶层 Makefile 的 `after-stage` 将 `det.onnx`、`rec.onnx`、`dictionary.json` 与 `sha256.json` 复制到 `/usr/share/zxtouch/paddleocr/`，worker 由子项目安装到 `/usr/libexec/zxtouch/`。GitHub Actions 两种方案的产物均通过 `ocrworker/verify_package.py`。
-- **新改版的完整设备验收尚未完成**：iOS 15.8.8 上的 AX 查询与桌面触摸有历史实测；改版控制台的图色/元素工具、任务 33/34 和新 OCR worker 仍需用包含当前改动的 IOS-SFP 安装包验证。任务 32 是 AX 候选集合构成的树，不是完整递归 `AXChildren`/XPath 快照。
+```text
+PC 发版端（本地，私钥永不上传服务器）
+  ├─ start_release_ui.bat / tools/release_ui.py  -> 本地网页发版台（http://127.0.0.1:18765/）
+  └─ tools/release_script.py + tools/sfb_crypto.py -> 命令行密钥生成、加密打包、验签、增量发布
+        │ HTTPS（仅上传密文 .sfb、ui.zip、增量资源、ECDSA 签名清单）
+        ▼
+Ubuntu / 本机服务端（servers_v2）
+  ├─ /                    -> 设备监控、账本、任务与账号管理（管理员左侧可直达「云版本管理」）
+  ├─ /releases            -> 云版本查看、按脚本筛选、停用/恢复版本（停用即熔断）
+  └─ /api/updates/*       -> 公钥分发（TOFU）、目录、签名清单、增量 Blob、在线解锁与底座检查
+        │ HTTPS（系统信任或双 TOFU 自动锁定自签 CA + 发布公钥）
+        ▼
+iPhone 越狱设备（IOS-SFP .deb）
+  ├─ zxtouch.app          -> 设置页云更新配置、云脚本导入、按脚本开启 [24h] 守护、日志查看
+  ├─ pccontrol.dylib      -> SpringBoard 侧 Socket 6000 服务、8080 控制台、任务分发与守护恢复
+  ├─ zxtouch-runner       -> LaunchDaemon：SFBCrypto 验签/解密、内存管道执行、离线密钥缓存、后台预下载热重载
+  └─ zxtouch-ocr-worker   -> arm64 独立推理进程（OpenCV 模板匹配 + PaddleOCR ONNX）
+```
 
-## 目前进度
+---
 
-### v27 开放式脚本加密（`.sfb`）+ 离线缓存 + 24h 常驻云更新 + 安全封口（2026-12-20）
+## 二、快速上手（从编译到真机运行）
 
-- **开放编译零内置密钥**：移除编译期公钥/种子依赖，GitHub 公开 Actions 直接产出正式 Rootless/Roothide `.deb`；设备端首次配置服务器经 `GET /api/updates/pubkey` 自动锁定发布公钥（TOFU），`key_mode=1` 联网取 Key 后用本机 Keychain/设备根密钥密封缓存 `.key.enc`，兼顾离线冷启动与防跨机转发。
-- **24 小时常驻与无感热更新**：支持按脚本开关 **24h 常驻守护**（`daemon_mode`）、每 30 分钟后台预下载至 `.staging/` 并写 `.update_ready`、脚本在安全点 `exit(75)` 触发原子切换与静默重启（不弹设置页/结束弹窗、不覆盖 `settings.json`）、2 次 10 秒闪退自动回滚并续跑、可选 **Respring 后自动恢复常驻脚本**，以及单日 20 MiB 截断 + 48 小时日志清理。
-- **工具链与验证**：`tools/sfb_crypto.py`、`tools/release_script.py`、跨端向量 `tests/sfb_v1_vector.json` 与原生 ObjC 测试 `tests/native/sfb_crypto_test.m` 已接入 CI；安全封口（移除 `get-task-allow`、禁止查看/下载/覆盖受保护包、默认收紧 6000 端口）完成。详见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。
+### 1. 获取安装包（公开编译，零内置密钥）
+- 仓库已接入 GitHub Actions（[.github/workflows/build.yml](.github/workflows/build.yml)），推送 `main` 或 tag 后自动执行：
+  1. Python 223 项单测（`unittest discover -s tests`）
+  2. macOS 原生 `clang` 跨平台加解密与 ECDSA P-256 验签向量测试（`tests/native/sfb_crypto_test.m`）
+  3. Xcode 16.4 / iOS 18.5 SDK 编译 `zxtouch.app`（`arm64 + arm64e`）与 `ldid` 签名
+  4. Theos 构建 **Rootless（Dopamine）** 与 **Roothide** 两份 `.deb`，并由 `ocrworker/verify_package.py` 校验包结构
+- 最新全绿构建参考：[Run #50650847015](https://github.com/ssoftwarepp/IOS-SFP-private-build/actions/runs/50650847015)（产物 `IOS-SFP-rootless-deb`、`IOS-SFP-roothide-deb`）。
+- 平台 `.deb` **不内置任何发布公钥或解密密钥**，一套公开编译包可适配任意自建 `servers_v2` 服务器。
+
+### 2. PC 端生成签名密钥并一键加密发版
+1. 双击根目录 [start_release_ui.bat](start_release_ui.bat)（或运行 `python tools/release_ui.py`），自动打开 `http://127.0.0.1:18765/`（若端口被 Windows Hyper-V 占用会自动在 `18765–18785` 顺延避让）。
+2. 在「密钥」页生成一次 ECDSA P-256 密钥对：
+   - `keys/sfb_signing_key.pem`：**仅留 PC 本地离线保管，严禁提交 Git 或传到服务器**；
+   - `keys/sfb_public_key.pem`：放到服务端环境变量 `SFP2_RELEASE_PUBKEY`。
+3. 在「发版」页直接选择 VS Code 脚本项目文件夹（如 `hy_batch_v5`，无需手动打 `.bdl`），填写版本号、构建号与可选 `migrate_settings_from`，点击一键加密打包并增量发布（未改动图片自动秒传去重）。
+
+### 3. 手机端零文件传输配对（双 TOFU）与运行
+1. 安装对应越狱方案的 `.deb` 并 Respring。
+2. 打开 `IOS-SFP` → **设置 → 云更新配置**：
+   - 填写服务端 `https://<你的IP或域名>`、账号、密码、通道（默认 `stable`），**CA 证书路径留空** → 点击 **保存**。
+   - **纯 IP 自签证书场景**：App 自动探测服务器证书链并校验 IP SAN 与有效期，弹出链尾 CA 的 SHA-256 指纹，点击 **「信任并锁定」** 即可自动保存至 `/var/mobile/Library/ZXTouch/config/tweak/server_ca.pem`（`0600`），并紧接着拉取锁定 `/api/updates/pubkey` ECDSA 发布公钥，**全程无需往手机手动传证书文件**（也保留手填 `ca_cert_path` 通道）。
+   - **公网域名 + Let's Encrypt 场景**：iOS 原生信任直接通过，自动锁定发布公钥。
+3. 点击 **设置 → 云端脚本导入**，选择目标脚本安装：
+   - 首次安装自动下载 `payload.sfb`、`ui.zip`、增量资源并密封缓存本机离线密钥（`.key.enc`）；
+   - 若清单声明了 `migrate_settings_from`，自动从旧版 `.bdl` 复制 `settings.json`，无需重填配置。
+4. **离线运行与 24h 常驻守护**：
+   - 已运行或安装过的受保护脚本断网/重启手机后可直接使用本机绑定 `.key.enc` 离线启动（复制到其他手机无法解密）；
+   - 在脚本列表点击目标脚本可按脚本开关 **「24h 常驻守护」**（列表显示 `[24h]` 标识），开启后后台每 30 分钟静默预下载新版至 `.staging/` 并写 `.update_ready`，脚本在安全检查点以 `exit(75)` 退出即完成原子无感热更新；2 次 10 秒内闪退自动回滚 `.prev/` 并续跑；
+   - 如需 Respring 后自动拉回上次运行的守护脚本，在 **设置** 中打开 **「Respring 后自动恢复常驻脚本」**（默认关闭）。
+
+---
+
+## 三、核心能力总览
+
+- **触摸与自动化**：Socket 6000 与 Python `zxtouch` 客户端支持点击/滑动、多点触控、切前台、输入文字、弹框、取色/找色、运行/停止脚本、录制回放及音量键浮窗面板。
+- **屏幕与图像（Task 30 / 33）**：全屏与区域裁剪 PNG/JPEG 截图；Task 33 原生多图默认经常驻 `arm64` 进程 `zxtouch-ocr-worker` + `mmap` 共享内存零拷贝走 OpenCV 引擎（保留 `legacy_ssd` 回退），支持多模板、批查 `items`、ROI、多尺度、透明/外置掩模、灰度、`frameId` 双槽复用、物理 IOSurface 直读旋转、延迟 ROI 转换及帧间差分。
+- **无障碍元素（Task 32 / 34）**：前台应用/SpringBoard AX 候选元素树抓取（支持 `compactAttrs`、`filter` 流式过滤、`attrScope` 与 `visible2095`）及指定逻辑/物理坐标命中元素。
+- **中文远程控制台（8080）**：提供脚本编辑、截图、图色、元素树、AX 框叠加点击、定位代码/标注图导出，以及 `POST /api/ocr`（`vision` / `paddleocr`）。源码见 [DashboardTools.inc](zxtouch/zxtouch/DashboardTools.inc)、[AdvancedTools.inc](zxtouch/zxtouch/AdvancedTools.inc)。
+- **加密脚本（`.sfb`）、离线缓存与 24h 云更新（Task 50）**：`AES-256-CBC + HMAC-SHA256`（Encrypt-then-MAC）+ `ECDSA P-256` 签名校验、内存管道 `fd=3` 加载 Python（明文 `.py` 不落盘）、Keychain/本机根密钥密封离线缓存、两阶段暂存热更新、单日 20 MiB 截断 + 48 小时日志自动清理。详见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。
+- **安全封口**：
+  - 移除 `app-entitlements.plist`、`DEBIAN/postinst`、`DEBIAN/postinst-roothide` 中的 `get-task-allow`；
+  - 受保护 `.bdl` 在 App 中禁止浏览目录与打开代码编辑器；8080 控制台 `/api/download`、`/api/assets` 对受保护包返回 `403`；
+  - 6000 端口默认仅放行 `127.0.0.1`（局域网联调可在 App 设置临时开启 `allow_remote_socket`）。
+
+---
+
+## 四、目录结构
+
+```text
+IOS-SFP/
+  zxtouch/                  # iOS 客户端 App（Xcode 工程、CloudUpdateHelper.h、RemoteDashboardServer.m）
+  pccontrol/                # SpringBoard Tweak（SocketServer / Task / Play / Runner / ScriptPlayer / AX / Screen）
+  zxtouch-runner/           # LaunchDaemon（main.m / SFBCrypto.{h,m} / SFBExecutor.{h,m} / CloudUpdater.{h,m}）
+  ocrworker/                # arm64 独立视觉进程（PaddleOCR ONNX + OpenCV 模板匹配 + verify_package.py）
+  appdelegate/              # 应用侧辅助 Tweak
+  layout/                   # .deb 打包布局（DEBIAN/postinst*、Python zxtouch SDK、示例脚本）
+  tools/
+    sfb_crypto.py           # SFB v1 跨平台加密/签名/解包核心库
+    release_script.py       # 命令行发版工具（keygen / pack / verify / publish / platform）
+    release_ui.py           # PC 本地网页发版工作台（默认 127.0.0.1:18765，自动端口避让）
+  start_release_ui.bat      # Windows 双击启动 PC 发版台
+  tests/                    # 223 项 Python 单测 + tests/native/sfb_crypto_test.m 跨端原生测试
+  third_party/paddleocr/    # ONNX Runtime 1.20.1 + OpenCV 4.10.0 iOS 静态库与 PP-OCRv5 模型
+  .github/workflows/build.yml # macOS 自动化测试、App 构建与 Rootless/Roothide 双 .deb 打包
+```
+
+---
+
+## 五、本地测试与构建检查
+
+```powershell
+# 1. 全量 Python 单测（Windows / macOS / Linux，223 项）
+python -m unittest discover -s tests -q
+
+# 2. macOS 原生 SFBCrypto 跨端向量验证
+clang -fobjc-arc -Wall -Werror -Izxtouch-runner tests/native/sfb_crypto_test.m zxtouch-runner/SFBCrypto.m -framework Foundation -framework Security -o /tmp/sfb_crypto_test
+/tmp/sfb_crypto_test tests/sfb_v1_vector.json
+
+# 3. macOS/Theos 打包后结构与摘要校验
+make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
+python3 ocrworker/verify_package.py packages/*.deb
+```
+
+---
+
+## 六、目前验证边界
+
+- **已完成自动化与本机全链路验证**：223 项 Python 单元/集成测试、macOS 原生 `SFBCrypto` 向量测试、Xcode `arm64/arm64e` App 编译、Rootless & Roothide 双 `.deb` 打包与 `verify_package.py` 校验（[Run #50650847015](https://github.com/ssoftwarepp/IOS-SFP-private-build/actions/runs/50650847015)），以及本机 HTTPS 服务端与 `hy_batch_v5` 加密发布/下载/内存解密联调。
+- **待真机实测确认项**：最新 `.deb` 安装到越狱 iPhone 后的真机双 TOFU 绑定、24h 常驻热更新切版与设备端 PaddleOCR 推理实测。
+
+---
+
+## 七、版本演进记录
+
+### v27 开放式脚本加密（`.sfb`）+ 双 TOFU（TLS CA + 公钥）+ 离线缓存 + 24h 常驻云更新 + PC 发版台（2026-12-20）
+
+- **开放编译零内置密钥 + 双 TOFU**：移除编译期公钥/种子依赖，GitHub Actions 直接产出正式 Rootless/Roothide `.deb`；设备端留空 CA 路径即可自动探测自签 IP 证书链、校验 IP SAN 与有效期并弹窗确认锁定至 `server_ca.pem`（`probe_cert` / `trust_cert`），同步通过 `GET /api/updates/pubkey` 自动锁定 ECDSA P-256 发布公钥。
+- **离线运行 + 24h 常驻与无感热更新**：`key_mode=1` 联网取 Key 后用本机 Keychain/设备根密钥密封缓存 `.key.enc`（支持断网/重启离线跑）；支持按脚本开关 **24h 常驻守护**（`daemon_mode`）、每 30 分钟后台预下载至 `.staging/` 并写 `.update_ready`、脚本安全点 `exit(75)` 触发原子切版与静默重启、2 次 10 秒闪退自动回滚并续跑、可选 **Respring 后自动恢复常驻脚本**、安装期 `migrate_settings_from` 自动迁移旧版 `settings.json`，以及单日 20 MiB 截断 + 48 小时日志清理。
+- **发版工具与安全封口**：新增 PC 本地网页发版台（`tools/release_ui.py` + `start_release_ui.bat`，支持直接选择 VS Code 项目目录、保留相对资源路径、Windows Hyper-V 端口自动避让）、CLI（`tools/release_script.py`）、跨端向量 `tests/sfb_v1_vector.json` 与 macOS 原生测试 `tests/native/sfb_crypto_test.m`；完成 `get-task-allow` 移除、受保护包禁看禁下、6000 端口默认仅本机。详见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。
 
 ### v26 透明模板 OpenCV 掩模匹配修复 + 控制台布局优化（2026-12-15，版本 `1.0.2-sfp31-masklayout20261215`）
 
