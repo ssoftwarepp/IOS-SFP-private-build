@@ -6,6 +6,7 @@
 #import <Security/Security.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pwd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -32,31 +33,91 @@ static NSError *SFBCloudError(SFBCloudErrorCode code, NSString *msg) {
                            userInfo:@{NSLocalizedDescriptionKey: msg ?: @"云更新错误"}];
 }
 
-static BOOL SFBWritePrivateData(NSString *path, NSData *data) {
-    if (!path.length || !data) return NO;
-    [[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
-                              withIntermediateDirectories:YES attributes:nil error:nil];
+static NSRecursiveLock *SFBCloudSyncLock(void) {
+    static NSRecursiveLock *lock = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        lock = [[NSRecursiveLock alloc] init];
+    });
+    return lock;
+}
+
+static BOOL SFBWriteAtomicFile(NSString *path, NSData *data, mode_t mode, NSError **error) {
+    if (!path.length || !data) {
+        if (error) *error = SFBCloudError(SFBCloudErrorIO, @"写入路径或内容为空");
+        return NO;
+    }
+    NSString *parent = [path stringByDeletingLastPathComponent];
+    if (parent.length > 0) {
+        [[NSFileManager defaultManager] createDirectoryAtPath:parent
+                                  withIntermediateDirectories:YES
+                                                   attributes:nil
+                                                        error:nil];
+    }
     NSString *tmp = [path stringByAppendingString:@".zxt_tmp"];
-    int fd = open(tmp.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0) return NO;
-    fchmod(fd, 0600);
+    int fd = open(tmp.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, mode);
+    if (fd < 0) {
+        int e = errno;
+        if (error) *error = SFBCloudError(SFBCloudErrorIO, [NSString stringWithFormat:@"创建临时文件失败 (%s)", strerror(e)]);
+        return NO;
+    }
+    fchmod(fd, mode);
     const uint8_t *p = (const uint8_t *)data.bytes;
     size_t left = data.length;
     BOOL ok = YES;
+    int lastErr = 0;
     while (left > 0) {
         ssize_t w = write(fd, p, left);
         if (w < 0 && errno == EINTR) continue;
-        if (w <= 0) { ok = NO; break; }
+        if (w <= 0) { lastErr = (w < 0) ? errno : EIO; ok = NO; break; }
         p += w;
         left -= (size_t)w;
     }
     close(fd);
     if (!ok || rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) != 0) {
+        int e = ok ? errno : lastErr;
         unlink(tmp.fileSystemRepresentation);
+        if (error) *error = SFBCloudError(SFBCloudErrorIO, [NSString stringWithFormat:@"写入文件失败 (%s)", strerror(e)]);
         return NO;
     }
-    chmod(path.fileSystemRepresentation, 0600);
+    chmod(path.fileSystemRepresentation, mode);
     return YES;
+}
+
+static BOOL SFBWritePrivateData(NSString *path, NSData *data) {
+    return SFBWriteAtomicFile(path, data, 0600, NULL);
+}
+
+static void SFBMakeBundleOwnedByMobile(NSString *bundlePath) {
+    if (!bundlePath.length) return;
+    uid_t mobileUid = 501;
+    gid_t mobileGid = 501;
+    struct passwd *pw = getpwnam("mobile");
+    if (pw) {
+        mobileUid = pw->pw_uid;
+        mobileGid = pw->pw_gid;
+    }
+    chown(bundlePath.fileSystemRepresentation, mobileUid, mobileGid);
+    chmod(bundlePath.fileSystemRepresentation, 0755);
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDirectoryEnumerator *it = [fm enumeratorAtPath:bundlePath];
+    NSString *rel = nil;
+    while ((rel = [it nextObject]) != nil) {
+        NSString *full = [bundlePath stringByAppendingPathComponent:rel];
+        NSString *last = rel.lastPathComponent;
+        if ([last isEqualToString:@".key.enc"]) {
+            // Keep offline sealed key readable only by root while allowing mobile to delete parent bundle.
+            chown(full.fileSystemRepresentation, 0, 0);
+            chmod(full.fileSystemRepresentation, 0600);
+            continue;
+        }
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:full isDirectory:&isDir]) {
+            chown(full.fileSystemRepresentation, mobileUid, mobileGid);
+            chmod(full.fileSystemRepresentation, isDir ? 0755 : 0644);
+        }
+    }
 }
 
 static BOOL SFBSaveCloudConfig(NSDictionary *cfg) {
@@ -407,13 +468,26 @@ static NSString *SFBServerBaseURL(NSDictionary *cfg, NSError **error) {
     return url;
 }
 
-static NSData *SFBHTTPRequest(NSDictionary *cfg,
-                              NSString *method,
-                              NSString *pathAndQuery,
-                              NSData *body,
-                              NSTimeInterval timeoutSec,
-                              NSInteger *outStatus,
-                              NSError **error) {
+static NSURLSession *SFBCreateCloudSession(NSDictionary *cfg, NSTimeInterval timeoutSec) {
+    NSTimeInterval t = timeoutSec > 0 ? timeoutSec : 15.0;
+    NSURLSessionConfiguration *sc = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    sc.timeoutIntervalForRequest = t;
+    sc.timeoutIntervalForResource = MAX(t * 2.0, 60.0);
+    sc.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    sc.HTTPMaximumConnectionsPerHost = 6;
+    NSString *caPath = [cfg[@"ca_cert_path"] isKindOfClass:[NSString class]] ? cfg[@"ca_cert_path"] : nil;
+    SFBPinnedSessionDelegate *del = [SFBPinnedSessionDelegate delegateWithCACertPath:caPath];
+    return [NSURLSession sessionWithConfiguration:sc delegate:del delegateQueue:nil];
+}
+
+static NSData *SFBHTTPRequestWithSession(NSDictionary *cfg,
+                                         NSURLSession *sharedSession,
+                                         NSString *method,
+                                         NSString *pathAndQuery,
+                                         NSData *body,
+                                         NSTimeInterval timeoutSec,
+                                         NSInteger *outStatus,
+                                         NSError **error) {
     if (outStatus) *outStatus = 0;
     NSString *base = SFBServerBaseURL(cfg, error);
     if (!base) return nil;
@@ -438,14 +512,8 @@ static NSData *SFBHTTPRequest(NSDictionary *cfg,
         [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
     }
 
-    NSURLSessionConfiguration *sc = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-    sc.timeoutIntervalForRequest = req.timeoutInterval;
-    sc.timeoutIntervalForResource = MAX(req.timeoutInterval * 2.0, 30.0);
-    sc.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-
-    NSString *caPath = [cfg[@"ca_cert_path"] isKindOfClass:[NSString class]] ? cfg[@"ca_cert_path"] : nil;
-    SFBPinnedSessionDelegate *del = [SFBPinnedSessionDelegate delegateWithCACertPath:caPath];
-    NSURLSession *session = [NSURLSession sessionWithConfiguration:sc delegate:del delegateQueue:nil];
+    BOOL ownSession = (sharedSession == nil);
+    NSURLSession *session = sharedSession ?: SFBCreateCloudSession(cfg, req.timeoutInterval);
 
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     __block NSData *respData = nil;
@@ -463,7 +531,9 @@ static NSData *SFBHTTPRequest(NSDictionary *cfg,
     }];
     [task resume];
     dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
-    [session finishTasksAndInvalidate];
+    if (ownSession) {
+        [session finishTasksAndInvalidate];
+    }
 
     if (outStatus) *outStatus = statusCode;
     if (netErr) {
@@ -471,6 +541,16 @@ static NSData *SFBHTTPRequest(NSDictionary *cfg,
         return nil;
     }
     return respData ?: [NSData data];
+}
+
+static NSData *SFBHTTPRequest(NSDictionary *cfg,
+                              NSString *method,
+                              NSString *pathAndQuery,
+                              NSData *body,
+                              NSTimeInterval timeoutSec,
+                              NSInteger *outStatus,
+                              NSError **error) {
+    return SFBHTTPRequestWithSession(cfg, nil, method, pathAndQuery, body, timeoutSec, outStatus, error);
 }
 
 NSDictionary *SFBBindPublicKey(BOOL forceReset, NSError **error) {
@@ -611,14 +691,15 @@ NSDictionary *SFBTrustAndPinServerCertificate(NSString *expectedSHA256, BOOL for
     };
 }
 
-static BOOL SFBDownloadBlobToFile(NSDictionary *cfg,
-                                  NSString *sha256,
-                                  NSString *destPath,
-                                  uint64_t expectedSize,
-                                  NSError **error) {
+static BOOL SFBDownloadBlobToFileWithSession(NSDictionary *cfg,
+                                             NSURLSession *sharedSession,
+                                             NSString *sha256,
+                                             NSString *destPath,
+                                             uint64_t expectedSize,
+                                             NSError **error) {
     NSInteger status = 0;
     NSString *path = [@"/api/updates/blobs/" stringByAppendingString:sha256];
-    NSData *data = SFBHTTPRequest(cfg, @"GET", path, nil, 60.0, &status, error);
+    NSData *data = SFBHTTPRequestWithSession(cfg, sharedSession, @"GET", path, nil, 60.0, &status, error);
     if (!data) return NO;
     if (status == 401 || status == 403) {
         if (error) *error = SFBCloudError(SFBCloudErrorAuth, @"下载失败：账号认证无效或已被停用");
@@ -636,12 +717,7 @@ static BOOL SFBDownloadBlobToFile(NSDictionary *cfg,
         if (error) *error = SFBCloudError(SFBCloudErrorIntegrity, @"下载文件 SHA-256 校验失败");
         return NO;
     }
-    NSError *writeErr = nil;
-    if (![data writeToFile:destPath options:NSDataWritingAtomic error:&writeErr]) {
-        if (error) *error = SFBCloudError(SFBCloudErrorIO, writeErr.localizedDescription ?: @"写入暂存文件失败");
-        return NO;
-    }
-    return YES;
+    return SFBWriteAtomicFile(destPath, data, 0644, error);
 }
 
 #pragma mark - Minimal Safe UI ZIP Extractor
@@ -798,8 +874,7 @@ static BOOL SFBExtractUIZip(NSData *zipData, NSString *destDir, NSArray<NSString
             if (error) *error = SFBCloudError(SFBCloudErrorIntegrity, @"ui.zip 使用了不支持的压缩方法");
             return NO;
         }
-        if (![outData writeToFile:[destDir stringByAppendingPathComponent:name] options:NSDataWritingAtomic error:nil]) {
-            if (error) *error = SFBCloudError(SFBCloudErrorIO, @"写入界面文件失败");
+        if (!SFBWriteAtomicFile([destDir stringByAppendingPathComponent:name], outData, 0644, error)) {
             return NO;
         }
         [extracted addObject:name];
@@ -810,13 +885,14 @@ static BOOL SFBExtractUIZip(NSData *zipData, NSString *destDir, NSArray<NSString
 
 #pragma mark - Unlock & Offline Key Resolution
 
-static NSMutableData *SFBFetchOnlineUnlockKey(NSDictionary *cfg,
-                                              NSString *scriptId,
-                                              NSString *channel,
-                                              NSInteger buildCode,
-                                              NSTimeInterval timeoutSec,
-                                              NSInteger *outHTTPStatus,
-                                              NSError **error) {
+static NSMutableData *SFBFetchOnlineUnlockKeyWithSession(NSDictionary *cfg,
+                                                         NSURLSession *sharedSession,
+                                                         NSString *scriptId,
+                                                         NSString *channel,
+                                                         NSInteger buildCode,
+                                                         NSTimeInterval timeoutSec,
+                                                         NSInteger *outHTTPStatus,
+                                                         NSError **error) {
     if (outHTTPStatus) *outHTTPStatus = 0;
     NSString *ch = channel.length ? channel : ([cfg[@"channel"] isKindOfClass:[NSString class]] && [cfg[@"channel"] length] ? cfg[@"channel"] : @"stable");
     NSDictionary *reqObj = @{
@@ -827,7 +903,7 @@ static NSMutableData *SFBFetchOnlineUnlockKey(NSDictionary *cfg,
     NSData *body = [NSJSONSerialization dataWithJSONObject:reqObj options:0 error:nil];
     NSString *path = [NSString stringWithFormat:@"/api/updates/scripts/%@/unlock", scriptId];
     NSInteger status = 0;
-    NSData *resp = SFBHTTPRequest(cfg, @"POST", path, body, timeoutSec, &status, error);
+    NSData *resp = SFBHTTPRequestWithSession(cfg, sharedSession, @"POST", path, body, timeoutSec, &status, error);
     if (outHTTPStatus) *outHTTPStatus = status;
     if (!resp) return nil;
 
@@ -853,6 +929,16 @@ static NSMutableData *SFBFetchOnlineUnlockKey(NSDictionary *cfg,
         return nil;
     }
     return [key mutableCopy];
+}
+
+static NSMutableData *SFBFetchOnlineUnlockKey(NSDictionary *cfg,
+                                              NSString *scriptId,
+                                              NSString *channel,
+                                              NSInteger buildCode,
+                                              NSTimeInterval timeoutSec,
+                                              NSInteger *outHTTPStatus,
+                                              NSError **error) {
+    return SFBFetchOnlineUnlockKeyWithSession(cfg, nil, scriptId, channel, buildCode, timeoutSec, outHTTPStatus, error);
 }
 
 NSMutableData *SFBResolveMasterKeyForBundle(NSString *bundlePath,
@@ -1096,82 +1182,94 @@ BOOL SFBStageUpdateForBundle(NSString *bundlePath,
         return NO;
     }
 
-    // 1. Download & verify payload.sfb
-    NSString *stagedPayload = [stagingDir stringByAppendingPathComponent:@"payload.sfb"];
-    if (!SFBDownloadBlobToFile(cfg, payloadSha, stagedPayload, payloadSize, error)) {
-        [fm removeItemAtPath:stagingDir error:nil];
-        return NO;
-    }
-    NSData *payloadData = [NSData dataWithContentsOfFile:stagedPayload];
-    NSError *sfbErr = nil;
-    SFBParsedContainer *parsed = SFBParseContainer(payloadData, &sfbErr);
-    if (!parsed || !SFBVerifyContainerSignature(payloadData, parsed, pubKey, &sfbErr)) {
-        [fm removeItemAtPath:stagingDir error:nil];
-        if (error) *error = SFBCloudError(SFBCloudErrorSignature, sfbErr.localizedDescription ?: @"新版本 payload.sfb 验签失败");
-        return NO;
-    }
-
-    // 1b. Pre-fetch & seal offline key for keyMode=1 so the new build works offline right away!
-    if (parsed.keyMode == 1) {
-        NSInteger unlockStatus = 0;
-        NSError *unlockErr = nil;
-        NSMutableData *newKey = SFBFetchOnlineUnlockKey(cfg, scriptId, channel, newBuild, 10.0, &unlockStatus, &unlockErr);
-        if (newKey) {
-            SFBSaveOfflineKeyToPath([stagingDir stringByAppendingPathComponent:@".key.enc"], scriptId, newBuild, newKey);
-            SFBZeroData(newKey);
-        }
-    }
-
-    // 2. Optional ui.zip (skip download if local manifest already has identical ui.sha256!)
-    NSDictionary *uiRef = [manifest[@"ui"] isKindOfClass:[NSDictionary class]] ? manifest[@"ui"] : nil;
-    NSString *localUISha = ([localManifest isKindOfClass:[NSDictionary class]] && [localManifest[@"ui"] isKindOfClass:[NSDictionary class]])
-        ? localManifest[@"ui"][@"sha256"] : nil;
-    if (uiRef) {
-        NSString *uiSha = [uiRef[@"sha256"] isKindOfClass:[NSString class]] ? uiRef[@"sha256"] : nil;
-        uint64_t uiSize = [uiRef[@"size"] unsignedLongLongValue];
-        if (uiSha.length != 64 || uiSize == 0) {
-            [fm removeItemAtPath:stagingDir error:nil];
-            if (error) *error = SFBCloudError(SFBCloudErrorIntegrity, @"清单 ui 信息无效");
-            return NO;
-        }
-        if (![uiSha isEqualToString:localUISha]) {
-            NSString *stagedUIZip = [stagingDir stringByAppendingPathComponent:@"ui.zip"];
-            if (!SFBDownloadBlobToFile(cfg, uiSha, stagedUIZip, uiSize, error)) {
-                [fm removeItemAtPath:stagingDir error:nil];
-                return NO;
-            }
-            NSData *uiZipData = [NSData dataWithContentsOfFile:stagedUIZip];
-            if (!SFBExtractUIZip(uiZipData, stagingUI, NULL, error)) {
-                [fm removeItemAtPath:stagingDir error:nil];
-                return NO;
-            }
-            [fm removeItemAtPath:stagedUIZip error:nil];
-        }
-    }
-
-    // 3. Incremental assets download (preserves safe relative paths like assets/tslj.png & config.json)
+    // Reuse one HTTP/2 NSURLSession across payload + unlock + ui + all asset blobs (1 TLS handshake instead of 75+).
+    NSURLSession *dlSession = SFBCreateCloudSession(cfg, 60.0);
     NSUInteger downloadedAssets = 0;
-    for (NSDictionary *a in assets) {
-        NSString *name = a[@"name"];
-        NSString *sha = a[@"sha256"];
-        uint64_t sz = [a[@"size"] unsignedLongLongValue];
-        NSString *livePath = [bundlePath stringByAppendingPathComponent:name];
-        NSString *localSha = SFBSHA256HexOfFile(livePath, NULL);
-        if ([localSha isEqualToString:sha]) continue;
-        NSString *stagedPath = [stagingAssets stringByAppendingPathComponent:name];
-        [fm createDirectoryAtPath:[stagedPath stringByDeletingLastPathComponent]
-      withIntermediateDirectories:YES attributes:nil error:nil];
-        if (!SFBDownloadBlobToFile(cfg, sha, stagedPath, sz, error)) {
+    BOOL stageOK = NO;
+    @try {
+        // 1. Download & verify payload.sfb
+        NSString *stagedPayload = [stagingDir stringByAppendingPathComponent:@"payload.sfb"];
+        if (!SFBDownloadBlobToFileWithSession(cfg, dlSession, payloadSha, stagedPayload, payloadSize, error)) {
             [fm removeItemAtPath:stagingDir error:nil];
             return NO;
         }
-        downloadedAssets++;
-    }
+        NSData *payloadData = [NSData dataWithContentsOfFile:stagedPayload];
+        NSError *sfbErr = nil;
+        SFBParsedContainer *parsed = SFBParseContainer(payloadData, &sfbErr);
+        if (!parsed || !SFBVerifyContainerSignature(payloadData, parsed, pubKey, &sfbErr)) {
+            [fm removeItemAtPath:stagingDir error:nil];
+            if (error) *error = SFBCloudError(SFBCloudErrorSignature, sfbErr.localizedDescription ?: @"新版本 payload.sfb 验签失败");
+            return NO;
+        }
 
-    // 4. Write staged manifest + sig + ready marker
-    [manifestBytes writeToFile:[stagingDir stringByAppendingPathComponent:@"manifest.json"] options:NSDataWritingAtomic error:nil];
-    [[manifestSigB64 dataUsingEncoding:NSUTF8StringEncoding]
-        writeToFile:[stagingDir stringByAppendingPathComponent:@"manifest.sig"] options:NSDataWritingAtomic error:nil];
+        // 1b. Pre-fetch & seal offline key for keyMode=1 so the new build works offline right away!
+        if (parsed.keyMode == 1) {
+            NSInteger unlockStatus = 0;
+            NSError *unlockErr = nil;
+            NSMutableData *newKey = SFBFetchOnlineUnlockKeyWithSession(cfg, dlSession, scriptId, channel, newBuild, 15.0, &unlockStatus, &unlockErr);
+            if (newKey) {
+                SFBSaveOfflineKeyToPath([stagingDir stringByAppendingPathComponent:@".key.enc"], scriptId, newBuild, newKey);
+                SFBZeroData(newKey);
+            }
+        }
+
+        // 2. Optional ui.zip (skip download if local manifest already has identical ui.sha256!)
+        NSDictionary *uiRef = [manifest[@"ui"] isKindOfClass:[NSDictionary class]] ? manifest[@"ui"] : nil;
+        NSString *localUISha = ([localManifest isKindOfClass:[NSDictionary class]] && [localManifest[@"ui"] isKindOfClass:[NSDictionary class]])
+            ? localManifest[@"ui"][@"sha256"] : nil;
+        if (uiRef) {
+            NSString *uiSha = [uiRef[@"sha256"] isKindOfClass:[NSString class]] ? uiRef[@"sha256"] : nil;
+            uint64_t uiSize = [uiRef[@"size"] unsignedLongLongValue];
+            if (uiSha.length != 64 || uiSize == 0) {
+                [fm removeItemAtPath:stagingDir error:nil];
+                if (error) *error = SFBCloudError(SFBCloudErrorIntegrity, @"清单 ui 信息无效");
+                return NO;
+            }
+            if (![uiSha isEqualToString:localUISha]) {
+                NSString *stagedUIZip = [stagingDir stringByAppendingPathComponent:@"ui.zip"];
+                if (!SFBDownloadBlobToFileWithSession(cfg, dlSession, uiSha, stagedUIZip, uiSize, error)) {
+                    [fm removeItemAtPath:stagingDir error:nil];
+                    return NO;
+                }
+                NSData *uiZipData = [NSData dataWithContentsOfFile:stagedUIZip];
+                if (!SFBExtractUIZip(uiZipData, stagingUI, NULL, error)) {
+                    [fm removeItemAtPath:stagingDir error:nil];
+                    return NO;
+                }
+                [fm removeItemAtPath:stagedUIZip error:nil];
+            }
+        }
+
+        // 3. Incremental assets download (preserves safe relative paths like assets/tslj.png & config.json)
+        for (NSDictionary *a in assets) {
+            NSString *name = a[@"name"];
+            NSString *sha = a[@"sha256"];
+            uint64_t sz = [a[@"size"] unsignedLongLongValue];
+            NSString *livePath = [bundlePath stringByAppendingPathComponent:name];
+            NSString *localSha = SFBSHA256HexOfFile(livePath, NULL);
+            if ([localSha isEqualToString:sha]) continue;
+            NSString *stagedPath = [stagingAssets stringByAppendingPathComponent:name];
+            [fm createDirectoryAtPath:[stagedPath stringByDeletingLastPathComponent]
+          withIntermediateDirectories:YES attributes:nil error:nil];
+            if (!SFBDownloadBlobToFileWithSession(cfg, dlSession, sha, stagedPath, sz, error)) {
+                [fm removeItemAtPath:stagingDir error:nil];
+                return NO;
+            }
+            downloadedAssets++;
+        }
+
+        // 4. Write staged manifest + sig + ready marker (POSIX atomic writes, never NSDataWritingAtomic)
+        if (!SFBWriteAtomicFile([stagingDir stringByAppendingPathComponent:@"manifest.json"], manifestBytes, 0644, error) ||
+            !SFBWriteAtomicFile([stagingDir stringByAppendingPathComponent:@"manifest.sig"],
+                                [manifestSigB64 dataUsingEncoding:NSUTF8StringEncoding], 0644, error)) {
+            [fm removeItemAtPath:stagingDir error:nil];
+            return NO;
+        }
+        stageOK = YES;
+    } @finally {
+        [dlSession finishTasksAndInvalidate];
+    }
+    if (!stageOK) return NO;
 
     NSDictionary *readyInfo = @{
         @"script_id": scriptId,
@@ -1184,7 +1282,7 @@ BOOL SFBStageUpdateForBundle(NSString *bundlePath,
         @"staged_at": @((long long)[[NSDate date] timeIntervalSince1970]),
     };
     NSData *readyBytes = [NSJSONSerialization dataWithJSONObject:readyInfo options:0 error:nil];
-    [readyBytes writeToFile:readyPath options:NSDataWritingAtomic error:nil];
+    SFBWriteAtomicFile(readyPath, readyBytes, 0644, NULL);
 
     if (outResult) {
         NSMutableDictionary *r = [readyInfo mutableCopy];
@@ -1278,7 +1376,7 @@ BOOL SFBCommitStagedUpdate(NSString *bundlePath,
                 NSData *legacyData = [NSData dataWithContentsOfFile:legacySettings];
                 id parsedLegacy = legacyData ? [NSJSONSerialization JSONObjectWithData:legacyData options:0 error:nil] : nil;
                 if ([parsedLegacy isKindOfClass:[NSDictionary class]]) {
-                    [legacyData writeToFile:targetSettingsPath options:NSDataWritingAtomic error:nil];
+                    SFBWriteAtomicFile(targetSettingsPath, legacyData, 0644, NULL);
                     break;
                 }
             }
@@ -1326,7 +1424,7 @@ BOOL SFBCommitStagedUpdate(NSString *bundlePath,
                                                                    format:NSPropertyListXMLFormat_v1_0
                                                                   options:0
                                                                     error:nil];
-    [plistData writeToFile:infoPath options:NSDataWritingAtomic error:nil];
+    SFBWriteAtomicFile(infoPath, plistData, 0644, NULL);
 
     // 5. Write pending verification marker for crash auto-rollback.
     if (localBuild > 0) {
@@ -1338,11 +1436,12 @@ BOOL SFBCommitStagedUpdate(NSString *bundlePath,
             @"fail_count": @0,
         };
         NSData *pvData = [NSJSONSerialization dataWithJSONObject:pv options:0 error:nil];
-        [pvData writeToFile:[bundlePath stringByAppendingPathComponent:@".pending_verify.json"] options:NSDataWritingAtomic error:nil];
+        SFBWriteAtomicFile([bundlePath stringByAppendingPathComponent:@".pending_verify.json"], pvData, 0644, NULL);
     }
 
     [fm removeItemAtPath:readyPath error:nil];
     [fm removeItemAtPath:stagingDir error:nil];
+    SFBMakeBundleOwnedByMobile(bundlePath);
 
     if (outResult) {
         *outResult = @{
@@ -1362,25 +1461,31 @@ BOOL SFBCheckAndUpdateBundle(NSString *bundlePath,
                              BOOL allowOfflineFallback,
                              NSDictionary **outResult,
                              NSError **error) {
-    // First commit any previously staged update if present.
-    NSString *readyPath = [bundlePath stringByAppendingPathComponent:@".update_ready"];
-    if ([[NSFileManager defaultManager] fileExistsAtPath:readyPath]) {
-        NSDictionary *commitRes = nil;
-        if (SFBCommitStagedUpdate(bundlePath, &commitRes, nil)) {
-            if (outResult) *outResult = commitRes;
-            return YES;
+    NSRecursiveLock *lock = SFBCloudSyncLock();
+    [lock lock];
+    @try {
+        // First commit any previously staged update if present.
+        NSString *readyPath = [bundlePath stringByAppendingPathComponent:@".update_ready"];
+        if ([[NSFileManager defaultManager] fileExistsAtPath:readyPath]) {
+            NSDictionary *commitRes = nil;
+            if (SFBCommitStagedUpdate(bundlePath, &commitRes, nil)) {
+                if (outResult) *outResult = commitRes;
+                return YES;
+            }
         }
-    }
 
-    NSDictionary *stageRes = nil;
-    if (!SFBStageUpdateForBundle(bundlePath, timeoutSec, allowOfflineFallback, &stageRes, error)) {
-        return NO;
+        NSDictionary *stageRes = nil;
+        if (!SFBStageUpdateForBundle(bundlePath, timeoutSec, allowOfflineFallback, &stageRes, error)) {
+            return NO;
+        }
+        if ([stageRes[@"staged"] boolValue]) {
+            return SFBCommitStagedUpdate(bundlePath, outResult, error);
+        }
+        if (outResult) *outResult = stageRes;
+        return YES;
+    } @finally {
+        [lock unlock];
     }
-    if ([stageRes[@"staged"] boolValue]) {
-        return SFBCommitStagedUpdate(bundlePath, outResult, error);
-    }
-    if (outResult) *outResult = stageRes;
-    return YES;
 }
 
 BOOL SFBRecordRunOutcomeAndMaybeRollback(NSString *bundlePath,
@@ -1408,7 +1513,7 @@ BOOL SFBRecordRunOutcomeAndMaybeRollback(NSString *bundlePath,
     if (fails < 2) {
         pv[@"fail_count"] = @(fails);
         NSData *updated = [NSJSONSerialization dataWithJSONObject:pv options:0 error:nil];
-        [updated writeToFile:pvPath options:NSDataWritingAtomic error:nil];
+        SFBWriteAtomicFile(pvPath, updated, 0644, NULL);
         return NO;
     }
 
@@ -1424,8 +1529,8 @@ BOOL SFBRecordRunOutcomeAndMaybeRollback(NSString *bundlePath,
             SFBCopyReplaceFile(src, [bundlePath stringByAppendingPathComponent:fname]);
         }
     }
-    chmod([bundlePath stringByAppendingPathComponent:@".key.enc"].fileSystemRepresentation, 0600);
     [fm removeItemAtPath:pvPath error:nil];
+    SFBMakeBundleOwnedByMobile(bundlePath);
 
     if (outRollbackMessage) {
         *outRollbackMessage = [NSString stringWithFormat:@"v%@ 启动异常，已自动回退到 v%@",
@@ -1506,44 +1611,84 @@ NSDictionary *SFBHandleCloudSyncRequest(NSDictionary *request) {
             : ([cfg[@"channel"] isKindOfClass:[NSString class]] && [cfg[@"channel"] length] ? cfg[@"channel"] : @"stable");
         if (scriptId.length == 0) return @{@"ok": @NO, @"error": @"缺少 script_id"};
 
-        NSString *bundlePath = [kScriptsRoot stringByAppendingPathComponent:SFBSanitizeBundleDirName(name, scriptId)];
-        NSFileManager *fm = [NSFileManager defaultManager];
-        [fm createDirectoryAtPath:bundlePath withIntermediateDirectories:YES attributes:nil error:nil];
+        NSRecursiveLock *lock = SFBCloudSyncLock();
+        [lock lock];
+        @try {
+            NSString *bundlePath = [kScriptsRoot stringByAppendingPathComponent:SFBSanitizeBundleDirName(name, scriptId)];
+            NSFileManager *fm = [NSFileManager defaultManager];
+            BOOL existedBefore = [fm fileExistsAtPath:bundlePath];
+            [fm createDirectoryAtPath:bundlePath withIntermediateDirectories:YES attributes:nil error:nil];
 
-        NSString *infoPath = [bundlePath stringByAppendingPathComponent:@"info.plist"];
-        if (![fm fileExistsAtPath:infoPath]) {
-            NSDictionary *seed = @{
-                @"Entry": @"payload.sfb",
-                @"Protected": @YES,
-                @"ScriptId": scriptId,
-                @"Version": @"0.0.0",
-                @"BuildCode": @0,
-                @"Channel": channel,
-            };
-            NSData *plist = [NSPropertyListSerialization dataWithPropertyList:seed format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
-            [plist writeToFile:infoPath options:NSDataWritingAtomic error:nil];
-        }
-
-        NSDictionary *res = nil;
-        if (!SFBCheckAndUpdateBundle(bundlePath, 20.0, NO, &res, &err)) {
-            if (![fm fileExistsAtPath:[bundlePath stringByAppendingPathComponent:@"payload.sfb"]]) {
-                [fm removeItemAtPath:bundlePath error:nil];
+            NSString *infoPath = [bundlePath stringByAppendingPathComponent:@"info.plist"];
+            if (![fm fileExistsAtPath:infoPath]) {
+                NSDictionary *seed = @{
+                    @"Entry": @"payload.sfb",
+                    @"Protected": @YES,
+                    @"ScriptId": scriptId,
+                    @"Version": @"0.0.0",
+                    @"BuildCode": @0,
+                    @"Channel": channel,
+                };
+                NSData *plist = [NSPropertyListSerialization dataWithPropertyList:seed format:NSPropertyListXMLFormat_v1_0 options:0 error:nil];
+                SFBWriteAtomicFile(infoPath, plist, 0644, NULL);
             }
-            return @{@"ok": @NO, @"error": err.localizedDescription ?: @"安装失败"};
+
+            NSDictionary *res = nil;
+            if (!SFBCheckAndUpdateBundle(bundlePath, 20.0, NO, &res, &err)) {
+                if (!existedBefore && ![fm fileExistsAtPath:[bundlePath stringByAppendingPathComponent:@"payload.sfb"]]) {
+                    [fm removeItemAtPath:bundlePath error:nil];
+                }
+                return @{@"ok": @NO, @"error": err.localizedDescription ?: @"安装失败"};
+            }
+            SFBMakeBundleOwnedByMobile(bundlePath);
+            NSMutableDictionary *out = [res mutableCopy] ?: [NSMutableDictionary dictionary];
+            out[@"bundle_path"] = bundlePath;
+            return out;
+        } @finally {
+            [lock unlock];
         }
-        NSMutableDictionary *out = [res mutableCopy] ?: [NSMutableDictionary dictionary];
-        out[@"bundle_path"] = bundlePath;
-        return out;
     }
 
     if ([action isEqualToString:@"update"]) {
         NSString *bundlePath = [request[@"bundle_path"] isKindOfClass:[NSString class]] ? request[@"bundle_path"] : @"";
         if (bundlePath.length == 0) return @{@"ok": @NO, @"error": @"缺少 bundle_path"};
-        NSDictionary *res = nil;
-        if (!SFBCheckAndUpdateBundle(bundlePath, 20.0, NO, &res, &err)) {
-            return @{@"ok": @NO, @"error": err.localizedDescription ?: @"更新失败"};
+        NSRecursiveLock *lock = SFBCloudSyncLock();
+        [lock lock];
+        @try {
+            NSDictionary *res = nil;
+            if (!SFBCheckAndUpdateBundle(bundlePath, 20.0, NO, &res, &err)) {
+                return @{@"ok": @NO, @"error": err.localizedDescription ?: @"更新失败"};
+            }
+            SFBMakeBundleOwnedByMobile(bundlePath);
+            return res ?: @{@"ok": @YES, @"updated": @NO};
+        } @finally {
+            [lock unlock];
         }
-        return res ?: @{@"ok": @YES, @"updated": @NO};
+    }
+
+    if ([action isEqualToString:@"delete"]) {
+        NSString *rawPath = [request[@"bundle_path"] isKindOfClass:[NSString class]] ? request[@"bundle_path"] : @"";
+        NSString *stdRoot = [kScriptsRoot stringByStandardizingPath];
+        NSString *stdTarget = [rawPath stringByStandardizingPath];
+        NSString *prefix = [stdRoot stringByAppendingString:@"/"];
+        if (stdTarget.length == 0 || ![stdTarget hasPrefix:prefix] || [stdTarget isEqualToString:stdRoot]) {
+            return @{@"ok": @NO, @"error": @"拒绝删除脚本目录之外的路径"};
+        }
+        NSRecursiveLock *lock = SFBCloudSyncLock();
+        [lock lock];
+        @try {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            if (![fm fileExistsAtPath:stdTarget]) {
+                return @{@"ok": @YES, @"deleted": @NO};
+            }
+            NSError *rmErr = nil;
+            if (![fm removeItemAtPath:stdTarget error:&rmErr]) {
+                return @{@"ok": @NO, @"error": rmErr.localizedDescription ?: @"删除失败"};
+            }
+            return @{@"ok": @YES, @"deleted": @YES};
+        } @finally {
+            [lock unlock];
+        }
     }
 
     if ([action isEqualToString:@"check_platform"]) {

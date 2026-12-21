@@ -23,11 +23,12 @@ BOOL zxScriptHasSettings(NSString *bundlePath) {
         [[NSFileManager defaultManager] fileExistsAtPath:[bundlePath stringByAppendingPathComponent:@"index.html"]];
 }
 
-@interface ZXScriptSettingsController : UIViewController <WKScriptMessageHandler, WKNavigationDelegate>
+@interface ZXScriptSettingsController : UIViewController <WKScriptMessageHandler, WKNavigationDelegate, UIAdaptivePresentationControllerDelegate>
 @property (nonatomic, copy) NSString *bundlePath;
 @property (nonatomic, copy) void (^completion)(BOOL);
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, assign) BOOL runAfterSave;
+@property (nonatomic, assign) BOOL finished;
 @end
 
 @implementation ZXScriptSettingsController
@@ -101,22 +102,33 @@ BOOL zxScriptHasSettings(NSString *bundlePath) {
     [self finish:YES];
 }
 
-- (void)finish:(BOOL)saved {
+- (void)cleanupWindowWithSaved:(BOOL)saved {
+    if (self.finished) return;
+    self.finished = YES;
     [self.webView.configuration.userContentController removeScriptMessageHandlerForName:@"iosSfpSettings"];
     self.webView.navigationDelegate = nil;
     void (^done)(BOOL) = self.completion;
     self.completion = nil;
+    if (zxSettingsWindow) {
+        zxSettingsWindow.hidden = YES;
+        zxSettingsWindow.rootViewController = nil;
+        zxSettingsWindow = nil;
+    }
+    [zxPreviousKeyWindow makeKeyWindow];
+    zxPreviousKeyWindow = nil;
+    zxSettingsPresenter = nil;
+    @synchronized(NSFileManager.defaultManager) { zxSettingsOpening = NO; }
+    if (done) done(saved);
+}
+
+- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
+    [self cleanupWindowWithSaved:NO];
+}
+
+- (void)finish:(BOOL)saved {
+    if (self.finished) return;
     [self.navigationController dismissViewControllerAnimated:YES completion:^{
-        if (zxSettingsWindow) {
-            zxSettingsWindow.hidden = YES;
-            zxSettingsWindow.rootViewController = nil;
-            zxSettingsWindow = nil;
-        }
-        [zxPreviousKeyWindow makeKeyWindow];
-        zxPreviousKeyWindow = nil;
-        zxSettingsPresenter = nil;
-        @synchronized(NSFileManager.defaultManager) { zxSettingsOpening = NO; }
-        if (done) done(saved);
+        [self cleanupWindowWithSaved:saved];
     }];
 }
 @end
@@ -129,12 +141,14 @@ void zxPresentScriptSettings(NSString *bundlePath, BOOL runAfterSave, void (^com
         page.runAfterSave = runAfterSave;
         page.completion = completion;
         UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:page];
+        navigation.presentationController.delegate = page;
         UIWindowScene *scene = (UIWindowScene *)[UIApplication.sharedApplication.connectedScenes anyObject];
         zxSettingsWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
         zxSettingsWindow.frame = UIScreen.mainScreen.bounds;
         zxSettingsWindow.windowLevel = UIWindowLevelAlert + 2;
+        zxSettingsWindow.backgroundColor = UIColor.clearColor;
         zxSettingsWindow.rootViewController = [[UIViewController alloc] init];
-        zxSettingsWindow.rootViewController.view.backgroundColor = UIColor.systemBackgroundColor;
+        zxSettingsWindow.rootViewController.view.backgroundColor = UIColor.clearColor;
         zxSettingsPresenter = navigation;
         zxPreviousKeyWindow = UIApplication.sharedApplication.keyWindow;
         [zxSettingsWindow makeKeyAndVisible];

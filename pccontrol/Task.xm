@@ -1126,7 +1126,7 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 zxReplyJSON(@{@"ok": @NO, @"error": @"zxtouch-runner 未连接"}, writeStreamRef);
                 return;
             }
-            NSDictionary *result = zxRunnerCloudSync(request, 65.0);
+            NSDictionary *result = zxRunnerCloudSync(request, 180.0);
             zxReplyJSON(result, writeStreamRef);
         }
     }

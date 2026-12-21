@@ -94,7 +94,7 @@ static inline void ZXCloudSyncPerform(NSDictionary *request, void (^completion)(
             if (s < 0) {
                 result = @{@"ok": @NO, @"error": @"无法创建本机连接"};
             } else {
-                struct timeval tv = {65, 0};
+                struct timeval tv = {180, 0};
                 setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
                 setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
                 struct sockaddr_in addr;
