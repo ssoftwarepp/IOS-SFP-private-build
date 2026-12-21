@@ -19,8 +19,9 @@ BOOL zxReserveScriptSettings(void) {
 }
 
 BOOL zxScriptHasSettings(NSString *bundlePath) {
-    return [bundlePath.pathExtension.lowercaseString isEqualToString:@"bdl"] &&
-        [[NSFileManager defaultManager] fileExistsAtPath:[bundlePath stringByAppendingPathComponent:@"index.html"]];
+    NSString *std = [bundlePath stringByStandardizingPath];
+    return [std.pathExtension.lowercaseString isEqualToString:@"bdl"] &&
+        [[NSFileManager defaultManager] fileExistsAtPath:[std stringByAppendingPathComponent:@"index.html"]];
 }
 
 @interface ZXScriptSettingsController : UIViewController <WKScriptMessageHandler, WKNavigationDelegate>
@@ -48,9 +49,10 @@ BOOL zxScriptHasSettings(NSString *bundlePath) {
         [self.webView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [self.webView.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]
     ]];
-    NSString *html = [self.bundlePath stringByAppendingPathComponent:@"index.html"];
+    NSString *stdBundle = [self.bundlePath stringByStandardizingPath];
+    NSString *html = [stdBundle stringByAppendingPathComponent:@"index.html"];
     [self.webView loadFileURL:[NSURL fileURLWithPath:html]
-        allowingReadAccessToURL:[NSURL fileURLWithPath:self.bundlePath isDirectory:YES]];
+        allowingReadAccessToURL:[NSURL fileURLWithPath:stdBundle isDirectory:YES]];
 }
 
 - (void)viewDidLoad {
@@ -88,6 +90,14 @@ BOOL zxScriptHasSettings(NSString *bundlePath) {
     NSString *script = [NSString stringWithFormat:@"window.dispatchEvent(new CustomEvent('ios-sfp-settings', {detail: %@}));", literal];
     [webView evaluateJavaScript:script completionHandler:nil];
     self.navigationItem.rightBarButtonItem.enabled = YES;
+}
+
+- (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self showError:[NSString stringWithFormat:@"加载设置页失败：%@", error.localizedDescription ?: @"未知错误"]];
+}
+
+- (void)webView:(WKWebView *)webView didFailNavigation:(WKNavigation *)navigation withError:(NSError *)error {
+    [self showError:[NSString stringWithFormat:@"渲染设置页失败：%@", error.localizedDescription ?: @"未知错误"]];
 }
 
 - (void)userContentController:(WKUserContentController *)controller didReceiveScriptMessage:(WKScriptMessage *)message {
@@ -140,14 +150,15 @@ static UIWindowScene *zxActiveWindowScene(void) {
 }
 
 void zxPresentScriptSettings(NSString *bundlePath, BOOL runAfterSave, void (^completion)(BOOL saved)) {
-    if (!zxScriptHasSettings(bundlePath)) {
+    NSString *stdPath = [bundlePath stringByStandardizingPath];
+    if (!zxScriptHasSettings(stdPath)) {
         @synchronized(NSFileManager.defaultManager) { zxSettingsOpening = NO; }
         if (completion) completion(NO);
         return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
         ZXScriptSettingsController *page = [[ZXScriptSettingsController alloc] init];
-        page.bundlePath = bundlePath;
+        page.bundlePath = stdPath;
         page.runAfterSave = runAfterSave;
         page.completion = completion;
         UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:page];

@@ -16,21 +16,24 @@ static NSString *const ZXPlaySettingsFilePath = @"/var/mobile/Library/ZXTouch/co
 
 static inline BOOL ZXDaemonModeForBundle(NSString *bundlePath) {
     if (![bundlePath isKindOfClass:[NSString class]] || bundlePath.length == 0) return NO;
+    NSString *std = [bundlePath stringByStandardizingPath];
     NSDictionary *cfg = [NSDictionary dictionaryWithContentsOfFile:ZXPlaySettingsFilePath];
     NSDictionary *ind = [cfg isKindOfClass:[NSDictionary class]] ? cfg[@"individual_configs"] : nil;
-    NSDictionary *entry = [ind isKindOfClass:[NSDictionary class]] ? ind[bundlePath] : nil;
+    NSDictionary *entry = [ind isKindOfClass:[NSDictionary class]] ? (ind[std] ?: ind[bundlePath]) : nil;
     return [entry isKindOfClass:[NSDictionary class]] && [entry[@"daemon_mode"] boolValue];
 }
 
 static inline BOOL ZXSetDaemonModeForBundle(NSString *bundlePath, BOOL enabled) {
     if (![bundlePath isKindOfClass:[NSString class]] || bundlePath.length == 0) return NO;
+    NSString *std = [bundlePath stringByStandardizingPath];
     NSMutableDictionary *cfg = [[NSDictionary dictionaryWithContentsOfFile:ZXPlaySettingsFilePath] mutableCopy] ?: [NSMutableDictionary dictionary];
     NSMutableDictionary *ind = [cfg[@"individual_configs"] isKindOfClass:[NSDictionary class]]
         ? [cfg[@"individual_configs"] mutableCopy] : [NSMutableDictionary dictionary];
-    NSMutableDictionary *entry = [ind[bundlePath] isKindOfClass:[NSDictionary class]]
-        ? [ind[bundlePath] mutableCopy] : [NSMutableDictionary dictionary];
+    NSMutableDictionary *entry = [(ind[std] ?: ind[bundlePath]) isKindOfClass:[NSDictionary class]]
+        ? [(ind[std] ?: ind[bundlePath]) mutableCopy] : [NSMutableDictionary dictionary];
     entry[@"daemon_mode"] = @(enabled);
-    ind[bundlePath] = entry;
+    if (![bundlePath isEqualToString:std]) [ind removeObjectForKey:bundlePath];
+    ind[std] = entry;
     cfg[@"individual_configs"] = ind;
     return [cfg writeToFile:ZXPlaySettingsFilePath atomically:YES];
 }

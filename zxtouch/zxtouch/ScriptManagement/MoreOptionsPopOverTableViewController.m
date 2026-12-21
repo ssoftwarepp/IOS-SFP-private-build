@@ -11,6 +11,7 @@
 #import "PlaySettingsViewController.h"
 #import "PlaySettingsNavigationController.h"
 #import "Socket.h"
+#import "../CloudUpdateHelper.h"
 
 @interface MoreOptionsPopOverTableViewController ()
 {
@@ -148,11 +149,47 @@
     }
 }
 
+- (void)deleteItem:(id)sender {
+    if (!self->currentFolder.length) return;
+    NSString *stdPath = [self->currentFolder stringByStandardizingPath];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"提示"
+                                                                   message:[NSString stringWithFormat:@"确定删除「%@」吗？", stdPath.lastPathComponent]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertAction *ok = [UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        NSError *err = nil;
+        if ([[NSFileManager defaultManager] removeItemAtPath:stdPath error:&err]) {
+            ZXSetDaemonModeForBundle(stdPath, NO);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self->upperLevel refreshTable];
+                [self dismissViewControllerAnimated:YES completion:nil];
+            });
+            return;
+        }
+        ZXCloudSyncPerform(@{@"action": @"delete", @"bundle_path": stdPath}, ^(NSDictionary *res) {
+            if ([res[@"ok"] boolValue]) {
+                ZXSetDaemonModeForBundle(stdPath, NO);
+                [self->upperLevel refreshTable];
+                [self dismissViewControllerAnimated:YES completion:nil];
+            } else {
+                NSString *msg = res[@"error"] ?: err.localizedDescription ?: @"未知错误";
+                [Util showAlertBoxWithOneOption:self
+                                          title:@"错误"
+                                        message:[NSString stringWithFormat:@"删除失败：%@", msg]
+                                   buttonString:@"确定"];
+            }
+        });
+    }];
+    UIAlertAction *cancel = [UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil];
+    [alert addAction:cancel];
+    [alert addAction:ok];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (id)initWithFolderPath:(NSString *)path
 {
     self = [super initWithNibName:@"MoreOptionsPopOverTableViewController" bundle:nil];
     if (self) {
-        currentFolder = path;
+        currentFolder = [path stringByStandardizingPath];
     }
     return self;
 }
@@ -178,11 +215,11 @@
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if ([[currentFolder pathExtension] isEqualToString:@"bdl"])
     {
-        return [[NSFileManager defaultManager] fileExistsAtPath:[currentFolder stringByAppendingPathComponent:@"index.html"]] ? 3 : 2;
+        return [[NSFileManager defaultManager] fileExistsAtPath:[currentFolder stringByAppendingPathComponent:@"index.html"]] ? 4 : 3;
     }
     else
     {
-        return 1;
+        return 2;
     }
 }
 
@@ -199,6 +236,12 @@
         cell = [[TableViewCellWithSingleButton alloc]initWithStyle:UITableViewCellStyleDefault reuseIdentifier:cellID];
     }
     cell.button.titleLabel.font = [UIFont systemFontOfSize:21];
+    [cell.button removeTarget:nil action:NULL forControlEvents:UIControlEventAllEvents];
+    [cell.button setTitleColor:UIColor.systemBlueColor forState:UIControlStateNormal];
+
+    BOOL isBdl = [[currentFolder pathExtension] isEqualToString:@"bdl"];
+    BOOL hasSettings = isBdl && [[NSFileManager defaultManager] fileExistsAtPath:[currentFolder stringByAppendingPathComponent:@"index.html"]];
+    NSInteger deleteRow = isBdl ? (hasSettings ? 3 : 2) : 1;
 
     if (indexPath.row == 0)
     {
@@ -208,7 +251,7 @@
               action:@selector(changeName:)
               forControlEvents:UIControlEventTouchUpInside];
     }
-    else if (indexPath.row == 1)
+    else if (isBdl && indexPath.row == 1)
     {
         [cell setButtonText:NSLocalizedString(@"playSettings", nil)];
         
@@ -216,10 +259,16 @@
               action:@selector(changePlaySetting:)
               forControlEvents:UIControlEventTouchUpInside];
     }
-    
-    if (indexPath.row == 2) {
+    else if (hasSettings && indexPath.row == 2)
+    {
         [cell setButtonText:@"脚本设置"];
         [cell.button addTarget:self action:@selector(openScriptSettings:) forControlEvents:UIControlEventTouchUpInside];
+    }
+    else if (indexPath.row == deleteRow)
+    {
+        [cell setButtonText:@"删除脚本"];
+        [cell.button setTitleColor:UIColor.systemRedColor forState:UIControlStateNormal];
+        [cell.button addTarget:self action:@selector(deleteItem:) forControlEvents:UIControlEventTouchUpInside];
     }
     return cell;
 }

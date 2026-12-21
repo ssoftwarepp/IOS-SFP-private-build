@@ -208,11 +208,12 @@ NSString *SFBResolvePythonModulePath(void) {
 
 BOOL SFBIsDaemonModeEnabledForBundle(NSString *bundlePath) {
     if (bundlePath.length == 0) return NO;
+    NSString *std = [bundlePath stringByStandardizingPath];
     NSDictionary *cfg = [NSDictionary dictionaryWithContentsOfFile:kScriptPlayConfigPath];
     if (![cfg isKindOfClass:[NSDictionary class]]) return NO;
     NSDictionary *individual = cfg[@"individual_configs"];
     if (![individual isKindOfClass:[NSDictionary class]]) return NO;
-    NSDictionary *entry = individual[bundlePath];
+    NSDictionary *entry = individual[std] ?: individual[bundlePath];
     return [entry isKindOfClass:[NSDictionary class]] && [entry[@"daemon_mode"] boolValue];
 }
 

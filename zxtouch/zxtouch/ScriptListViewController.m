@@ -95,7 +95,7 @@
         {
             continue;
         }
-        NSString *filePath = [NSString stringWithFormat:@"%@/%@", path, fileName];
+        NSString *filePath = [[path stringByAppendingPathComponent:fileName] stringByStandardizingPath];
         if (![[fileName pathExtension] isEqualToString:@"bdl"] && [[NSFileManager defaultManager] fileExistsAtPath:filePath isDirectory:&isDir] && isDir)
         {
             [arr insertObject:filePath atIndex:0];
@@ -331,6 +331,9 @@
                         [self._scriptListTableView reloadData];
                     });
                 }]];
+                [sheet addAction:[UIAlertAction actionWithTitle:@"删除脚本" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+                    [self confirmAndDeletePath:path];
+                }]];
                 [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
                 UITableViewCell *cell = [tableView cellForRowAtIndexPath:indexPath];
                 if (sheet.popoverPresentationController && cell) {
@@ -389,50 +392,48 @@
 }
 
 
+- (void)confirmAndDeletePath:(NSString *)targetPath {
+    if (!targetPath.length) return;
+    NSString *stdPath = [targetPath stringByStandardizingPath];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"提示"
+                                                                   message:[NSString stringWithFormat:@"确定删除「%@」吗？", stdPath.lastPathComponent]
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertAction *ok = [UIAlertAction actionWithTitle:@"删除" style:UIAlertActionStyleDestructive
+       handler:^(UIAlertAction *action) {
+        NSError *err = nil;
+        BOOL removed = [[NSFileManager defaultManager] removeItemAtPath:stdPath error:&err];
+        if (removed) {
+            ZXSetDaemonModeForBundle(stdPath, NO);
+            self->scriptList = [self updateScriptList];
+            [self._scriptListTableView reloadData];
+            return;
+        }
+        // Fallback for root-owned legacy cloud bundles: ask zxtouch-runner to remove safely inside scripts root.
+        ZXCloudSyncPerform(@{@"action": @"delete", @"bundle_path": stdPath}, ^(NSDictionary *res) {
+            if ([res[@"ok"] boolValue]) {
+                ZXSetDaemonModeForBundle(stdPath, NO);
+                self->scriptList = [self updateScriptList];
+                [self._scriptListTableView reloadData];
+            } else {
+                NSString *msg = res[@"error"] ?: err.localizedDescription ?: @"未知错误";
+                [Util showAlertBoxWithOneOption:self
+                                          title:@"错误"
+                                        message:[NSString stringWithFormat:@"删除此文件失败。错误信息：%@", msg]
+                                   buttonString:@"确定"];
+            }
+        });
+    }];
+    UIAlertAction *cancel = [UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil];
+    [alert addAction:cancel];
+    [alert addAction:ok];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 // Override to support editing the table view.
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)editingStyle forRowAtIndexPath:(NSIndexPath *)indexPath {
     if (editingStyle == UITableViewCellEditingStyleDelete) {
-        //add code here for when you hit delete
-        NSLog(@"delete button clicked for index path: %@", indexPath);
-        // delete files in NSFileManager
-        
-        UIAlertController* alert = [UIAlertController alertControllerWithTitle:@"提示"
-                                       message:@"确定删除此文件（文件夹）吗？"
-                                       preferredStyle:UIAlertControllerStyleAlert];
-         
-        UIAlertAction* ok = [UIAlertAction actionWithTitle:@"确定" style:UIAlertActionStyleDefault
-           handler:^(UIAlertAction * action) {
-            if (indexPath.row >= (NSInteger)self->scriptList.count) return;
-            NSString *targetPath = self->scriptList[indexPath.row];
-            NSError *err = nil;
-            BOOL removed = [[NSFileManager defaultManager] removeItemAtPath:targetPath error:&err];
-            if (removed) {
-                ZXSetDaemonModeForBundle(targetPath, NO);
-                [self->scriptList removeObjectAtIndex:indexPath.row];
-                [self._scriptListTableView reloadData];
-                return;
-            }
-            // Fallback for root-owned legacy cloud bundles: ask zxtouch-runner to remove safely inside scripts root.
-            ZXCloudSyncPerform(@{@"action": @"delete", @"bundle_path": targetPath}, ^(NSDictionary *res) {
-                if ([res[@"ok"] boolValue]) {
-                    ZXSetDaemonModeForBundle(targetPath, NO);
-                    self->scriptList = [self updateScriptList];
-                    [self._scriptListTableView reloadData];
-                } else {
-                    NSString *msg = res[@"error"] ?: err.localizedDescription ?: @"未知错误";
-                    [Util showAlertBoxWithOneOption:self
-                                              title:@"错误"
-                                            message:[NSString stringWithFormat:@"删除此文件失败。错误信息：%@", msg]
-                                       buttonString:@"确定"];
-                }
-            });
-        }];
-        UIAlertAction* cancel = [UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleDefault
-           handler:nil];
-        
-        [alert addAction:cancel];
-        [alert addAction:ok];
-        [self presentViewController:alert animated:YES completion:nil];
+        if (indexPath.row >= (NSInteger)self->scriptList.count) return;
+        [self confirmAndDeletePath:self->scriptList[indexPath.row]];
     }
 }
 

@@ -70,7 +70,7 @@ int playScriptWithSettings(UInt8* path, int repeatTime, float playSpeed, float s
         *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. Internal error. scriptPlayer is null.\r\n"}];
         return -1;
     }
-    NSString *bundlePath = [NSString stringWithUTF8String:(const char *)path];
+    NSString *bundlePath = [[NSString stringWithUTF8String:(const char *)path] stringByStandardizingPath];
     if (!bundlePath.length) {
         *error = [NSError errorWithDomain:@"ZXTouch" code:1 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Invalid script path\r\n"}];
         return -1;
