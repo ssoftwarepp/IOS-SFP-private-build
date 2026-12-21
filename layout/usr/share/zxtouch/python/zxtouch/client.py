@@ -10,11 +10,20 @@ from zxtouch import colorsearchtasktypes
 
 
 class zxtouch:
+    @staticmethod
+    def _enable_tcp_nodelay(sock):
+        if hasattr(sock, "setsockopt"):
+            try:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+
     def __init__(self, ip):
         self._ip = str(ip)
         self.s = socket.socket()
         self._recv_buffer = bytearray()
         self._last_frame_id = None
+        self._enable_tcp_nodelay(self.s)
         self.s.connect((self._ip, 6000))
         time.sleep(0.1)
 
@@ -25,6 +34,7 @@ class zxtouch:
         self._last_frame_id = None
         connection = socket.socket()
         try:
+            self._enable_tcp_nodelay(connection)
             connection.connect((self._ip, 6000))
         except OSError:
             connection.close()

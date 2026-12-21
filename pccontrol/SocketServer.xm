@@ -6,6 +6,7 @@
 #include "Runner.h"
 #include "Common.h"
 #include <errno.h>
+#include <netinet/tcp.h>
 #include <time.h>
 
 
@@ -477,6 +478,7 @@ static void TCPServerAcceptCallBack(CFSocketRef socket, CFSocketCallBackType typ
         }
         int noSigPipe = 1;
         setsockopt(nativeSocketHandle, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
+        setsockopt(nativeSocketHandle, IPPROTO_TCP, TCP_NODELAY, &noSigPipe, sizeof(noSigPipe));
         struct timeval sendTimeout = {2, 0};
         setsockopt(nativeSocketHandle, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof(sendTimeout));
         

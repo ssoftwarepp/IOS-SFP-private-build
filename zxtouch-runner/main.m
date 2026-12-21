@@ -32,10 +32,12 @@
 #include <pthread.h>
 #include <string.h>
 #include <unistd.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 
 extern char **environ;
 
@@ -360,6 +362,7 @@ static int connectToTweak(void)
 
     int one = 1;
     setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
     struct timeval sendTimeout = {5, 0};
     setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, sizeof(sendTimeout));
 
@@ -380,6 +383,10 @@ int main(void)
 {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
+        // Ensure runner and spawned script processes are not throttled into
+        // Darwin Background QoS (PRI=4 timer coalescing slows swipe sleeps ~3x).
+        setpriority(PRIO_DARWIN_PROCESS, 0, 0);
+        setpriority(PRIO_DARWIN_THREAD, 0, 0);
         gGroups = [NSMutableSet set];
         gKilledGroups = [NSMutableSet set];
         gCanceledJobs = [NSMutableSet set];
