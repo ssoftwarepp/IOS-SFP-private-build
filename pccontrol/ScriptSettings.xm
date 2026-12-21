@@ -23,7 +23,7 @@ BOOL zxScriptHasSettings(NSString *bundlePath) {
         [[NSFileManager defaultManager] fileExistsAtPath:[bundlePath stringByAppendingPathComponent:@"index.html"]];
 }
 
-@interface ZXScriptSettingsController : UIViewController <WKScriptMessageHandler, WKNavigationDelegate, UIAdaptivePresentationControllerDelegate>
+@interface ZXScriptSettingsController : UIViewController <WKScriptMessageHandler, WKNavigationDelegate>
 @property (nonatomic, copy) NSString *bundlePath;
 @property (nonatomic, copy) void (^completion)(BOOL);
 @property (nonatomic, strong) WKWebView *webView;
@@ -121,37 +121,44 @@ BOOL zxScriptHasSettings(NSString *bundlePath) {
     if (done) done(saved);
 }
 
-- (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController {
-    [self cleanupWindowWithSaved:NO];
-}
-
 - (void)finish:(BOOL)saved {
-    if (self.finished) return;
-    [self.navigationController dismissViewControllerAnimated:YES completion:^{
-        [self cleanupWindowWithSaved:saved];
-    }];
+    [self cleanupWindowWithSaved:saved];
 }
 @end
 
+static UIWindowScene *zxActiveWindowScene(void) {
+    UIWindowScene *fallback = nil;
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if (![s isKindOfClass:[UIWindowScene class]]) continue;
+        UIWindowScene *ws = (UIWindowScene *)s;
+        if (ws.activationState == UISceneActivationStateForegroundActive) {
+            return ws;
+        }
+        if (!fallback) fallback = ws;
+    }
+    return fallback;
+}
+
 void zxPresentScriptSettings(NSString *bundlePath, BOOL runAfterSave, void (^completion)(BOOL saved)) {
-    if (!zxScriptHasSettings(bundlePath)) { if (completion) completion(NO); return; }
+    if (!zxScriptHasSettings(bundlePath)) {
+        @synchronized(NSFileManager.defaultManager) { zxSettingsOpening = NO; }
+        if (completion) completion(NO);
+        return;
+    }
     dispatch_async(dispatch_get_main_queue(), ^{
         ZXScriptSettingsController *page = [[ZXScriptSettingsController alloc] init];
         page.bundlePath = bundlePath;
         page.runAfterSave = runAfterSave;
         page.completion = completion;
         UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:page];
-        navigation.presentationController.delegate = page;
-        UIWindowScene *scene = (UIWindowScene *)[UIApplication.sharedApplication.connectedScenes anyObject];
+        UIWindowScene *scene = zxActiveWindowScene();
         zxSettingsWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
         zxSettingsWindow.frame = UIScreen.mainScreen.bounds;
         zxSettingsWindow.windowLevel = UIWindowLevelAlert + 2;
-        zxSettingsWindow.backgroundColor = UIColor.clearColor;
-        zxSettingsWindow.rootViewController = [[UIViewController alloc] init];
-        zxSettingsWindow.rootViewController.view.backgroundColor = UIColor.clearColor;
+        zxSettingsWindow.backgroundColor = UIColor.systemBackgroundColor;
+        zxSettingsWindow.rootViewController = navigation;
         zxSettingsPresenter = navigation;
         zxPreviousKeyWindow = UIApplication.sharedApplication.keyWindow;
         [zxSettingsWindow makeKeyAndVisible];
-        [zxSettingsWindow.rootViewController presentViewController:navigation animated:YES completion:nil];
     });
 }
