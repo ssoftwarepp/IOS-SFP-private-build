@@ -106,49 +106,51 @@ static void SFBPruneOldLogsLocked(time_t nowTs) {
 
 void SFBAppendRuntimeLogLine(NSString *line) {
     if (!line) return;
-    time_t nowTs = time(NULL);
-    struct tm lt;
-    localtime_r(&nowTs, &lt);
+    @autoreleasepool {
+        time_t nowTs = time(NULL);
+        struct tm lt;
+        localtime_r(&nowTs, &lt);
 
-    char dayBuf[16];
-    snprintf(dayBuf, sizeof(dayBuf), "%04d-%02d-%02d", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
-    char tsBuf[32];
-    snprintf(tsBuf, sizeof(tsBuf), "%02d-%02d-%04d %02d:%02d:%02d",
-             lt.tm_mon + 1, lt.tm_mday, lt.tm_year + 1900, lt.tm_hour, lt.tm_min, lt.tm_sec);
+        char dayBuf[16];
+        snprintf(dayBuf, sizeof(dayBuf), "%04d-%02d-%02d", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+        char tsBuf[32];
+        snprintf(tsBuf, sizeof(tsBuf), "%02d-%02d-%04d %02d:%02d:%02d",
+                 lt.tm_mon + 1, lt.tm_mday, lt.tm_year + 1900, lt.tm_hour, lt.tm_min, lt.tm_sec);
 
-    NSString *formatted = [NSString stringWithFormat:@"%s: %@\n", tsBuf, line];
-    NSData *utf8 = [formatted dataUsingEncoding:NSUTF8StringEncoding];
-    if (!utf8.length) return;
+        NSString *formatted = [NSString stringWithFormat:@"%s: %@\n", tsBuf, line];
+        NSData *utf8 = [formatted dataUsingEncoding:NSUTF8StringEncoding];
+        if (!utf8.length) return;
 
-    pthread_mutex_lock(&gLogLock);
-    SFBPruneOldLogsLocked(nowTs);
+        pthread_mutex_lock(&gLogLock);
+        SFBPruneOldLogsLocked(nowTs);
 
-    // Rotate on day change or if the open file was deleted / exceeded 20 MiB.
-    BOOL needReopen = (gLogFd < 0 || strcmp(gLogDay, dayBuf) != 0);
-    if (!needReopen) {
-        struct stat st;
-        if (fstat(gLogFd, &st) != 0 || st.st_nlink == 0 || (uint64_t)st.st_size >= kMaxSingleDayLogBytes) {
-            if (fstat(gLogFd, &st) == 0 && (uint64_t)st.st_size >= kMaxSingleDayLogBytes) {
-                (void)ftruncate(gLogFd, 0);
-                (void)lseek(gLogFd, 0, SEEK_END);
-            } else {
-                needReopen = YES;
+        // Rotate on day change or if the open file was deleted / exceeded 20 MiB.
+        BOOL needReopen = (gLogFd < 0 || strcmp(gLogDay, dayBuf) != 0);
+        if (!needReopen) {
+            struct stat st;
+            if (fstat(gLogFd, &st) != 0 || st.st_nlink == 0 || (uint64_t)st.st_size >= kMaxSingleDayLogBytes) {
+                if (fstat(gLogFd, &st) == 0 && (uint64_t)st.st_size >= kMaxSingleDayLogBytes) {
+                    (void)ftruncate(gLogFd, 0);
+                    (void)lseek(gLogFd, 0, SEEK_END);
+                } else {
+                    needReopen = YES;
+                }
             }
         }
+        if (needReopen) {
+            if (gLogFd >= 0) { close(gLogFd); gLogFd = -1; }
+            [[NSFileManager defaultManager] createDirectoryAtPath:kRuntimeLogDir
+                                      withIntermediateDirectories:YES attributes:nil error:nil];
+            NSString *logPath = [kRuntimeLogDir stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"output-%s.log", dayBuf]];
+            gLogFd = open(logPath.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
+            strlcpy(gLogDay, dayBuf, sizeof(gLogDay));
+        }
+        if (gLogFd >= 0) {
+            (void)write(gLogFd, utf8.bytes, utf8.length);
+        }
+        pthread_mutex_unlock(&gLogLock);
     }
-    if (needReopen) {
-        if (gLogFd >= 0) { close(gLogFd); gLogFd = -1; }
-        [[NSFileManager defaultManager] createDirectoryAtPath:kRuntimeLogDir
-                                  withIntermediateDirectories:YES attributes:nil error:nil];
-        NSString *logPath = [kRuntimeLogDir stringByAppendingPathComponent:
-            [NSString stringWithFormat:@"output-%s.log", dayBuf]];
-        gLogFd = open(logPath.fileSystemRepresentation, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
-        strlcpy(gLogDay, dayBuf, sizeof(gLogDay));
-    }
-    if (gLogFd >= 0) {
-        (void)write(gLogFd, utf8.bytes, utf8.length);
-    }
-    pthread_mutex_unlock(&gLogLock);
 }
 
 #pragma mark - Interpreter & Per-Script Daemon Setting
@@ -246,27 +248,37 @@ static NSArray<NSString *> *SFBBuildChildEnvironment(NSString *bundlePath, NSStr
 }
 
 static void SFBDrainLogPipe(int readFd) {
-    NSMutableData *pending = [NSMutableData data];
+    NSMutableData *pending = [NSMutableData dataWithCapacity:4096];
     uint8_t buf[4096];
     for (;;) {
         ssize_t n = read(readFd, buf, sizeof(buf));
         if (n < 0 && errno == EINTR) continue;
         if (n <= 0) break;
-        [pending appendBytes:buf length:(NSUInteger)n];
-        for (;;) {
-            const uint8_t *bytes = (const uint8_t *)pending.bytes;
-            const uint8_t *nl = (const uint8_t *)memchr(bytes, '\n', pending.length);
-            if (!nl) break;
-            NSUInteger lineLen = (NSUInteger)(nl - bytes);
-            NSUInteger trimLen = (lineLen > 0 && bytes[lineLen - 1] == '\r') ? lineLen - 1 : lineLen;
-            NSString *line = [[NSString alloc] initWithBytes:bytes length:trimLen encoding:NSUTF8StringEncoding] ?: @"";
-            SFBAppendRuntimeLogLine(line);
-            [pending replaceBytesInRange:NSMakeRange(0, lineLen + 1) withBytes:NULL length:0];
+        @autoreleasepool {
+            [pending appendBytes:buf length:(NSUInteger)n];
+            for (;;) {
+                const uint8_t *bytes = (const uint8_t *)pending.bytes;
+                const uint8_t *nl = (const uint8_t *)memchr(bytes, '\n', pending.length);
+                if (!nl) break;
+                NSUInteger lineLen = (NSUInteger)(nl - bytes);
+                NSUInteger trimLen = (lineLen > 0 && bytes[lineLen - 1] == '\r') ? lineLen - 1 : lineLen;
+                NSString *line = [[NSString alloc] initWithBytes:bytes length:trimLen encoding:NSUTF8StringEncoding] ?: @"";
+                SFBAppendRuntimeLogLine(line);
+                [pending replaceBytesInRange:NSMakeRange(0, lineLen + 1) withBytes:NULL length:0];
+            }
+            // Cap partial unterminated line buffer to avoid unbounded growth.
+            if (pending.length > 65536) {
+                NSString *chunk = [[NSString alloc] initWithData:pending encoding:NSUTF8StringEncoding] ?: @"";
+                if (chunk.length > 0) SFBAppendRuntimeLogLine(chunk);
+                pending.length = 0;
+            }
         }
     }
-    if (pending.length > 0) {
-        NSString *tail = [[NSString alloc] initWithData:pending encoding:NSUTF8StringEncoding];
-        if (tail.length > 0) SFBAppendRuntimeLogLine(tail);
+    @autoreleasepool {
+        if (pending.length > 0) {
+            NSString *tail = [[NSString alloc] initWithData:pending encoding:NSUTF8StringEncoding];
+            if (tail.length > 0) SFBAppendRuntimeLogLine(tail);
+        }
     }
     close(readFd);
 }

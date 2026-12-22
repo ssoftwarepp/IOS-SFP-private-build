@@ -166,6 +166,11 @@ if [ -x "$RUNNER" ]; then
     <string>mobile</string>
     <key>ProcessType</key>
     <string>Interactive</string>
+    <key>JetsamProperties</key>
+    <dict>
+        <key>JetsamMemoryLimit</key>
+        <integer>64</integer>
+    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
