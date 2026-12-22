@@ -7,6 +7,7 @@
 #import "ScriptPlayer.h"
 #import "ScriptSettings.h"
 #include "Common.h"
+#include "Runner.h"
 #import <CoreFoundation/CoreFoundation.h>
 
 static BOOL switchAppBeforeRunScript = true;
@@ -115,7 +116,16 @@ static int zxStartScript(NSString *path, int repeatTime, float playSpeed, float 
 void stopScriptPlaying(NSError **error)
 {
     zxSetActiveDaemonBundle(nil);
-    [scriptPlayer forceStop:error];
+    BOOL wasPlaying = isScriptPlaying();
+    if (wasPlaying) {
+        [scriptPlayer forceStop:error];
+    }
+    // Always notify zxtouch-runner to terminate any active or orphaned script process group,
+    // so Stop still works even if SpringBoard lost tracking state after a runner restart.
+    BOOL sentKill = zxRunnerKillActive();
+    if (!wasPlaying && !sentKill && error) {
+        [scriptPlayer forceStop:error];
+    }
 }
 
 void zxSetActiveDaemonBundle(NSString *bundlePath)

@@ -19,6 +19,7 @@
 //                     RUN_SFB;;<job>;;<base64 json>
 //                     CLOUD_SYNC;;<job>;;<base64 json>
 //                     KILL;;<pgid>
+//                     KILL_ACTIVE
 
 #import <Foundation/Foundation.h>
 #import "SFBExecutor.h"
@@ -31,10 +32,12 @@
 #include <limits.h>
 #include <pthread.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -44,13 +47,16 @@ extern char **environ;
 #define TWEAK_PORT 6000
 
 static NSString *const kSecretPath = @"/var/mobile/Library/ZXTouch/config/tweak/runner.secret";
+static NSString *const kActiveScriptStatePath = @"/var/mobile/Library/ZXTouch/coreutils/ScriptRuntime/active_script.json";
 
-// Guards gSock, gGeneration and gGroups.
+// Guards gSock, gGeneration, gGroups and job sets.
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t gActiveStateLock = PTHREAD_MUTEX_INITIALIZER;
 static int gSock = -1;
 static unsigned long gGeneration = 0;
 static NSMutableSet<NSNumber *> *gGroups;
 static NSMutableSet<NSNumber *> *gKilledGroups;
+static NSMutableSet<NSString *> *gActiveJobs;
 static NSMutableSet<NSString *> *gCanceledJobs;
 
 static char gShellPath[PATH_MAX];
@@ -147,6 +153,121 @@ static void sendResultJSON(unsigned long generation, NSString *jobId, NSDictiona
     sendLine(generation, [NSString stringWithFormat:@"41RESULT;;%@;;%@", jobId, b64]);
 }
 
+static BOOL queryProcInfo(pid_t pid, char *outComm, size_t commSize, long long *outStartSec)
+{
+    if (pid <= 1) return NO;
+    int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)pid };
+    struct kinfo_proc kp;
+    memset(&kp, 0, sizeof(kp));
+    size_t len = sizeof(kp);
+    if (sysctl(mib, 4, &kp, &len, NULL, 0) != 0 || len != sizeof(kp)) return NO;
+    if (kp.kp_proc.p_pid != pid) return NO;
+    if (outComm && commSize > 0) {
+        strlcpy(outComm, kp.kp_proc.p_comm, commSize);
+    }
+    if (outStartSec) {
+        *outStartSec = (long long)kp.kp_proc.p_starttime.tv_sec;
+    }
+    return YES;
+}
+
+static BOOL isScriptProcessComm(const char *comm)
+{
+    if (!comm || !comm[0]) return NO;
+    return strncmp(comm, "python", 6) == 0
+        || strcmp(comm, "sh") == 0
+        || strcmp(comm, "bash") == 0
+        || strcmp(comm, "dash") == 0
+        || strcmp(comm, "zsh") == 0;
+}
+
+static void saveActiveScriptState(pid_t pid, NSString *bundlePath)
+{
+    if (pid <= 1) return;
+    @autoreleasepool {
+        char comm[32] = {0};
+        long long startSec = 0;
+        (void)queryProcInfo(pid, comm, sizeof(comm), &startSec);
+        NSDictionary *payload = @{
+            @"pid": @((int)pid),
+            @"pgid": @((int)pid),
+            @"start_sec": @(startSec),
+            @"comm": [NSString stringWithUTF8String:comm] ?: @"",
+            @"bundle_path": bundlePath ?: @"",
+            @"updated_at": @((long long)time(NULL)),
+        };
+        NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+        if (!data.length) return;
+        pthread_mutex_lock(&gActiveStateLock);
+        [[NSFileManager defaultManager] createDirectoryAtPath:[kActiveScriptStatePath stringByDeletingLastPathComponent]
+                                  withIntermediateDirectories:YES attributes:nil error:nil];
+        [data writeToFile:kActiveScriptStatePath options:NSDataWritingAtomic error:nil];
+        pthread_mutex_unlock(&gActiveStateLock);
+    }
+}
+
+static void clearActiveScriptStateIfPid(pid_t pid)
+{
+    @autoreleasepool {
+        pthread_mutex_lock(&gActiveStateLock);
+        if (pid <= 0) {
+            [[NSFileManager defaultManager] removeItemAtPath:kActiveScriptStatePath error:nil];
+        } else {
+            NSData *raw = [NSData dataWithContentsOfFile:kActiveScriptStatePath];
+            id obj = raw.length ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil] : nil;
+            if (![obj isKindOfClass:[NSDictionary class]] || [obj[@"pid"] intValue] == (int)pid) {
+                [[NSFileManager defaultManager] removeItemAtPath:kActiveScriptStatePath error:nil];
+            }
+        }
+        pthread_mutex_unlock(&gActiveStateLock);
+    }
+}
+
+static void terminatePersistedOrphanScript(NSString *reason)
+{
+    @autoreleasepool {
+        pid_t pid = 0;
+        pid_t pgid = 0;
+        long long savedStartSec = 0;
+        pthread_mutex_lock(&gActiveStateLock);
+        NSData *raw = [NSData dataWithContentsOfFile:kActiveScriptStatePath];
+        id obj = raw.length ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil] : nil;
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            pid = (pid_t)[obj[@"pid"] intValue];
+            pgid = (pid_t)[obj[@"pgid"] intValue];
+            if (pgid <= 1) pgid = pid;
+            savedStartSec = [obj[@"start_sec"] longLongValue];
+        }
+        pthread_mutex_unlock(&gActiveStateLock);
+
+        if (pid > 1) {
+            char comm[32] = {0};
+            long long liveStartSec = 0;
+            BOOL alive = queryProcInfo(pid, comm, sizeof(comm), &liveStartSec);
+            BOOL sameProcess = alive && isScriptProcessComm(comm) && (savedStartSec <= 0 || liveStartSec == savedStartSec);
+            if (sameProcess) {
+                SFBAppendRuntimeLogLine([NSString stringWithFormat:@"ZXTouch runner (%@): terminating orphan script pid=%d pgid=%d (%s)",
+                                         reason ?: @"cleanup", (int)pid, (int)pgid, comm]);
+                kill(-pgid, SIGTERM);
+                usleep(200 * 1000);
+                kill(-pgid, SIGKILL);
+                kill(pid, SIGKILL);
+            }
+            clearActiveScriptStateIfPid(pid);
+        }
+    }
+}
+
+static void cleanupOrphanIfIdle(NSString *reason)
+{
+    pthread_mutex_lock(&gLock);
+    BOOL hasTracked = gGroups.count > 0;
+    pthread_mutex_unlock(&gLock);
+    if (!hasTracked) {
+        terminatePersistedOrphanScript(reason);
+    }
+}
+
 static void runSFBJob(unsigned long generation, NSString *jobId, NSDictionary *params)
 {
     NSString *bundlePath = [params[@"bundle_path"] isKindOfClass:[NSString class]] ? params[@"bundle_path"] : @"";
@@ -156,6 +277,11 @@ static void runSFBJob(unsigned long generation, NSString *jobId, NSDictionary *p
         sendLine(generation, [NSString stringWithFormat:@"41DONE;;%@;;-1", jobId]);
         return;
     }
+
+    cleanupOrphanIfIdle(@"pre_launch_sfb");
+    pthread_mutex_lock(&gLock);
+    if (jobId.length > 0) [gActiveJobs addObject:jobId];
+    pthread_mutex_unlock(&gLock);
 
     SFBExecutionResult *res = SFBRunEncryptedBundle(
         bundlePath,
@@ -168,6 +294,9 @@ static void runSFBJob(unsigned long generation, NSString *jobId, NSDictionary *p
                 [gKilledGroups removeObject:@(*outPid)];
             }
             pthread_mutex_unlock(&gLock);
+            if (err == 0 && outPid && *outPid > 0) {
+                saveActiveScriptState(*outPid, bundlePath);
+            }
             return err;
         },
         ^(pid_t pid) {
@@ -182,6 +311,7 @@ static void runSFBJob(unsigned long generation, NSString *jobId, NSDictionary *p
                 [gGroups removeObject:@(pid)];
             }
             pthread_mutex_unlock(&gLock);
+            clearActiveScriptStateIfPid(pid);
             if (outWasCanceled) *outWasCanceled = canceled;
         },
         ^BOOL(void) {
@@ -192,6 +322,7 @@ static void runSFBJob(unsigned long generation, NSString *jobId, NSDictionary *p
         }
     );
     pthread_mutex_lock(&gLock);
+    [gActiveJobs removeObject:jobId];
     [gCanceledJobs removeObject:jobId];
     pthread_mutex_unlock(&gLock);
 
@@ -249,11 +380,16 @@ static void runJob(unsigned long generation, NSString *jobId, NSString *command)
 
     char *argv[] = { (char *)"sh", (char *)"-c", (char *)command.UTF8String, NULL };
     pid_t pid = 0;
+    cleanupOrphanIfIdle(@"pre_launch_sh");
+
     pthread_mutex_lock(&gLock);
     int err = generation == gGeneration && gSock >= 0
         ? posix_spawn(&pid, gShellPath, &actions, &attrs, argv, environ)
         : ENOTCONN;
-    if (err == 0) [gGroups addObject:@(pid)];
+    if (err == 0) {
+        [gGroups addObject:@(pid)];
+        if (jobId.length > 0) [gActiveJobs addObject:jobId];
+    }
     pthread_mutex_unlock(&gLock);
     posix_spawn_file_actions_destroy(&actions);
     posix_spawnattr_destroy(&attrs);
@@ -263,6 +399,7 @@ static void runJob(unsigned long generation, NSString *jobId, NSString *command)
         return;
     }
 
+    saveActiveScriptState(pid, @"");
     sendLine(generation, [NSString stringWithFormat:@"41STARTED;;%@;;%d", jobId, pid]);
 
     int status = 0;
@@ -272,12 +409,15 @@ static void runJob(unsigned long generation, NSString *jobId, NSString *command)
     } while (waited < 0 && errno == EINTR);
 
     pthread_mutex_lock(&gLock);
+    [gActiveJobs removeObject:jobId];
+    [gCanceledJobs removeObject:jobId];
     // A shell can exit before its background children; retire its group together.
     if ([gGroups containsObject:@(pid)]) {
         kill(-pid, SIGKILL);
         [gGroups removeObject:@(pid)];
     }
     pthread_mutex_unlock(&gLock);
+    clearActiveScriptStateIfPid(pid);
 
     int code = -1;
     if (waited == pid) {
@@ -353,6 +493,23 @@ static void handleLine(unsigned long generation, NSString *line)
         }
         pthread_mutex_unlock(&gLock);
     }
+    else if (parts.count >= 1 && [parts[0] isEqualToString:@"KILL_ACTIVE"]) {
+        pthread_mutex_lock(&gLock);
+        for (NSString *jid in gActiveJobs) {
+            [gCanceledJobs addObject:jid];
+        }
+        for (NSNumber *pgidNum in gGroups) {
+            pid_t pgid = (pid_t)pgidNum.intValue;
+            if (pgid > 1) {
+                [gKilledGroups addObject:pgidNum];
+                kill(-pgid, SIGKILL);
+            }
+        }
+        pthread_mutex_unlock(&gLock);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            terminatePersistedOrphanScript(@"stop_requested");
+        });
+    }
 }
 
 static int connectToTweak(void)
@@ -389,9 +546,11 @@ int main(void)
         setpriority(PRIO_DARWIN_THREAD, 0, 0);
         gGroups = [NSMutableSet set];
         gKilledGroups = [NSMutableSet set];
+        gActiveJobs = [NSMutableSet set];
         gCanceledJobs = [NSMutableSet set];
         resolveShell();
         prepareEnvironment();
+        terminatePersistedOrphanScript(@"startup_recovery");
     }
 
     for (;;) {

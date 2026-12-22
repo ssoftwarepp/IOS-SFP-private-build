@@ -351,3 +351,16 @@ NSDictionary *zxRunnerCloudSync(NSDictionary *request, double timeoutSeconds)
     if (res) return res;
     return @{@"ok": @NO, @"error": rc < 0 ? @"zxtouch-runner 未连接" : @"云同步未返回结果"};
 }
+
+BOOL zxRunnerKillActive(void)
+{
+    zxRunnerInit();
+    [gRunnerLock lock];
+    CFWriteStreamRef stream = gRunnerStream;
+    if (stream) CFRetain(stream);
+    [gRunnerLock unlock];
+    if (!stream) return NO;
+    BOOL ok = zxRunnerSend(stream, @"KILL_ACTIVE");
+    CFRelease(stream);
+    return ok;
+}

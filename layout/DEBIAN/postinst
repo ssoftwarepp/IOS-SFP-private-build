@@ -116,10 +116,18 @@ if [ -x "$RUNNER" ]; then
     </array>
     <key>UserName</key>
     <string>mobile</string>
+    <key>POSIXSpawnType</key>
+    <string>Interactive</string>
     <key>ProcessType</key>
     <string>Interactive</string>
+    <key>EnablePressuredExit</key>
+    <false/>
     <key>JetsamProperties</key>
     <dict>
+        <key>JetsamPriority</key>
+        <integer>14</integer>
+        <key>ActiveSoftMemoryLimit</key>
+        <integer>64</integer>
         <key>JetsamMemoryLimit</key>
         <integer>64</integer>
     </dict>

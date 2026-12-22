@@ -27,4 +27,7 @@ int zxRunnerRunSFB(NSString *bundlePath,
 // Executes a cloud sync command (list / install / update / check_platform) via zxtouch-runner.
 NSDictionary *zxRunnerCloudSync(NSDictionary *request, double timeoutSeconds);
 
+// Requests zxtouch-runner to terminate any currently running or orphaned script process group.
+BOOL zxRunnerKillActive(void);
+
 #endif

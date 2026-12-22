@@ -404,12 +404,10 @@ void applyPanelDarkMode(BOOL dark) {
 }
 
 - (void) stopPlaying {
-    if (!isScriptPlaying()) {
-        // No script running — do nothing silently
-        return;
-    }
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
         NSError *err = nil;
+        // Always delegate to stopScriptPlaying so zxtouch-runner also terminates any
+        // orphaned script process group even if SpringBoard's isPlaying flag was cleared.
         stopScriptPlaying(&err);
         // Don't show alert here — volume button handler shows it
     });
