@@ -55,11 +55,19 @@ class RunnerLifecycleTests(unittest.TestCase):
             self.assertIn('<key>EnablePressuredExit</key>', plist, rel)
             self.assertIn('<key>JetsamPriority</key>', plist, rel)
             self.assertIn('<key>ActiveSoftMemoryLimit</key>', plist, rel)
+            self.assertIn('<key>com.apple.private.memorystatus</key>', plist, rel)
+            self.assertIn('zxtouch-runner-ent.plist', plist, rel)
 
         runner_main = (ROOT / 'zxtouch-runner' / 'main.m').read_text(encoding='utf-8')
         self.assertIn('active_script.json', runner_main)
         self.assertIn('terminatePersistedOrphanScript(@"startup_recovery")', runner_main)
         self.assertIn('[parts[0] isEqualToString:@"KILL_ACTIVE"]', runner_main)
+        self.assertIn('memorystatus_control', runner_main)
+        self.assertIn('applyRunnerJetsamProtection();', runner_main)
+
+        script_player = (ROOT / 'pccontrol' / 'ScriptPlayer.xm').read_text(encoding='utf-8')
+        self.assertIn('consecutiveRunnerDrops', script_player)
+        self.assertIn('zxtouch-runner reconnected; seamlessly resuming', script_player)
 
         runner_xm = RUNNER.read_text(encoding='utf-8')
         self.assertIn('BOOL zxRunnerKillActive(void)', runner_xm)

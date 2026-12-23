@@ -102,6 +102,21 @@ RUNNER_PLIST="$RUNNER_DIR/com.zjx.zxtouch.runner.plist"
 LAUNCHCTL=/var/jb/usr/bin/launchctl
 [ -x "$LAUNCHCTL" ] || LAUNCHCTL=launchctl
 if [ -x "$RUNNER" ]; then
+    cat > /tmp/zxtouch-runner-ent.plist << 'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>com.apple.private.memorystatus</key><true/>
+    <key>com.apple.private.skip-library-validation</key><true/>
+    <key>com.apple.private.security.no-sandbox</key><true/>
+    <key>com.apple.private.security.no-container</key><true/>
+</dict>
+</plist>
+EOF
+    if [ -x /var/jb/usr/bin/ldid ]; then
+        /var/jb/usr/bin/ldid -S/tmp/zxtouch-runner-ent.plist "$RUNNER" 2>/dev/null || true
+    fi
     mkdir -p "$RUNNER_DIR"
     cat > "$RUNNER_PLIST" << EOF
 <?xml version="1.0" encoding="UTF-8"?>

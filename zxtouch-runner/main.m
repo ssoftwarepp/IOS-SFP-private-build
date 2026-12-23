@@ -43,6 +43,26 @@
 #include <netinet/tcp.h>
 
 extern char **environ;
+extern int memorystatus_control(uint32_t command, int32_t pid, uint32_t flags, void *buffer, size_t buffersize);
+
+typedef struct {
+    int32_t priority;
+    uint64_t user_data;
+} zx_memorystatus_priority_properties_t;
+
+static void applyRunnerJetsamProtection(void)
+{
+    // Raise kernel Jetsam priority into the high system-daemon / foreground band (160)
+    // and set a 64 MiB task memory limit so routine memory pressure waves kill idle
+    // daemons/WebContent instead of zxtouch-runner. Silently ignored if unentitled.
+    const uint32_t kMemCmdSetPriorityProps = 2; // MEMORYSTATUS_CMD_SET_PRIORITY_PROPERTIES
+    const uint32_t kMemCmdSetTaskLimit = 6;     // MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT
+    zx_memorystatus_priority_properties_t props;
+    props.priority = 160;
+    props.user_data = 0;
+    (void)memorystatus_control(kMemCmdSetPriorityProps, getpid(), 0, &props, sizeof(props));
+    (void)memorystatus_control(kMemCmdSetTaskLimit, getpid(), 64, NULL, 0);
+}
 
 #define TWEAK_PORT 6000
 
@@ -544,6 +564,7 @@ int main(void)
         // Darwin Background QoS (PRI=4 timer coalescing slows swipe sleeps ~3x).
         setpriority(PRIO_DARWIN_PROCESS, 0, 0);
         setpriority(PRIO_DARWIN_THREAD, 0, 0);
+        applyRunnerJetsamProtection();
         gGroups = [NSMutableSet set];
         gKilledGroups = [NSMutableSet set];
         gActiveJobs = [NSMutableSet set];

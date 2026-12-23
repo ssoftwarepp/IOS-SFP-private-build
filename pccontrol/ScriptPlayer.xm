@@ -577,8 +577,58 @@ static NSString *ZXPythonModulePath(void)
     }
 
     NSDictionary *meta = nil;
-    int exitCode = zxRunnerRunSFB(bundlePath, YES, &pythonProcessGroup, &scriptStopRequested, &meta);
-    BOOL stoppedByUser = scriptStopRequested != 0;
+    int exitCode = -1;
+    BOOL stoppedByUser = NO;
+    int consecutiveRunnerDrops = 0;
+
+    for (;;) {
+        CFAbsoluteTime attemptStart = CFAbsoluteTimeGetCurrent();
+        meta = nil;
+        exitCode = zxRunnerRunSFB(bundlePath, YES, &pythonProcessGroup, &scriptStopRequested, &meta);
+        stoppedByUser = scriptStopRequested != 0;
+        if (stoppedByUser) break;
+
+        BOOL hasScriptError = [meta[@"error"] isKindOfClass:[NSString class]] && [meta[@"error"] length] > 0;
+        BOOL rolledBack = [meta[@"rolled_back"] boolValue];
+        BOOL runnerDropped = (exitCode == -1 && !hasScriptError && !rolledBack);
+        if (!runnerDropped) break;
+
+        NSTimeInterval lived = CFAbsoluteTimeGetCurrent() - attemptStart;
+        if (lived >= 60.0) {
+            consecutiveRunnerDrops = 0;
+        }
+        consecutiveRunnerDrops++;
+        if (consecutiveRunnerDrops > 5) {
+            break;
+        }
+
+        zxAppendRuntimeLog([NSString stringWithFormat:
+            @"ZXTouch: zxtouch-runner disconnected unexpectedly while running %@ (drop %d/5); waiting for reconnect to auto-resume...",
+            bundlePath.lastPathComponent, consecutiveRunnerDrops]);
+
+        BOOL reconnected = NO;
+        for (int tick = 0; tick < 50; tick++) {
+            if (scriptStopRequested != 0) {
+                stoppedByUser = YES;
+                break;
+            }
+            if (zxRunnerWaitAvailable(0.2)) {
+                reconnected = YES;
+                break;
+            }
+        }
+        if (stoppedByUser || !reconnected) break;
+        // Brief settle so the freshly launched runner finishes startup_recovery cleanup.
+        usleep(500 * 1000);
+        if (scriptStopRequested != 0) {
+            stoppedByUser = YES;
+            break;
+        }
+        zxAppendRuntimeLog([NSString stringWithFormat:
+            @"ZXTouch: zxtouch-runner reconnected; seamlessly resuming %@.",
+            bundlePath.lastPathComponent]);
+    }
+
     scriptStopRequested = 0;
     if (stoppedByUser || !daemonMode) {
         zxSetActiveDaemonBundle(nil);
