@@ -1,3 +1,5 @@
+import logging
+import os
 import time
 import socket
 import math
@@ -7,6 +9,17 @@ from zxtouch import datahandler
 from zxtouch import kbdtasktypes
 from zxtouch import deviceinfotasktypes
 from zxtouch import colorsearchtasktypes
+
+_HY_FLOW_SLOW_MS = 500.0
+
+
+def _should_log_hy_flow(elapsed_ms, has_error=False):
+    if has_error or elapsed_ms >= _HY_FLOW_SLOW_MS:
+        return True
+    trace = os.environ.get("ZXTOUCH_TRACE_FLOW", "").strip().lower()
+    if trace in ("1", "true", "yes", "on"):
+        return True
+    return logging.getLogger("zxtouch").getEffectiveLevel() <= logging.DEBUG
 
 
 class zxtouch:
@@ -1034,9 +1047,11 @@ class zxtouch:
             raise
         if isinstance(result, dict) and isinstance(result.get("frameId"), int):
             self._last_frame_id = result["frameId"]
-        print("[hy_flow] find_image elapsedMs={:.1f} templates={} matches={} gray={} frameId={}".format(
-            (time.perf_counter() - started) * 1000, count_for_log,
-            len(result.get("matches") or []), int(gray), result.get("frameId")), flush=True)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        if _should_log_hy_flow(elapsed_ms):
+            print("[hy_flow] find_image elapsedMs={:.1f} templates={} matches={} gray={} frameId={}".format(
+                elapsed_ms, count_for_log,
+                len(result.get("matches") or []), int(gray), result.get("frameId")), flush=True)
         return result
 
     def get_element_tree(self, timeout=None, budget_ms=3000, mode="legacy",
@@ -1069,14 +1084,15 @@ class zxtouch:
             print("[hy_flow] find_node elapsedMs={:.1f} mode={} attrScope={} probeCounts={} count=None candidateCount=None limitReached=None budgetMs=None requestedBudgetMs={} error={}".format(
                 (time.perf_counter() - started) * 1000, mode, attr_scope, int(probe_counts), budget_ms, type(error).__name__), flush=True)
             raise
+        elapsed_ms = (time.perf_counter() - started) * 1000
         ax_error = tree.get("axError")
         if ax_error:
             print("[hy_flow] find_node elapsedMs={:.1f} mode={} attrScope={} probeCounts={} count={} candidateCount={} limitReached={} budgetMs={} requestedBudgetMs={} axError={}".format(
-                (time.perf_counter() - started) * 1000, mode, attr_scope, int(probe_counts), tree.get("count"),
+                elapsed_ms, mode, attr_scope, int(probe_counts), tree.get("count"),
                 tree.get("candidateCount"), tree.get("limitReached"), tree.get("budgetMs"), budget_ms, ax_error), flush=True)
-        else:
+        elif _should_log_hy_flow(elapsed_ms, has_error=bool(tree.get("limitReached"))):
             print("[hy_flow] find_node elapsedMs={:.1f} mode={} attrScope={} probeCounts={} count={} candidateCount={} limitReached={} budgetMs={} requestedBudgetMs={}".format(
-                (time.perf_counter() - started) * 1000, mode, attr_scope, int(probe_counts), tree.get("count"),
+                elapsed_ms, mode, attr_scope, int(probe_counts), tree.get("count"),
                 tree.get("candidateCount"), tree.get("limitReached"), tree.get("budgetMs"), budget_ms), flush=True)
         return tree
 

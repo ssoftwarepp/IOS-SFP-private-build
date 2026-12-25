@@ -100,9 +100,11 @@ class AXParamsAndStabilityV13Tests(unittest.TestCase):
             ]}
         }
         # Default stays 2-field wire format for backward compatibility.
+        import os
+        from unittest.mock import patch
         device = make_device([framed_response(tree)])
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
+        with patch.dict(os.environ, {"ZXTOUCH_TRACE_FLOW": "1"}), contextlib.redirect_stdout(buf):
             received = device.get_element_tree()
         self.assertEqual(received, tree)
         self.assertEqual(device.s.sent, [datahandler.format_socket_data(

@@ -34,9 +34,11 @@ class OpenCVTemplateMatchTests(unittest.TestCase):
             "engine": "opencv",
         }
         reply2 = dict(reply1, matches=[], count=0)
+        import os
+        from unittest.mock import patch
         dev = make_device([framed_response(reply1), framed_response(reply2)])
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
+        with patch.dict(os.environ, {"ZXTOUCH_TRACE_FLOW": "1"}), contextlib.redirect_stdout(buf):
             res1 = dev.match_templates(["/var/mobile/Library/ZXTouch/templates/a.png"], capture_slot="cur")
             self.assertEqual(dev._last_frame_id, 1024)
             res2 = dev.match_templates(

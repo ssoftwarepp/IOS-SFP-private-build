@@ -19,7 +19,7 @@ class QueryDiagnosticsTests(unittest.TestCase):
         self.output = io.StringIO()
 
     def test_image_success_and_error_preserve_result_and_exception(self):
-        with contextlib.redirect_stdout(self.output), patch.object(self.device, "_ax_deadline") as deadline, patch.object(
+        with patch.dict(os.environ, {"ZXTOUCH_TRACE_FLOW": "1"}), contextlib.redirect_stdout(self.output), patch.object(self.device, "_ax_deadline") as deadline, patch.object(
                 self.device, "_json_query", return_value={"matches": [{"score": 0.95}]}) as query:
             deadline.return_value.__enter__.return_value = None
             result = self.device.match_templates(["/secret/template.png"])

@@ -3,9 +3,11 @@ import base64
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "zxtouch" / "python"))
@@ -30,7 +32,7 @@ class MatchTemplatesGrayTests(unittest.TestCase):
         }
         dev_default = make_device([framed_response(reply)])
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
+        with patch.dict(os.environ, {"ZXTOUCH_TRACE_FLOW": "1"}), contextlib.redirect_stdout(buf):
             res = dev_default.match_templates(["/var/mobile/Library/ZXTouch/templates/btn.png"])
         self.assertEqual(res, reply)
         self.assertIn("templates=1 matches=1 gray=0", buf.getvalue())
@@ -42,7 +44,7 @@ class MatchTemplatesGrayTests(unittest.TestCase):
         gray_reply = dict(reply, gray=True)
         dev_gray = make_device([framed_response(gray_reply)])
         buf_gray = io.StringIO()
-        with contextlib.redirect_stdout(buf_gray):
+        with patch.dict(os.environ, {"ZXTOUCH_TRACE_FLOW": "1"}), contextlib.redirect_stdout(buf_gray):
             res_gray = dev_gray.match_templates(
                 ["/var/mobile/Library/ZXTouch/templates/btn.png"],
                 region=(0, 0, 400, 400),
