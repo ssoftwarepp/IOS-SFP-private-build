@@ -600,10 +600,10 @@ int main(void)
             ZXHealthReleasePower();
             _exit(0);
         };
-        termSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_global_queue(QOS_CLASS_HIGH, 0));
+        termSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
         dispatch_source_set_event_handler(termSrc, shutdownBlock);
         dispatch_resume(termSrc);
-        intSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, dispatch_get_global_queue(QOS_CLASS_HIGH, 0));
+        intSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
         dispatch_source_set_event_handler(intSrc, shutdownBlock);
         dispatch_resume(intSrc);
     }
