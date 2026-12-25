@@ -1,10 +1,10 @@
 # IOS-SFP 接口参考
 
-适用源码：本仓库当前 HTTP、Socket、Python 实现（对应 `1.0.2-sfp32-iossfp20261225`）。本文按实际代码说明参数、返回值、异常与注意事项，不把浏览器调试页面当作脚本运行的前置条件。
+适用源码：本仓库当前 HTTP、Socket、Python 实现（对应 `1.0.2-sfp33-health20261225`）。本文按实际代码说明参数、返回值、异常与注意事项，不把浏览器调试页面当作脚本运行的前置条件。
 
-- **覆盖范围**：项目公开的 **25 个**控制台 HTTP 路由、TCP 6000 全部核心任务（含 Task 30–36、42–52）、`iossfp.client.IOSSFP`（别名 `iossfp`）的 **74 个**公开方法（含 `disconnect`/`reconnect`/`crop_image`，不含 `__init__` 与私有方法），以及 `iossfp.automation` / `iossfp.batch_scan` 进程内辅助函数。
+- **覆盖范围**：项目公开的 **25 个**控制台 HTTP 路由、TCP 6000 全部核心任务（含 Task 30–36、42–52）、`iossfp.client.IOSSFP`（别名 `iossfp`）的 **81 个**公开方法（含 `disconnect`/`reconnect`/`crop_image`，不含 `__init__` 与私有方法），以及 `iossfp.automation` / `iossfp.batch_scan` 进程内辅助函数。
 - **相关专题文档**：脚本设置页与声明式 XUI（`ui.json` / `show_ui` / `window.iosSfpBridge`）见 [SCRIPT_SETTINGS.md](SCRIPT_SETTINGS.md)；加密脚本与云更新见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。
-- **源码对照**：HTTP 路由源自 [`RemoteDashboardServer.m`](app/iossfp/RemoteDashboardServer.m)、[`DashboardTools.inc`](app/iossfp/DashboardTools.inc) 和 [`AdvancedTools.inc`](app/iossfp/AdvancedTools.inc)；设备控制与 XUI 源自 [`DeviceControl.mm`](pccontrol/DeviceControl.mm)、[`ScriptSettings.xm`](pccontrol/ScriptSettings.xm) 和 [`xui_renderer.html`](layout/usr/share/iossfp/ui/xui_renderer.html)；Python SDK 源自 [`client.py`](layout/usr/share/iossfp/python/iossfp/client.py)、[`automation.py`](layout/usr/share/iossfp/python/iossfp/automation.py) 和 [`batch_scan.py`](layout/usr/share/iossfp/python/iossfp/batch_scan.py)。
+- **源码对照**：HTTP 路由源自 [`RemoteDashboardServer.m`](app/iossfp/RemoteDashboardServer.m)、[`DashboardTools.inc`](app/iossfp/DashboardTools.inc) 和 [`AdvancedTools.inc`](app/iossfp/AdvancedTools.inc)；设备控制、健康守护与 XUI 源自 [`DeviceControl.mm`](pccontrol/DeviceControl.mm)、[`DeviceHealth.m`](iossfp-runner/DeviceHealth.m)、[`ScriptSettings.xm`](pccontrol/ScriptSettings.xm) 和 [`xui_renderer.html`](layout/usr/share/iossfp/ui/xui_renderer.html)；Python SDK 源自 [`client.py`](layout/usr/share/iossfp/python/iossfp/client.py)、[`automation.py`](layout/usr/share/iossfp/python/iossfp/automation.py) 和 [`batch_scan.py`](layout/usr/share/iossfp/python/iossfp/batch_scan.py)。
 
 ## 1. 入口、认证与坐标
 
@@ -165,7 +165,7 @@ curl -X POST "http://$DEVICE_IP:8080/api/ocr?token=$PAIR_TOKEN" -H 'Content-Type
 | 48 硬件按键 | `TASK_PRESS_KEY`：`<key>[;;<durationMs>]`；支持键盘键 `enter/return/tab/delete/del/backspace/space/up/down/left/right`（HID Page `0x07`）与物理键 `home/power/volume_up/volume_down/mute`（Consumer Page `0x0C`）；`durationMs` 1..5000（默认 50/100） | `0\r\n`；非法键名或分发失败 `-1;;原因\r\n`。 |
 | 49 PaddleOCR | 可选 Base64(UTF-8 JSON `{"region":[x,y,w,h],"minConfidence":0.3,"screenshot":"/abs/path.png"}`)；省略 `region` 默认全屏 `[0,0,0,0]`，省略 `minConfidence` 默认 `0.3`，省略 `screenshot` 实时截屏 | `0;;application/json;;N\r\n` + JSON `{texts:[{text,x,y,width,height,confidence}],engine:"paddleocr",provider,worker_pid}`；失败 `-1;;原因\r\n`。 |
 | 50 云同步指令 | `TASK_CLOUD_SYNC`（仅限本机 loopback `127.0.0.1`）：Base64(UTF-8 JSON `{action,...}`)；供 `iossfp.app` 与 `iossfp-runner` 间执行 `probe_cert` / `trust_cert` / `sync_catalog` / `install` 等云更新操作 | `0;;application/json;;N\r\n` + JSON 结果；非本机来源或非法请求返回 `-1;;原因\r\n`。 |
-| 51 设备控制中枢 | `TASK_DEVICE_CONTROL`：Base64(UTF-8 JSON `{"action":"<名称>", ...}`)；支持 15 个 action：`open_url`、`get_screen_state`、`set_blackout`、`wake_screen`、`get_brightness`、`set_brightness`、`get_volume`、`set_volume`、`set_mute`、`get_network_state`、`set_network`、`get_vpn_state`、`set_vpn`、`get_system_alert`、`dismiss_system_alert` | `0;;application/json;;N\r\n` + 定长 JSON（含 `ok:true/false` 及各 action 字段，详见第 5.6 节）。 |
+| 51 设备控制中枢 | `TASK_DEVICE_CONTROL`：Base64(UTF-8 JSON `{"action":"<名称>", ...}`)；支持 21 个 action：`open_url`、`get_screen_state`、`set_blackout`、`unlock_screen`、`wake_screen`、`get_brightness`、`set_brightness`、`get_volume`、`set_volume`、`set_mute`、`get_network_state`、`set_network`、`get_vpn_state`、`set_vpn`、`get_system_alert`、`dismiss_system_alert`、`get_device_health`、`configure_device_health`、`get_process_memory`、`get_system_metrics`、`safe_reboot` | `0;;application/json;;N\r\n` + 定长 JSON（含 `ok:true/false` 及各 action 字段，详见第 5.6 节）。 |
 | 52 运行时交互 UI | `TASK_SHOW_UI`：Base64(UTF-8 JSON `{"schema"?:{...},"values"?:{...},"html"?:str,"title"?:str,"timeout"?:300}`)；在 SpringBoard 顶层弹出表单并阻塞等待用户提交、取消或超时（5..1800 秒） | `0;;application/json;;N\r\n` + 定长 JSON `{ok,submitted,cancelled,timeout?,data,error?}`（详见第 5.7 节）。 |
 | 27/1 Vision OCR | 第一个参数 `1`，然后 `region`、`custom_words`、`minimum_height`、`recognition_level`、`languages`、`auto_correct`、`debug_image_path` | 普通文本响应 `0;;text,,x,,y,,width,,height;;...\r\n`。 |
 | 27/2 OCR 语言 | 第一个参数 `2`，然后 `recognition_level` | 普通文本响应，可用语言字符串列表。 |
@@ -327,9 +327,9 @@ finally:
 
 ---
 
-### 5.6 设备控制中枢（Task 51：URL、息屏挂机、屏幕/亮度/音量、网络、系统 VPN、系统弹窗）
+### 5.6 设备控制中枢（Task 51：URL、息屏挂机、无密码解锁、亮度/音量、网络/VPN、系统弹窗、电池防鼓包与健康遥测、安全自愈重启）
 
-所有设备控制方法均通过 TCP 6000 任务 **51（`TASK_DEVICE_CONTROL`）** 在 SpringBoard 进程内执行，采用统一返回约定：
+所有设备控制方法均通过 TCP 6000 任务 **51（`TASK_DEVICE_CONTROL`）** 入口执行（屏幕/网络/VPN/弹窗在 SpringBoard 进程内执行，电池 SMC/健康/遥测/安全重启转发给 `iossfp-runner` 后台执行），采用统一返回约定：
 - **成功**：返回 `(True, result_dict)`（极少数便捷方法如 `get_brightness()`、`list_vpns()` 会直接提取值返回 `(True, float)` / `(True, list)`，下表已逐项标明）；
 - **底层失败或动作不支持**：返回 `(False, error_str)`；
 - **调用方参数类型/范围非法**：直接抛 `ValueError` 或 `TypeError`（不发送网络包）。
@@ -340,13 +340,14 @@ finally:
 | --- | --- | --- |
 | `open_url(url)` | `url` 必填非空字符串。<br>成功：`(True, {"ok": True, "url": str, "method": "UIApplication" \| "LSApplicationWorkspace"})` | 优先通过 `UIApplication openURL:options:completionHandler:` 打开，失败自动回退 `LSApplicationWorkspace openSensitiveURL:withOptions:`。支持 `https://`、`App-Prefs:root=...` 及任意第三方 App URL Scheme（如 `weixin://`、`snssdk1128://`）。 |
 
-#### 2) 24h 息屏挂机（Blackout）、锁屏检测与屏幕唤醒
+#### 2) 24h 息屏挂机（Blackout）、锁屏检测与无密码锁屏直解
 
 | 方法签名 | 参数与返回值 | 说明与注意事项 |
 | --- | --- | --- |
-| `get_screen_state()` | 无参数。<br>成功：`(True, {"ok": True, "locked": bool, "lock_screen_visible": bool, "screen_on": bool, "dimmed": bool, "brightness": float, "blackout": bool})` | 聚合查询 `SBLockScreenManager`、`SBLockStateAggregator`、`SBBacklightController`、`BKSDisplayBrightness` 与当前 Blackout 状态。 |
+| `get_screen_state()` | 无参数。<br>成功：`(True, {"ok": True, "locked": bool, "passcode_locked": bool, "lock_screen_visible": bool, "screen_on": bool, "dimmed": bool, "brightness": float, "blackout": bool})` | 聚合查询 `SBLockScreenManager`、`SBLockStateAggregator`（`lockState & 2` 判定 `passcode_locked`）、`SBBacklightController`、`BKSDisplayBrightness` 与当前 Blackout 状态。 |
 | `set_blackout(enabled)` | `enabled` 必填 `bool`。<br>成功：返回最新屏幕状态字典（同 `get_screen_state()`，含 `"blackout": bool`）。 | **24 小时省电防烧屏挂机模式**：`enabled=True` 时记住当前亮度，将 `DisplayBrightnessFactor` 置 `0`（回退背光 0.0）并调用 `preventIdleSleep` 阻止息屏锁屏；期间截屏、OpenCV 找图、PaddleOCR、AX 树与触摸**全速正常运行**。`enabled=False` 自动恢复原亮度与正常休眠。<br>**物理紧急恢复**：即使脚本异常退出停留在黑屏，手机端随时按 **`音量+ → 音量- → 音量+`**（1.5 秒内）或 **连按 3 次 `Home`** 即可硬件级强制退出 Blackout 并亮屏！ |
-| `wake_screen(go_home=False)` | `go_home` 可选 `bool`（默认 `False`）。<br>成功：`(True, {"ok": True, "before_state": dict, "after_state": dict})` | 唤醒背光（若处于 Blackout 则同步退出）。当 `go_home=True` 时，根据唤醒前状态自动补发 HID 电源/Home 组合键（灭屏发 Power+Home，锁屏发两次 Home，已亮屏发一次 Home）以无密码回到主屏。 |
+| `unlock_screen()` | 无参数。<br>成功：`(True, {"ok": True, "unlocked": True, "passcode_locked": False, "before_state": dict, "after_state": dict})`<br>密码锁设备：`(False, "Device is passcode locked; passwordless unlock cannot bypass passcode")` | **无密码锁屏直接解锁**：退出 Blackout 并亮屏，调用 `SBLockScreenManager unlockUIFromSource:0 withOptions:` + `SBCoverSheetPresentationManager setCoverSheetPresented:NO`（最多重试 3 次，第 2 次补发 Home 键）。检测到设置了锁屏密码时立即返回失败，不会盲试误触锁定。 |
+| `wake_screen(go_home=False, unlock=True)` | `go_home` 可选 `bool`（默认 `False`）；`unlock` 可选 `bool`（默认 `True`）。<br>成功：`(True, {"ok": True, "unlocked": bool, "passcode_locked": bool, "before_state": dict, "after_state": dict})` | 唤醒背光（若处于 Blackout 则同步退出）。当 `unlock=True` 且无锁屏密码时自动执行无密码直解；当 `go_home=True` 且当前不在主屏时先发 HID Home 键，失败或仍未切回主屏时自动回退 `UIApplication _simulateHomeButtonPressWithCompletion:`。 |
 
 #### 3) 屏幕亮度、媒体音量与静音控制
 
@@ -382,6 +383,22 @@ finally:
 | `get_system_alert()` | 无参数。<br>无弹窗：`(True, {"ok": True, "present": False, "title": "", "message": "", "buttons": []})`<br>有弹窗：`(True, {"ok": True, "present": True, "title": str, "message": str, "buttons": list[str], "item_class": str})` | 检查 SpringBoard 的 `SBAlertItemsController.visibleAlertItem` 及顶层 `UIAlertController`（覆盖低电量 20%/10%、iOS 更新提醒、无法连接 iTunes Store、信任电脑、定位/通知/跟踪等系统权限弹框）。**仅在主动调用时检查，不做全局自动 Hook**，绝不误杀业务流程中合法的「打开/允许」。 |
 | `dismiss_system_alert(button=None)` | `button` 可选非空字符串（指定要点按的按钮文字，先精确匹配再忽略大小写匹配）。<br>无弹窗：`(True, {"ok": True, "dismissed": False, "reason": "no_active_alert"})`<br>已关闭：`(True, {"ok": True, "dismissed": True, "title": str, "button": str, "method": str})` | 传 `button` 时精确触发对应 `UIAlertAction`（若不存在对应按钮返回 `(False, "Alert button not found: ...")`）；省略 `button` 时按安全优先级自动选择：`UIAlertActionStyleCancel` → 安全消极文案（`取消/关闭/稍后/以后/好/确定/Cancel/Close/Later/Not Now/Dismiss/OK`）→ 单按钮唯一选项 → `deactivateForButton` / `deactivate` / `deactivateAlertItem:`。 |
 
+#### 7) 电池防鼓包保护（SMC `CHTE`）、温控与设备健康/遥测
+
+| 方法签名 | 参数与返回值 | 说明与约束 |
+| --- | --- | --- |
+| `get_device_health(action="status", *, limit=None, since_ms=None, clear=False)` | `action` 为 `"status"` / `"history"` / `"alerts"`；`limit` `1..1440`；`since_ms` 毫秒时间戳；`clear=True` 可在拉取 `alerts` 后清空列表。<br>`status` 返回：`{"ok": True, "battery": {"available", "percent", "healthPercent", "cycleCount", "temperatureC", "voltageMv", "amperageMa", "powerW", "isCharging", "externalConnected", "chargeInhibited", "adapter": {...}}, "policy": {"chargeMode", "chargeControl", "chargeInhibitReason", "limitHolding", "thermalPaused", "throttling", "dimmed"}, "thermal": {"state", "simulationMode"}, "memory": {"totalMB", "freeMB", "activeMB", "inactiveMB", "wiredMB", "compressedMB", "pressure", "availableLevel"}, "storage": {"freeMB", "totalMB"}, "boot_time": int, "uptime_seconds": int, "config": dict, "alerts": list}`。<br>`history` 返回：`{"ok": True, "samples": [...], "interval_seconds": 60}`（最多保留 1440 条即 24h）。<br>`alerts` 返回：`{"ok": True, "alerts": [{"time", "kind", "severity", "message", "details"?}, ...]}`。 | `iossfp-runner` 后台每 30 秒评估电池与温控策略、每 60 秒采样健康曲线，自动监测并记录内存压力（`memory_pressure`/`low_memory`）、低磁盘（`low_storage`）、高温（`temperature`/`thermal*`）、`CrashReporter` 下新出现的 `JetsamEvent`/`panic` 及异常重启（`reboot`）。配置持久化于 `/var/mobile/Library/IOS-SFP/config/tweak/device_health.json`。 |
+| `configure_device_health(*, charge_limit=None, charge_mode=None, thermal=None, alerts=None)` | 至少传一个字段：<br>• `charge_limit`: `{"enabled": bool, "low": 5..99, "high": 6..100}`（要求 `low < high`，默认关闭、`50..80`）<br>• `charge_mode`: `"auto"` / `"inhibit"` / `"allow"`<br>• `thermal`: `{"enabled": bool, "pauseChargingC": 40, "throttleC": 43, "dimC": 45, "resumeC": 37}`<br>• `alerts`: `{"freeStorageMB": 2048, "availableMemoryPercent": 8, "temperatureC": 42}`<br>成功：返回更新并立即执行一次策略评估后的 `status` 字典。 | **24h 插电挂机防鼓包核心**：通过 `AppleSMC` `CHTE` 键实现硬件级停充（`mobile` 权限不足时自动回退免密 `sudo -n iossfpb --smc-charge <0\|1>`）。<br>**三道安全释放保障**：守护退出（`SIGTERM`/`SIGINT`）、执行 `safe_reboot("userspace")` 前、以及卸载 `.deb`（`prerm`）时都会自动写回 `CHTE=0` / `CHIE=0`，绝不会让手机停充锁死。 |
+| `set_charge_limit(enabled, low=50, high=80)` | `enabled` 必填 `bool`；`5 <= low < high <= 100`。<br>返回同 `configure_device_health(...)`。 | 一键开关电池防鼓包限充的快捷封装；也可在手机端 App「设置 → 电池防鼓包保护（50%–80%）」直接切换。 |
+| `get_process_memory(process=None, limit=15)` | `process` 可选子串过滤（忽略大小写）；`limit` `1..100`（默认 `15`）。<br>成功：`(True, {"ok": True, "matched": int, "processes": [{"pid", "name", "footprint_mb", "peak_footprint_mb", "resident_mb"}, ...]})` | 基于 `proc_pid_rusage(RUSAGE_INFO_V4)` 按当前物理内存占用 `footprint_mb` 降序返回 Top 进程，便于排查目标 App / `SpringBoard` / `iossfp-ocr-worker` 内存泄漏。 |
+| `get_system_metrics(duration_ms=2000, interval_ms=1000, process=None)` | `interval_ms` `250..5000`；`duration_ms` `interval_ms..30000`；`process` 可选进程名子串或正整数 PID。<br>成功：`(True, {"ok": True, "interval_ms": int, "duration_ms": int, "summary": {"samples", "cpu_average_percent", "cpu_peak_percent", "gpu_peak_percent"}, "samples": [{"offset_ms", "cpu", "memory", "gpu", "network", "energy", "process"?}, ...]})` | 阻塞采样指定时长（客户端自动临时延长 Socket 超时至 `duration_ms/1000 + 15s`），返回多核 CPU、IOGPU 利用率、内存、各网卡实时收发速率、电池功耗及指定进程的 CPU/内存/磁盘 IO 速率。 |
+
+#### 8) 安全自愈重启（禁止硬重启保护越狱）
+
+| 方法签名 | 参数与返回值 | 说明与保护机制 |
+| --- | --- | --- |
+| `safe_reboot(mode="sbreload")` | `mode` 仅接受 `"sbreload"`（别名 `"respring"`）或 `"userspace"`（别名 `"userspace_reboot"`）。<br>成功：`(True, {"ok": True, "mode": "sbreload" \| "userspace", "scheduled": True})` | 约 350ms 后异步触发软重启，确保当前 TCP 响应先返回客户端：<br>• `"sbreload"`：安全重载 SpringBoard（适合 UI/AX 卡死恢复）；<br>• `"userspace"`：先自动释放 SMC `CHTE=0`/`CHIE=0`，再执行 `launchctl reboot userspace`（深度清理内存与系统守护，**不断越狱**）。<br>**防掉越狱硬锁**：传入 `"full"` / `"hardware"` / `"full_reboot"` / `"hardware_reboot"` 时，Python SDK 直接抛 `ValueError`，原生 `DeviceHealth.m` 亦硬性拒绝。 |
+
 #### Task 51 设备控制完整 Python 示例
 
 ```python
@@ -390,11 +407,25 @@ from iossfp.client import IOSSFP
 
 phone = IOSSFP("127.0.0.1")
 try:
-    # 1) 免注入输入中文并回车（对 Choicy 屏蔽 App / WebView 同样有效）
+    # 1) 无密码锁屏直解并亮屏
+    ok, screen = phone.get_screen_state()
+    if ok and screen["locked"] and not screen["passcode_locked"]:
+        phone.unlock_screen()
+
+    # 2) 开启 24h 挂机电池防鼓包（50%–80%）+ 温控保护
+    phone.configure_device_health(
+        charge_limit={"enabled": True, "low": 50, "high": 80},
+        thermal={"enabled": True, "pauseChargingC": 40, "throttleC": 43, "dimC": 45, "resumeC": 37},
+    )
+    ok, health = phone.get_device_health("status")
+    if ok:
+        print("电量/温度:", health["battery"]["percent"], health["battery"]["temperatureC"])
+
+    # 3) 免注入输入中文并回车（对 Choicy 屏蔽 App / WebView 同样有效）
     phone.input_text("自动化测试_中文123")
     phone.press_key("enter")
 
-    # 2) 24h 挂机初始化：静音 + 清理可能挡路的系统弹窗 + 息屏省电
+    # 4) 24h 挂机初始化：静音 + 清理可能挡路的系统弹窗 + 息屏省电
     phone.set_mute(True)
     ok, alert = phone.get_system_alert()
     if ok and alert["present"]:
@@ -402,13 +433,12 @@ try:
         phone.dismiss_system_alert()  # 或传 button="关闭" / button="允许"
     phone.set_blackout(True)          # 手机端按 音量+ - + 或连按 3 次 Home 可随时紧急亮屏
 
-    # 3) 打开目标 App URL Scheme
-    phone.open_url("App-Prefs:root=General")
+    # 5) 监控高内存进程（异常时可调用 phone.safe_reboot("sbreload") 或 "userspace" 自愈）
+    ok, top = phone.get_process_memory(limit=5)
+    if ok:
+        print("Top 内存进程:", top["processes"])
 
-    # 4) 蜂窝换 IP（仅建议在手机本地 127.0.0.1 运行时调用）
-    # phone.cycle_airplane_mode(wait_s=3.0)
-
-    # 5) 系统 VPN 查询与开关
+    # 6) 系统 VPN 查询与开关
     ok, vpns = phone.list_vpns()
     if ok and vpns:
         target = vpns[0]["name"]

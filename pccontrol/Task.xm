@@ -220,6 +220,9 @@ static BOOL zxPressKey(NSString *key, NSUInteger durationMs) {
         BOOL released = pressed && zxSendKeyEvent(hidClient, page, usage.unsignedShortValue, NO);
         success = pressed && released;
     });
+    if (!success && [name isEqualToString:@"home"]) {
+        success = zxSimulateHomeButtonFallback();
+    }
     return success;
 }
 

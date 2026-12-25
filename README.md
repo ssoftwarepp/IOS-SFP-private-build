@@ -1,13 +1,13 @@
 # IOS-SFP
 
-IOS-SFP 是面向 iOS 15–18 越狱环境（Rootless / Roothide）的原生自动化运行平台：提供系统级触控与免注入硬件 HID 文本/按键、SpringBoard 设备控制中枢（24h 息屏挂机、屏幕/亮度/音量、网络与系统 VPN、系统弹窗按需清理）、设备端 AX 元素树与坐标命中、OpenCV 共享内存零拷贝多图匹配、PaddleOCR 离线识别、声明式 XUI 表单与运行时交互弹窗、中文远程控制台，以及**开放式脚本加密（`.sfb`）、离线运行与 24 小时常驻云更新体系**。
+IOS-SFP 是面向 iOS 15–18 越狱环境（Rootless / Roothide）的原生自动化运行平台：提供系统级触控与免注入硬件 HID 文本/按键、SpringBoard 设备控制中枢（24h 息屏挂机、无密码锁屏直解、屏幕/亮度/音量、网络与系统 VPN、系统弹窗按需清理、电池防鼓包与温控保护、设备健康遥测与安全自愈重启）、设备端 AX 元素树与坐标命中、OpenCV 共享内存零拷贝多图匹配、PaddleOCR 离线识别、声明式 XUI 表单与运行时交互弹窗、中文远程控制台，以及**开放式脚本加密（`.sfb`）、离线运行与 24 小时常驻云更新体系**。
 
 - 协议与完整 Python SDK / HTTP 接口参考：[API_REFERENCE.md](API_REFERENCE.md)
 - 手机端脚本设置页、声明式 XUI（`ui.json`）与运行时弹窗（`show_ui`）：[SCRIPT_SETTINGS.md](SCRIPT_SETTINGS.md)
 - 云更新与脚本加密（`.sfb` / 双 TOFU / 24h 守护）技术文档：[CLOUD_UPDATE.md](CLOUD_UPDATE.md)
 - AX 参数化与稳定性 / `visible2095` 诊断文档：[AX_PARAMS_AND_STABILITY_20261202.md](AX_PARAMS_AND_STABILITY_20261202.md)、[AX_VISIBLE2095_DIAGNOSTICS.md](AX_VISIBLE2095_DIAGNOSTICS.md)
 
-当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp32-iossfp20261225`（Rootless & Roothide 双包公开编译，零内置密钥）。
+当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp33-health20261225`（Rootless & Roothide 双包公开编译，零内置密钥）。
 
 ---
 
@@ -26,9 +26,9 @@ Ubuntu / 本机服务端（servers_v2）
         │ HTTPS（系统信任或双 TOFU 自动锁定自签 CA + 发布公钥）
         ▼
 iPhone 越狱设备（IOS-SFP .deb / com.iossfp.platform）
-  ├─ iossfp.app           -> 设置页云更新配置、云脚本导入、按脚本开启 [24h] 守护、脚本设置（index.html / ui.json）、日志查看
-  ├─ pccontrol.dylib      -> SpringBoard 侧 Socket 6000 服务、8080 控制台、DeviceControl 设备控制、XUI 设置页/运行时弹窗、AX 与守护恢复
-  ├─ iossfp-runner        -> LaunchDaemon（com.iossfp.runner）：SFBCrypto 验签/解密、内存管道执行、离线密钥缓存、后台预下载热重载
+  ├─ iossfp.app           -> 设置页云更新配置、云脚本导入、按脚本开启 [24h] 守护、电池防鼓包开关与设备健康状态、脚本设置（index.html / ui.json）、日志查看
+  ├─ pccontrol.dylib      -> SpringBoard 侧 Socket 6000 服务、8080 控制台、DeviceControl 设备控制（含无密码直解与 Home 回退）、XUI 设置页/运行时弹窗、AX 与守护恢复
+  ├─ iossfp-runner        -> LaunchDaemon（com.iossfp.runner）：SFBCrypto 验签/解密、内存管道执行、离线密钥缓存、后台预下载热重载、电池防鼓包（SMC CHTE）/温控/健康遥测与安全自愈重启
   └─ iossfp-ocr-worker    -> arm64 独立推理进程（OpenCV 模板匹配 + PaddleOCR ONNX）
 ```
 
@@ -70,12 +70,15 @@ iPhone 越狱设备（IOS-SFP .deb / com.iossfp.platform）
 ## 三、核心能力总览
 
 - **触摸、免注入输入与硬件物理键（Task 10 / 47 / 48）**：
-  - Socket 6000 与 Python `iossfp` SDK（`from iossfp.client import IOSSFP`，共 **74 个公开方法**）支持单/多指触控、切前台、结束进程、清数据、剪贴板读写与粘贴、弹框、取色/找色、运行/停止脚本、录制回放及音量键浮窗面板。
+  - Socket 6000 与 Python `iossfp` SDK（`from iossfp.client import IOSSFP`，共 **81 个公开方法**）支持单/多指触控、切前台、结束进程、清数据、剪贴板读写与粘贴、弹框、取色/找色、运行/停止脚本、录制回放及音量键浮窗面板。
   - **免注入原生 HID Unicode 输入（Task 47 `input_text`）**：优先走 `IOHIDEventCreateUnicodeEvent`（UTF-16LE）直达前台进程，支持中文/英文/Emoji/符号/换行，**无需向目标 App 注入 Dylib**（Choicy 屏蔽 App、WebView、游戏及系统弹窗均可输入），运行时不可用时自动回退 `appdelegate` 通知。
-  - **硬件级 HID 按键（Task 48 `press_key` / `press_*`）**：支持 `enter/return/tab/delete/backspace/space/up/down/left/right` 以及 Consumer 物理键 `home`、`power`、`volume_up`、`volume_down`、`mute`（可配按住时长 `1..5000ms`）。
-- **SpringBoard 设备控制中枢（Task 51 `DeviceControl.mm`）**：
+  - **硬件级 HID 按键（Task 48 `press_key` / `press_*`）**：支持 `enter/return/tab/delete/backspace/space/up/down/left/right` 以及 Consumer 物理键 `home`（HID 失败自动回退 `UIApplication _simulateHomeButtonPressWithCompletion:`）、`power`、`volume_up`、`volume_down`、`mute`（可配按住时长 `1..5000ms`）。
+- **SpringBoard 设备控制中枢（Task 51 `DeviceControl.mm` + `iossfp-runner/DeviceHealth.m`）**：
   - **24h 息屏挂机（`set_blackout`）**：通过 `BKSDisplayBrightness` / `DisplayBrightnessFactor=0` 熄灭背光并阻止休眠锁屏，挂机期间截图/OpenCV/OCR/AX/触控全速照跑；手机端随时可通过物理紧急组合 **`音量+ → 音量- → 音量+`** 或 **连按 3 次 `Home`** 立即亮屏恢复。
-  - **屏幕、亮度与音量控制**：`get_screen_state`（锁屏/熄屏/变暗/亮度/息屏状态）、`wake_screen(go_home=...)`、`get/set_brightness`、`get/set_volume`、`set_mute`、`open_url`（支持 `http(s)://` 与任意 App URL Scheme）。
+  - **无密码锁屏直解、屏幕、亮度与音量控制**：`get_screen_state`（含 `passcode_locked` 密码锁检测）、`unlock_screen()`（无密码锁屏直接调用 `SBLockScreenManager` + `SBCoverSheetPresentationManager` 稳定解锁，有密码时立即报错不盲试）、`wake_screen(go_home=..., unlock=...)`、`get/set_brightness`、`get/set_volume`、`set_mute`、`open_url`。
+  - **电池防鼓包保护（SMC `CHTE`）+ 温控守护**：默认关闭，可在 App「设置 → 电池防鼓包保护（50%–80%）」一键开启，或通过 `set_charge_limit(True, low=50, high=80)` / `configure_device_health(...)` 精细配置；支持滞回限充与 `40°C` 停充 / `43°C` 轻度限频 / `45°C` 自动息屏 / `37°C` 恢复；在守护停止、用户空间重启及包卸载（`prerm`）时均自动释放 `CHTE=0` / `CHIE=0`，绝不锁死充电。
+  - **设备健康遥测与性能采样**：`get_device_health(action="status|history|alerts")` 采集电池温度/健康度/循环/功率、内核内存压力与可用水位、`/private/var` 剩余空间、`JetsamEvent`/`panic` 崩溃及异常重启历史；`get_process_memory()` 统计进程物理内存占用排行；`get_system_metrics()` 采样多周期 CPU/GPU/网络/能耗与单进程指标。
+  - **安全自愈重启（禁止硬重启）**：`safe_reboot(mode="sbreload"|"userspace")` 仅支持 `sbreload` 软重载与 `launchctl reboot userspace` 用户空间重启（后者自动先释放 SMC 限充），前后端硬性拦截 `full`/`hardware` 硬件重启，避免 Dopamine 掉越狱。
   - **网络与系统 VPN 控制**：`get_network_state` / `set_network` / `set_airplane_mode` / `set_wifi` / `set_cellular` / `cycle_airplane_mode`（蜂窝流量一键开关飞行模式换 IP）；`get_vpn_state` / `list_vpns` / `set_vpn(enabled, name=None)` 直接读写系统「设置 → VPN」（`VPNPreferences.bundle` `VPNConnectionStore`，支持原生 IPSec/IKEv2 及小火箭/WireGuard 等 Personal VPN 切换）。
   - **系统弹窗按需检测与清理**：`get_system_alert` / `dismiss_system_alert(button=None)` 仅在脚本主动调用时查询并关闭 SpringBoard 系统级弹窗（低电量、更新提示、iTunes 异常、系统权限等），**零全局 Hook**，绝不误杀业务流程里的「打开/允许」。
 - **声明式 XUI 表单、原生 Bridge 与运行时交互弹窗（Task 36 / 52 + `ui.json`）**：
@@ -99,8 +102,8 @@ iPhone 越狱设备（IOS-SFP .deb / com.iossfp.platform）
 IOS-SFP/
   app/                      # iOS 客户端 App（app/iossfp.xcodeproj、app/iossfp/、shortcutext）
   pccontrol/                # SpringBoard Tweak（SocketServer / Task / DeviceControl / ScriptSettings / Play / Runner / AX / Screen）
-  iossfp-runner/            # LaunchDaemon（com.iossfp.runner：SFBCrypto / SFBExecutor / CloudUpdater）
-  iossfp-binary/            # 命令行辅助工具（iossfpb）
+  iossfp-runner/            # LaunchDaemon（com.iossfp.runner：SFBCrypto / SFBExecutor / CloudUpdater / DeviceHealth）
+  iossfp-binary/            # 命令行与提权辅助工具（iossfpb：含 --smc-charge / --sbreload / --userspace-reboot）
   ocrworker/                # arm64 独立视觉进程（iossfp-ocr-worker：PaddleOCR ONNX + OpenCV 模板匹配 + verify_package.py）
   appdelegate/              # 应用侧键盘回退辅助 Tweak
   layout/                   # .deb 打包布局（DEBIAN/postinst*、Python iossfp SDK、内置 xui_renderer.html、Settings Form 示例）
@@ -137,12 +140,28 @@ python3 ocrworker/verify_package.py packages/*.deb
 
 ## 六、目前验证边界
 
-- **已完成自动化与本机合约验证**：240+ 项 Python 单元/集成测试（含 `tests/test_device_control.py`、`tests/test_xui_runtime.py`、`xui_renderer.html` Node.js 语法检查与全新品牌/标识清零校验）、macOS 原生 `SFBCrypto` 与 Task 34 向量测试、GitHub Actions Xcode `arm64/arm64e` App 编译与 Rootless/Roothide 双 `.deb` 打包。
-- **待真机实测确认项**：`com.iossfp.platform`（`1.0.2-sfp32-iossfp20261225`）新版 `.deb` 安装到越狱 iPhone 后的真机全链路验证（HID Unicode 免注入输入、Blackout 息屏与物理键紧急恢复、飞行模式/Wi-Fi/蜂窝与系统 VPN 切换、SpringBoard 弹窗清理、声明式 `ui.json` 截屏框选/取色及运行时 `show_ui`）。
+- **已完成自动化与本机合约验证**：248 项 Python 单元/集成测试（含 `tests/test_device_control.py`、`tests/test_device_health.py`、`tests/test_xui_runtime.py`、`xui_renderer.html` Node.js 语法检查与全新品牌/标识清零校验）、macOS 原生 `SFBCrypto` 与 Task 34 向量测试、GitHub Actions Xcode `arm64/arm64e` App 编译与 Rootless/Roothide 双 `.deb` 打包。
+- **待真机实测确认项**：`com.iossfp.platform`（`1.0.2-sfp33-health20261225`）新版 `.deb` 安装到越狱 iPhone 后的真机全链路验证（HID Unicode 免注入输入、Blackout 息屏与物理键紧急恢复、无密码锁屏直解、SMC `CHTE` 电池限充与温控守护、设备健康遥测、安全自愈重启、网络/VPN 切换、声明式 `ui.json` 及运行时 `show_ui`）。
 
 ---
 
 ## 七、版本演进记录
+
+### v29 电池防鼓包保护（SMC `CHTE`）+ 温控/健康遥测 + 无密码锁屏直解 + 安全自愈重启（2026-12-25，版本 `1.0.2-sfp33-health20261225`）
+
+- **电池防鼓包保护（SMC `CHTE`）与温控守护（`iossfp-runner/DeviceHealth.{h,m}`、`iossfp-binary/main.mm`、`layout/DEBIAN/*`）**：
+  - 动态桥接 `IOKit`（`AppleSmartBattery` / `AppleSMC`），支持通过 `CHTE` 控制滞回充电区间（默认关闭，开启后 `50%–80%`）与温控阶梯（`40°C` 暂停充电 / `43°C` 轻度限频 / `45°C` 请求 SpringBoard 息屏 / `37°C` 自动恢复）。
+  - 为 `iossfp-runner` 与 `iossfpb` 补齐 `com.apple.private.applesmc.user-access` / `AppleSMCClient` 等权限签名，普通 `mobile` 进程无法直接写 SMC 时自动回退免密 `sudo -n iossfpb --smc-charge <0|1>`。
+  - **三道安全释放保险**：`iossfp-runner` 收到 `SIGTERM`/`SIGINT`、`safe_reboot("userspace")` 执行前、以及 `.deb` 卸载（`prerm` `remove|purge`）时均强制写 `CHTE=0` / `CHIE=0` 恢复正常充电。
+  - iOS App「设置 → 脚本」新增 **「电池防鼓包保护（50%–80%）」** 开关与 **「设备健康状态」** 实时查看入口。
+- **设备健康遥测、进程内存排行与多周期性能采样**：
+  - Task 51 新增 `get_device_health`（`status`/`history`/`alerts`，保留 24 小时分钟级曲线与 200 条告警，自动检测内存压力、低存储、高温、`JetsamEvent`/`panic` 与异常重启）、`configure_device_health`、`get_process_memory`（`proc_pid_rusage` 物理内存排行）与 `get_system_metrics`（CPU/GPU/内存/网卡吞吐/功耗/单进程指标）。
+- **无密码锁屏直解与 Home 键回退（`pccontrol/DeviceControl.mm`、`Task.xm`）**：
+  - `get_screen_state` 新增 `passcode_locked`（`SBLockStateAggregator.lockState & 2`）；新增 `unlock_screen` Action 与 Python 方法，对无密码锁屏直接调用 `SBLockScreenManager unlockUIFromSource:0 withOptions:` + `SBCoverSheetPresentationManager setCoverSheetPresented:NO`，检测到密码锁时立即报错拒绝盲试。
+  - `wake_screen(go_home=..., unlock=True)` 同步升级为优先无密码直解；`press_home` 与 `wake_screen(go_home=True)` 在 HID Home 键分发失败或未切回桌面时自动回退 `UIApplication _simulateHomeButtonPressWithCompletion:`。
+- **安全自愈重启（禁止硬重启保护越狱）**：
+  - 新增 `safe_reboot(mode="sbreload"|"userspace")`：仅允许 `sbreload` 软重载或 `launchctl reboot userspace` 用户空间重启（后者经 `iossfpb --userspace-reboot` 先释放 SMC 限充），Python SDK 与原生端双重硬性拦截 `full`/`hardware` 硬件重启，防止 Dopamine 掉越狱。
+- **Python SDK 与文档同步**：`IOSSFP` 新增 7 个方法（总计 **81 个公开方法**），新增 `tests/test_device_health.py` 单测套件并更新 [API_REFERENCE.md](API_REFERENCE.md)。
 
 ### v28 全面品牌独立化（`com.iossfp.*`）+ 免注入 HID 输入 + 设备控制中枢（Blackout/网络/VPN/弹窗）+ 声明式 XUI 与运行时 `show_ui`（2026-12-25，版本 `1.0.2-sfp32-iossfp20261225`）
 

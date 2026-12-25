@@ -622,11 +622,20 @@ class IOSSFP:
             raise TypeError("enabled must be bool")
         return self._device_control("set_blackout", enabled=enabled)
 
-    def wake_screen(self, go_home=False):
-        """Wake display (and exit blackout). When go_home=True, also send wake/Home button sequence."""
+    def unlock_screen(self):
+        """Directly unlock a passwordless lock screen (rejects passcode-locked devices)."""
+        return self._device_control("unlock_screen")
+
+    def wake_screen(self, go_home=False, unlock=True):
+        """Wake display (and exit blackout). When unlock=True, unlock passwordless lock screen; when go_home=True, also navigate to Home."""
         if not isinstance(go_home, bool):
             raise TypeError("go_home must be bool")
-        return self._device_control("wake_screen", go_home=go_home)
+        if not isinstance(unlock, bool):
+            raise TypeError("unlock must be bool")
+        params = {"go_home": go_home}
+        if not unlock:
+            params["unlock"] = False
+        return self._device_control("wake_screen", **params)
 
     def get_brightness(self):
         """Return (True, brightness_float_0_to_1) or (False, error)."""
@@ -730,6 +739,140 @@ class IOSSFP:
                 raise ValueError("button must be a non-empty string when provided")
             params["button"] = button.strip()
         return self._device_control("dismiss_system_alert", **params)
+
+    def get_device_health(self, action="status", *, limit=None, since_ms=None, clear=False):
+        """Query battery/SMC charge limit, thermal, memory, storage, history, or alerts.
+
+        action: 'status' | 'history' | 'alerts'
+        """
+        if not isinstance(action, str) or action.strip().lower() not in ("status", "history", "alerts"):
+            raise ValueError("action must be 'status', 'history', or 'alerts'")
+        if not isinstance(clear, bool):
+            raise TypeError("clear must be bool")
+        params = {"subaction": action.strip().lower()}
+        if limit is not None:
+            if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 1440:
+                raise ValueError("limit must be an integer between 1 and 1440")
+            params["limit"] = limit
+        if since_ms is not None:
+            if isinstance(since_ms, bool) or not isinstance(since_ms, (int, float)) or not math.isfinite(since_ms) or since_ms < 0:
+                raise ValueError("since_ms must be a non-negative finite number")
+            params["since_ms"] = since_ms
+        if clear:
+            params["clear"] = True
+        return self._device_control("get_device_health", **params)
+
+    def configure_device_health(self, *, charge_limit=None, charge_mode=None, thermal=None, alerts=None):
+        """Update persistent battery charge-limit (SMC CHTE), thermal guard, and alert thresholds."""
+        params = {}
+        if charge_limit is not None:
+            if not isinstance(charge_limit, dict):
+                raise TypeError("charge_limit must be dict")
+            cl = dict(charge_limit)
+            if "enabled" in cl and not isinstance(cl["enabled"], bool):
+                raise TypeError("charge_limit['enabled'] must be bool")
+            low = cl.get("low")
+            high = cl.get("high")
+            for k, v in (("low", low), ("high", high)):
+                if v is not None:
+                    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                        raise ValueError("charge_limit['{}'] must be a finite number".format(k))
+            if low is not None and (low < 5 or low >= 100):
+                raise ValueError("charge_limit['low'] must be between 5 and 99")
+            if high is not None and (high <= 5 or high > 100):
+                raise ValueError("charge_limit['high'] must be between 6 and 100")
+            if low is not None and high is not None and low >= high:
+                raise ValueError("charge_limit requires 5 <= low < high <= 100")
+            params["chargeLimit"] = cl
+        if charge_mode is not None:
+            if not isinstance(charge_mode, str) or charge_mode.strip().lower() not in ("auto", "inhibit", "allow"):
+                raise ValueError("charge_mode must be 'auto', 'inhibit', or 'allow'")
+            params["chargeMode"] = charge_mode.strip().lower()
+        if thermal is not None:
+            if not isinstance(thermal, dict):
+                raise TypeError("thermal must be dict")
+            th = dict(thermal)
+            if "enabled" in th and not isinstance(th["enabled"], bool):
+                raise TypeError("thermal['enabled'] must be bool")
+            params["thermal"] = th
+        if alerts is not None:
+            if not isinstance(alerts, dict):
+                raise TypeError("alerts must be dict")
+            params["alerts"] = dict(alerts)
+        if not params:
+            raise ValueError("at least one of charge_limit, charge_mode, thermal, or alerts must be specified")
+        return self._device_control("configure_device_health", **params)
+
+    def set_charge_limit(self, enabled, low=50, high=80):
+        """Enable or disable SMC battery swell-prevention charge limit (default 50%-80%)."""
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be bool")
+        if (isinstance(low, bool) or isinstance(high, bool)
+                or not isinstance(low, (int, float)) or not isinstance(high, (int, float))
+                or not math.isfinite(low) or not math.isfinite(high)
+                or low < 5 or high > 100 or low >= high):
+            raise ValueError("charge limit requires 5 <= low < high <= 100")
+        return self.configure_device_health(charge_limit={"enabled": enabled, "low": low, "high": high})
+
+    def get_process_memory(self, process=None, limit=15):
+        """Return top processes sorted by physical memory footprint (proc_pid_rusage)."""
+        params = {}
+        if process is not None:
+            if not isinstance(process, str) or not process.strip():
+                raise ValueError("process must be a non-empty string when provided")
+            params["process"] = process.strip()
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 100:
+            raise ValueError("limit must be an integer between 1 and 100")
+        params["limit"] = limit
+        return self._device_control("get_process_memory", **params)
+
+    def get_system_metrics(self, duration_ms=2000, interval_ms=1000, process=None):
+        """Sample multi-interval CPU, GPU, memory, network, energy, and optional per-process metrics."""
+        if (isinstance(interval_ms, bool) or not isinstance(interval_ms, (int, float))
+                or not math.isfinite(interval_ms) or interval_ms < 250 or interval_ms > 5000):
+            raise ValueError("interval_ms must be between 250 and 5000")
+        if (isinstance(duration_ms, bool) or not isinstance(duration_ms, (int, float))
+                or not math.isfinite(duration_ms) or duration_ms < interval_ms or duration_ms > 30000):
+            raise ValueError("duration_ms must be between interval_ms and 30000")
+        params = {"duration_ms": int(duration_ms), "interval_ms": int(interval_ms)}
+        if process is not None:
+            if isinstance(process, bool):
+                raise ValueError("process must be a non-empty string or positive integer PID")
+            if isinstance(process, int):
+                if process <= 0:
+                    raise ValueError("process PID must be positive")
+                params["process"] = process
+            elif isinstance(process, str) and process.strip():
+                params["process"] = process.strip()
+            else:
+                raise ValueError("process must be a non-empty string or positive integer PID")
+
+        prev_timeout = self.s.gettimeout() if hasattr(self.s, "gettimeout") else None
+        try:
+            if hasattr(self.s, "settimeout"):
+                self.s.settimeout(float(duration_ms) / 1000.0 + 15.0)
+            return self._device_control("get_system_metrics", **params)
+        finally:
+            if hasattr(self.s, "settimeout"):
+                try:
+                    self.s.settimeout(prev_timeout)
+                except OSError:
+                    pass
+
+    def safe_reboot(self, mode="sbreload"):
+        """Safely reload SpringBoard ('sbreload') or restart userspace ('userspace'). Hardware reboot is blocked."""
+        if not isinstance(mode, str) or not mode.strip():
+            raise ValueError("mode must be 'sbreload' or 'userspace'")
+        norm = mode.strip().lower()
+        if norm == "respring":
+            norm = "sbreload"
+        elif norm == "userspace_reboot":
+            norm = "userspace"
+        if norm in ("full", "hardware", "full_reboot", "hardware_reboot"):
+            raise ValueError("hardware reboot is blocked to preserve jailbreak; use 'sbreload' or 'userspace'")
+        if norm not in ("sbreload", "userspace"):
+            raise ValueError("mode must be 'sbreload' or 'userspace'")
+        return self._device_control("safe_reboot", mode=norm)
 
     def show_ui(self, schema=None, *, values=None, html=None, title=None, timeout=300):
         """Present a runtime declarative UI schema (or custom HTML) and block until submitted/cancelled.

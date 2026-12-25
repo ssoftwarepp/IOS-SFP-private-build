@@ -3,11 +3,20 @@
 if command -v jbroot >/dev/null 2>&1; then
     RUNNER_PLIST=$(jbroot /Library/LaunchDaemons/com.iossfp.runner.plist)
     LAUNCHCTL=$(jbroot /usr/bin/launchctl)
+    IOSSFPB=$(jbroot /usr/bin/iossfpb)
 else
     RUNNER_PLIST=/var/jb/Library/LaunchDaemons/com.iossfp.runner.plist
     LAUNCHCTL=/var/jb/usr/bin/launchctl
+    IOSSFPB=/var/jb/usr/bin/iossfpb
 fi
 [ -x "$LAUNCHCTL" ] || LAUNCHCTL=launchctl
+
+# Always release SMC charge inhibit on package removal so device charging is never blocked.
+case "$1" in
+    remove|purge)
+        [ -x "$IOSSFPB" ] && "$IOSSFPB" --smc-charge 0 >/dev/null 2>&1 || true
+        ;;
+esac
 
 if [ -f "$RUNNER_PLIST" ]; then
     "$LAUNCHCTL" unload "$RUNNER_PLIST" 2>/dev/null || true

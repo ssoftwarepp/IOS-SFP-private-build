@@ -24,6 +24,7 @@
 #import <Foundation/Foundation.h>
 #import "SFBExecutor.h"
 #import "CloudUpdater.h"
+#import "DeviceHealth.h"
 #include <roothide.h>
 #include <spawn.h>
 #include <signal.h>
@@ -495,6 +496,23 @@ static void handleLine(unsigned long generation, NSString *line)
             }
         });
     }
+    else if (parts.count == 3 && [parts[0] isEqualToString:@"SYS_HEALTH"]) {
+        NSString *jobId = parts[1];
+        NSData *decoded = [[NSData alloc] initWithBase64EncodedString:parts[2] options:0];
+        id obj = decoded ? [NSJSONSerialization JSONObjectWithData:decoded options:0 error:nil] : nil;
+        if (![obj isKindOfClass:[NSDictionary class]]) {
+            sendResultJSON(generation, jobId, @{@"ok": @NO, @"error": @"无效的 SYS_HEALTH 参数"});
+            sendLine(generation, [NSString stringWithFormat:@"41DONE;;%@;;1", jobId]);
+            return;
+        }
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool {
+                NSDictionary *res = ZXHandleSystemHealthRequest((NSDictionary *)obj);
+                sendResultJSON(generation, jobId, res ?: @{@"ok": @NO, @"error": @"health handler failed"});
+                sendLine(generation, [NSString stringWithFormat:@"41DONE;;%@;;%d", jobId, [res[@"ok"] boolValue] ? 0 : 1]);
+            }
+        });
+    }
     else if (parts.count == 2 && [parts[0] isEqualToString:@"CANCEL"]) {
         NSString *jobId = parts[1];
         if (jobId.length > 0) {
@@ -572,6 +590,22 @@ int main(void)
         resolveShell();
         prepareEnvironment();
         terminatePersistedOrphanScript(@"startup_recovery");
+        ZXHealthStart();
+
+        signal(SIGTERM, SIG_IGN);
+        signal(SIGINT, SIG_IGN);
+        static dispatch_source_t termSrc = nil;
+        static dispatch_source_t intSrc = nil;
+        dispatch_block_t shutdownBlock = ^{
+            ZXHealthReleasePower();
+            _exit(0);
+        };
+        termSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGTERM, 0, dispatch_get_global_queue(QOS_CLASS_HIGH, 0));
+        dispatch_source_set_event_handler(termSrc, shutdownBlock);
+        dispatch_resume(termSrc);
+        intSrc = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGINT, 0, dispatch_get_global_queue(QOS_CLASS_HIGH, 0));
+        dispatch_source_set_event_handler(intSrc, shutdownBlock);
+        dispatch_resume(intSrc);
     }
 
     for (;;) {

@@ -104,15 +104,26 @@ if [ -x "$RUNNER" ]; then
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>platform-application</key><true/>
     <key>com.apple.private.memorystatus</key><true/>
     <key>com.apple.private.skip-library-validation</key><true/>
     <key>com.apple.private.security.no-sandbox</key><true/>
     <key>com.apple.private.security.no-container</key><true/>
+    <key>com.apple.private.applesmc.user-access</key><true/>
+    <key>com.apple.private.powersource-read</key><true/>
+    <key>com.apple.private.iokit.batterydata</key><true/>
+    <key>com.apple.security.iokit-user-client-class</key>
+    <array>
+        <string>IOUserClient</string>
+        <string>AppleSMCClient</string>
+        <string>IOMobileFramebufferUserClient</string>
+    </array>
 </dict>
 </plist>
 EOF
     if [ -x /var/jb/usr/bin/ldid ]; then
         /var/jb/usr/bin/ldid -S/tmp/iossfp-runner-ent.plist "$RUNNER" 2>/dev/null || true
+        [ -x /var/jb/usr/bin/iossfpb ] && /var/jb/usr/bin/ldid -S/tmp/iossfp-runner-ent.plist /var/jb/usr/bin/iossfpb 2>/dev/null || true
     fi
     mkdir -p "$RUNNER_DIR"
     cat > "$RUNNER_PLIST" << EOF

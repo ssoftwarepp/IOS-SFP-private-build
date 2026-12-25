@@ -13,6 +13,16 @@
 
 static NSString *const ZXCloudConfigFilePath = @"/var/mobile/Library/IOS-SFP/config/tweak/cloud_update.plist";
 static NSString *const ZXPlaySettingsFilePath = @"/var/mobile/Library/IOS-SFP/config/tweak/script_play_settings.plist";
+static NSString *const ZXDeviceHealthConfigFilePath = @"/var/mobile/Library/IOS-SFP/config/tweak/device_health.json";
+
+static inline BOOL ZXBatteryGuardEnabled(void) {
+    NSData *data = [NSData dataWithContentsOfFile:ZXDeviceHealthConfigFilePath];
+    if (!data.length) return NO;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![obj isKindOfClass:[NSDictionary class]]) return NO;
+    NSDictionary *cl = [obj[@"chargeLimit"] isKindOfClass:[NSDictionary class]] ? obj[@"chargeLimit"] : nil;
+    return [cl[@"enabled"] boolValue];
+}
 
 static inline BOOL ZXDaemonModeForBundle(NSString *bundlePath) {
     if (![bundlePath isKindOfClass:[NSString class]] || bundlePath.length == 0) return NO;
@@ -85,7 +95,7 @@ static inline BOOL ZXCloudConfigSave(NSDictionary *cfg) {
     return YES;
 }
 
-static inline void ZXCloudSyncPerform(NSDictionary *request, void (^completion)(NSDictionary *result)) {
+static inline void ZXTaskJSONPerform(int taskType, int timeoutSec, NSDictionary *request, void (^completion)(NSDictionary *result)) {
     NSDictionary *reqCopy = [request copy] ?: @{};
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSDictionary *result = nil;
@@ -97,7 +107,7 @@ static inline void ZXCloudSyncPerform(NSDictionary *request, void (^completion)(
             if (s < 0) {
                 result = @{@"ok": @NO, @"error": @"无法创建本机连接"};
             } else {
-                struct timeval tv = {180, 0};
+                struct timeval tv = {timeoutSec > 0 ? timeoutSec : 15, 0};
                 setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
                 setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
                 struct sockaddr_in addr;
@@ -109,7 +119,7 @@ static inline void ZXCloudSyncPerform(NSDictionary *request, void (^completion)(
                 if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
                     result = @{@"ok": @NO, @"error": @"IOS-SFP 服务未响应（端口 6000）"};
                 } else {
-                    NSString *line = [NSString stringWithFormat:@"50%@\r\n", [json base64EncodedStringWithOptions:0]];
+                    NSString *line = [NSString stringWithFormat:@"%d%@\r\n", taskType, [json base64EncodedStringWithOptions:0]];
                     NSData *outData = [line dataUsingEncoding:NSUTF8StringEncoding];
                     const uint8_t *sp = (const uint8_t *)outData.bytes;
                     size_t sleft = outData.length;
@@ -155,9 +165,9 @@ static inline void ZXCloudSyncPerform(NSDictionary *request, void (^completion)(
                                     result = (NSDictionary *)parsed;
                                 }
                             }
-                            if (!result) result = @{@"ok": @NO, @"error": @"无法解析云同步返回结果"};
+                            if (!result) result = @{@"ok": @NO, @"error": @"无法解析服务返回结果"};
                         } else {
-                            NSString *msg = (parts.count >= 2) ? parts[1] : (header ?: @"云同步失败");
+                            NSString *msg = (parts.count >= 2) ? parts[1] : (header ?: @"服务调用失败");
                             result = @{@"ok": @NO, @"error": msg};
                         }
                     }
@@ -169,6 +179,14 @@ static inline void ZXCloudSyncPerform(NSDictionary *request, void (^completion)(
             if (completion) completion(result ?: @{@"ok": @NO, @"error": @"未知错误"});
         });
     });
+}
+
+static inline void ZXCloudSyncPerform(NSDictionary *request, void (^completion)(NSDictionary *result)) {
+    ZXTaskJSONPerform(50, 180, request, completion);
+}
+
+static inline void ZXDeviceControlPerform(NSDictionary *request, void (^completion)(NSDictionary *result)) {
+    ZXTaskJSONPerform(51, 20, request, completion);
 }
 
 #endif

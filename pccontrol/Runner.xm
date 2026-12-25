@@ -352,6 +352,19 @@ NSDictionary *zxRunnerCloudSync(NSDictionary *request, double timeoutSeconds)
     return @{@"ok": @NO, @"error": rc < 0 ? @"iossfp-runner 未连接" : @"云同步未返回结果"};
 }
 
+NSDictionary *zxRunnerDeviceHealth(NSDictionary *request, double timeoutSeconds)
+{
+    NSDictionary *res = nil;
+    int rc = zxRunnerRunStructured(@"SYS_HEALTH",
+                                   request ?: @{},
+                                   NULL,
+                                   NULL,
+                                   timeoutSeconds > 0 ? timeoutSeconds : 30.0,
+                                   &res);
+    if (res) return res;
+    return @{@"ok": @NO, @"error": rc < 0 ? @"iossfp-runner 未连接" : @"设备健康服务未返回结果"};
+}
+
 BOOL zxRunnerKillActive(void)
 {
     zxRunnerInit();

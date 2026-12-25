@@ -156,6 +156,8 @@ static UIImage *ZXSettingsSymbol(NSString *name) {
     if ([title containsString:@"底座"]) return @"arrow.down.app";
     if ([title containsString:@"远程 6000"]) return @"lock.shield";
     if ([title containsString:@"Respring"]) return @"arrow.clockwise.circle";
+    if ([title containsString:@"电池"]) return @"battery.100";
+    if ([title containsString:@"设备健康"]) return @"waveform.path.ecg";
     if ([title containsString:@"深色"]) return @"moon";
     if ([title containsString:@"IOS-SFP"] || [title containsString:@"关于"]) return @"info.circle";
     return @"gearshape";
@@ -229,7 +231,9 @@ static UIImage *ZXSettingsSymbol(NSString *name) {
             @{@"type": @(SETTING_CELL_ENTRY), @"title": @"云端脚本导入", @"secondary_title": @"从服务器拉取并安装受保护脚本", @"row_click_handler": NSStringFromSelector(@selector(handleCloudCatalogTap:))},
             @{@"type": @(SETTING_CELL_ENTRY), @"title": @"检查底座更新", @"secondary_title": @"检查当前越狱方案的新版 .deb", @"row_click_handler": NSStringFromSelector(@selector(handleCloudPlatformTap:))},
             @{@"type": @(SETTING_CELL_SWITCH), @"title": @"Respring 后自动恢复常驻脚本", @"switch_click_handler": NSStringFromSelector(@selector(handleAutoResumeDaemonToggle:)), @"switch_init_status": @([[configManager getValueFromKey:@"auto_resume_daemon"] boolValue])},
-            @{@"type": @(SETTING_CELL_SWITCH), @"title": @"允许远程 6000 端口", @"switch_click_handler": NSStringFromSelector(@selector(handleRemoteSocketToggle:)), @"switch_init_status": @([[configManager getValueFromKey:@"allow_remote_socket"] boolValue])}
+            @{@"type": @(SETTING_CELL_SWITCH), @"title": @"允许远程 6000 端口", @"switch_click_handler": NSStringFromSelector(@selector(handleRemoteSocketToggle:)), @"switch_init_status": @([[configManager getValueFromKey:@"allow_remote_socket"] boolValue])},
+            @{@"type": @(SETTING_CELL_SWITCH), @"title": @"电池防鼓包保护（50%–80%）", @"switch_click_handler": NSStringFromSelector(@selector(handleBatteryGuardToggle:)), @"switch_init_status": @(ZXBatteryGuardEnabled())},
+            @{@"type": @(SETTING_CELL_ENTRY), @"title": @"设备健康状态", @"secondary_title": @"查看电池温度、充电限制、内存与告警", @"row_click_handler": NSStringFromSelector(@selector(handleDeviceHealthTap:))}
         ],
         @[
             @{@"type": @(SETTING_CELL_SWITCH), @"title": @"深色模式", @"switch_click_handler": NSStringFromSelector(@selector(handleDarkModeToggle:)), @"switch_init_status": @(darkMode)}
@@ -295,7 +299,9 @@ static UIImage *ZXSettingsSymbol(NSString *name) {
             @{@"type": @(SETTING_CELL_ENTRY), @"title": @"云端脚本导入", @"secondary_title": @"从服务器拉取并安装受保护脚本", @"row_click_handler": NSStringFromSelector(@selector(handleCloudCatalogTap:))},
             @{@"type": @(SETTING_CELL_ENTRY), @"title": @"检查底座更新", @"secondary_title": @"检查当前越狱方案的新版 .deb", @"row_click_handler": NSStringFromSelector(@selector(handleCloudPlatformTap:))},
             @{@"type": @(SETTING_CELL_SWITCH), @"title": @"Respring 后自动恢复常驻脚本", @"switch_click_handler": NSStringFromSelector(@selector(handleAutoResumeDaemonToggle:)), @"switch_init_status": @([[configManager getValueFromKey:@"auto_resume_daemon"] boolValue])},
-            @{@"type": @(SETTING_CELL_SWITCH), @"title": @"允许远程 6000 端口", @"switch_click_handler": NSStringFromSelector(@selector(handleRemoteSocketToggle:)), @"switch_init_status": @([[configManager getValueFromKey:@"allow_remote_socket"] boolValue])}
+            @{@"type": @(SETTING_CELL_SWITCH), @"title": @"允许远程 6000 端口", @"switch_click_handler": NSStringFromSelector(@selector(handleRemoteSocketToggle:)), @"switch_init_status": @([[configManager getValueFromKey:@"allow_remote_socket"] boolValue])},
+            @{@"type": @(SETTING_CELL_SWITCH), @"title": @"电池防鼓包保护（50%–80%）", @"switch_click_handler": NSStringFromSelector(@selector(handleBatteryGuardToggle:)), @"switch_init_status": @(ZXBatteryGuardEnabled())},
+            @{@"type": @(SETTING_CELL_ENTRY), @"title": @"设备健康状态", @"secondary_title": @"查看电池温度、充电限制、内存与告警", @"row_click_handler": NSStringFromSelector(@selector(handleDeviceHealthTap:))}
         ],
         @[
             @{@"type": @(SETTING_CELL_SWITCH), @"title": @"深色模式", @"switch_click_handler": NSStringFromSelector(@selector(handleDarkModeToggle:)), @"switch_init_status": @(darkMode)}
@@ -323,6 +329,70 @@ static UIImage *ZXSettingsSymbol(NSString *name) {
 - (void)handleAutoResumeDaemonToggle:(UISwitch *)s {
     [configManager updateKey:@"auto_resume_daemon" forValue:@([s isOn])];
     [configManager save];
+}
+
+- (void)handleBatteryGuardToggle:(UISwitch *)s {
+    BOOL enabled = [s isOn];
+    s.enabled = NO;
+    NSDictionary *req = @{
+        @"action": @"configure_device_health",
+        @"chargeLimit": @{@"enabled": @(enabled), @"low": @50, @"high": @80},
+        @"chargeMode": @"auto",
+        @"thermal": @{@"enabled": @(enabled), @"pauseChargingC": @40, @"throttleC": @43, @"dimC": @45, @"resumeC": @37},
+    };
+    ZXDeviceControlPerform(req, ^(NSDictionary *res) {
+        s.enabled = YES;
+        if (![res[@"ok"] boolValue]) {
+            [s setOn:!enabled animated:YES];
+            NSString *err = [res[@"error"] isKindOfClass:[NSString class]] ? res[@"error"] : @"无法更新电池防鼓包策略";
+            [Util showAlertBoxWithOneOption:self title:@"电池防鼓包保护" message:err buttonString:@"确定"];
+            return;
+        }
+        NSString *msg = enabled
+            ? @"已开启电池防鼓包与温控保护：\n• 电量充至 80% 暂停充电，降至 50% 恢复充电\n• 电池 ≥40°C 暂停充电，≥43°C 轻度限频，≥45°C 自动息屏\n• 守护停止、用户空间重启或卸载时自动解除充电限制"
+            : @"已关闭电池防鼓包与温控保护，并恢复正常充电。";
+        [Util showAlertBoxWithOneOption:self title:@"电池防鼓包保护" message:msg buttonString:@"确定"];
+    });
+}
+
+- (void)handleDeviceHealthTap:(TableViewCellWithEntry *)cell {
+    ZXDeviceControlPerform(@{@"action": @"get_device_health", @"subaction": @"status"}, ^(NSDictionary *res) {
+        if (![res[@"ok"] boolValue]) {
+            NSString *err = [res[@"error"] isKindOfClass:[NSString class]] ? res[@"error"] : @"无法获取设备健康状态";
+            [Util showAlertBoxWithOneOption:self title:@"设备健康状态" message:err buttonString:@"确定"];
+            return;
+        }
+        NSDictionary *bat = [res[@"battery"] isKindOfClass:[NSDictionary class]] ? res[@"battery"] : @{};
+        NSDictionary *pol = [res[@"policy"] isKindOfClass:[NSDictionary class]] ? res[@"policy"] : @{};
+        NSDictionary *mem = [res[@"memory"] isKindOfClass:[NSDictionary class]] ? res[@"memory"] : @{};
+        NSDictionary *sto = [res[@"storage"] isKindOfClass:[NSDictionary class]] ? res[@"storage"] : @{};
+        NSDictionary *thm = [res[@"thermal"] isKindOfClass:[NSDictionary class]] ? res[@"thermal"] : @{};
+        NSArray *alerts = [res[@"alerts"] isKindOfClass:[NSArray class]] ? res[@"alerts"] : @[];
+        BOOL inhibited = [bat[@"chargeInhibited"] boolValue];
+        NSString *reason = [pol[@"chargeInhibitReason"] isKindOfClass:[NSString class]] ? pol[@"chargeInhibitReason"] : @"无";
+        NSString *msg = [NSString stringWithFormat:
+            @"电量：%@%%（健康度 %@%%，循环 %@ 次）\n"
+            @"电池温度：%.2f°C｜热状态：%@\n"
+            @"充电状态：%@｜SMC 限充：%@（原因：%@）\n"
+            @"内存压力：%@｜可用：%@ MB / %@ MB\n"
+            @"存储可用：%@ MB / %@ MB\n"
+            @"近期告警：%lu 条",
+            bat[@"percent"] ?: @"--",
+            bat[@"healthPercent"] ?: @"--",
+            bat[@"cycleCount"] ?: @"--",
+            [bat[@"temperatureC"] doubleValue],
+            thm[@"state"] ?: @"unknown",
+            [bat[@"isCharging"] boolValue] ? @"充电中" : @"未充电",
+            inhibited ? @"已限充" : @"允许充电",
+            reason,
+            mem[@"pressure"] ?: @"normal",
+            mem[@"freeMB"] ?: @"--",
+            mem[@"totalMB"] ?: @"--",
+            sto[@"freeMB"] ?: @"--",
+            sto[@"totalMB"] ?: @"--",
+            (unsigned long)alerts.count];
+        [Util showAlertBoxWithOneOption:self title:@"设备健康状态" message:msg buttonString:@"确定"];
+    });
 }
 
 - (void)promptAutoTrustServerCertificateResetPubKey:(BOOL)resetPubKey fallbackMessage:(NSString *)fallbackMsg {

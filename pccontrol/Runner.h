@@ -27,6 +27,9 @@ int zxRunnerRunSFB(NSString *bundlePath,
 // Executes a cloud sync command (list / install / update / check_platform) via iossfp-runner.
 NSDictionary *zxRunnerCloudSync(NSDictionary *request, double timeoutSeconds);
 
+// Executes a system health / SMC charge control / metrics / safe reboot request via iossfp-runner.
+NSDictionary *zxRunnerDeviceHealth(NSDictionary *request, double timeoutSeconds);
+
 // Requests iossfp-runner to terminate any currently running or orphaned script process group.
 BOOL zxRunnerKillActive(void);
 

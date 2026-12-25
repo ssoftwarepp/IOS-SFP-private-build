@@ -18,6 +18,9 @@ void zxRegisterBlackoutSafetyButton(long usage);
 /// Exit blackout mode immediately and restore backlight/idle sleep settings.
 BOOL zxExitBlackoutMode(void);
 
+/// SpringBoard private selector fallback for Home button press when HID dispatch fails.
+BOOL zxSimulateHomeButtonFallback(void);
+
 /// Unified dispatcher for TASK_DEVICE_CONTROL (51) JSON requests.
 NSDictionary *zxHandleDeviceControlRequest(NSDictionary *request);
 

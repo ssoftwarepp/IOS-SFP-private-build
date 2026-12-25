@@ -12,7 +12,7 @@ class IOSSFPBrandingTests(unittest.TestCase):
         for metadata in ('control', 'pccontrol/control'):
             content = (ROOT / metadata).read_text(encoding='utf-8')
             self.assertIn('Name: IOS-SFP', content)
-            self.assertIn('Version: 1.0.2-sfp32-iossfp20261225', content)
+            self.assertIn('Version: 1.0.2-sfp33-health20261225', content)
         html = (ROOT / 'app/iossfp/http/index.html').read_text(encoding='utf-8')
         self.assertIn('class="brand-title">IOS-SFP</h1>', html)
 
@@ -56,6 +56,9 @@ class IOSSFPBrandingTests(unittest.TestCase):
             'pccontrol/Config.h', 'pccontrol/Task.xm', 'pccontrol/DeviceControl.mm',
             'pccontrol/ScriptSettings.xm', 'pccontrol/Popup.xm', 'pccontrol/Tweak.xm',
             'iossfp-runner/CloudUpdater.m', 'iossfp-runner/SFBExecutor.m',
+            'iossfp-runner/DeviceHealth.h', 'iossfp-runner/DeviceHealth.m',
+            'iossfp-binary/entitlements.plist', 'iossfp-binary/main.mm',
+            'app/iossfp/CloudUpdateHelper.h',
             'layout/usr/share/iossfp/python/iossfp/client.py',
             'README.md', 'API_REFERENCE.md', 'SCRIPT_SETTINGS.md', 'CLOUD_UPDATE.md',
         ]

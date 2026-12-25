@@ -1,4 +1,5 @@
 #import "DeviceControl.h"
+#import "Runner.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
@@ -64,6 +65,10 @@
 - (void)deactivateForButton;
 - (void)deactivate;
 - (void)deactivateAlertItem:(id)item;
+- (BOOL)unlockUIFromSource:(NSUInteger)source withOptions:(NSDictionary *)options;
+- (void)setCoverSheetPresented:(BOOL)presented animated:(BOOL)animated withCompletion:(id)completion;
+- (void)_simulateHomeButtonPressWithCompletion:(id)completion;
+- (BOOL)isShowingHomescreen;
 @end
 
 // Keep sender ID aligned with Touch.xm and Task.xm so SpringBoard/BackBoard accepts synthetic HID events.
@@ -423,9 +428,11 @@ static NSDictionary *zxScreenStateMain(void) {
     }
 
     NSInteger rawLockState = 0;
-    if (zxReadIntSel(lockAgg, @selector(lockState), &rawLockState) && !lockedKnown && rawLockState != 0) {
+    BOOL hasRawLockState = zxReadIntSel(lockAgg, @selector(lockState), &rawLockState);
+    if (hasRawLockState && !lockedKnown && rawLockState != 0) {
         locked = YES;
     }
+    BOOL passcodeLocked = hasRawLockState ? (((NSUInteger)rawLockState & 2u) != 0) : NO;
 
     BOOL screenOn = YES;
     BOOL screenOnKnown = NO;
@@ -444,12 +451,76 @@ static NSDictionary *zxScreenStateMain(void) {
     return @{
         @"ok": @YES,
         @"locked": @(locked),
+        @"passcode_locked": @(passcodeLocked),
         @"lock_screen_visible": @(lockVisible),
         @"screen_on": @(screenOn),
         @"dimmed": @(dimmed),
         @"brightness": @(brightness),
         @"blackout": @(sZXBlackoutActive),
     };
+}
+
+static BOOL zxPasscodeLockedMain(void) {
+    id lockAgg = zxSharedInstanceOfClass("SBLockStateAggregator");
+    NSInteger rawLockState = 0;
+    if (zxReadIntSel(lockAgg, @selector(lockState), &rawLockState)) {
+        return (((NSUInteger)rawLockState & 2u) != 0);
+    }
+    return NO;
+}
+
+static void zxDismissCoverSheetMain(void) {
+    if (zxPasscodeLockedMain()) return;
+    id pres = zxSharedInstanceOfClass("SBCoverSheetPresentationManager");
+    SEL sel = @selector(setCoverSheetPresented:animated:withCompletion:);
+    if (pres && [pres respondsToSelector:sel]) {
+        @try {
+            ((void (*)(id, SEL, BOOL, BOOL, id))objc_msgSend)(pres, sel, NO, NO, nil);
+        } @catch (__unused NSException *exc) {
+        }
+    }
+}
+
+static void zxRequestUIUnlockMain(void) {
+    zxWakeDisplayMain();
+    if (zxPasscodeLockedMain()) return;
+    id lockMgr = zxSharedInstanceOfClass("SBLockScreenManager");
+    SEL unlockSel = @selector(unlockUIFromSource:withOptions:);
+    if (lockMgr && [lockMgr respondsToSelector:unlockSel]) {
+        @try {
+            NSDictionary *opts = @{
+                @"SBUIUnlockOptionsStartFadeInAnimation": @YES,
+                @"SBUIUnlockOptionsTurnOnScreenFirstKey": @YES,
+            };
+            ((void (*)(id, SEL, NSUInteger, NSDictionary *))objc_msgSend)(lockMgr, unlockSel, 0, opts);
+        } @catch (__unused NSException *exc) {
+        }
+    }
+    zxDismissCoverSheetMain();
+}
+
+BOOL zxSimulateHomeButtonFallback(void) {
+    __block BOOL invoked = NO;
+    zxRunOnMainThread(^{
+        UIApplication *app = [UIApplication sharedApplication];
+        SEL sel = @selector(_simulateHomeButtonPressWithCompletion:);
+        if ([app respondsToSelector:sel]) {
+            @try {
+                ((void (*)(id, SEL, dispatch_block_t))objc_msgSend)(app, sel, ^{});
+                invoked = YES;
+            } @catch (__unused NSException *exc) {
+            }
+        }
+    });
+    return invoked;
+}
+
+static BOOL zxIsShowingHomeScreenMain(void) {
+    BOOL showing = NO;
+    if (zxReadBoolSel([UIApplication sharedApplication], @selector(isShowingHomescreen), &showing)) {
+        return showing;
+    }
+    return NO;
 }
 
 static BOOL zxSetBlackoutMain(BOOL enabled) {
@@ -1301,9 +1372,56 @@ NSDictionary *zxHandleDeviceControlRequest(NSDictionary *request) {
         return res;
     }
 
+    if ([action isEqualToString:@"unlock_screen"]) {
+        __block NSDictionary *before = nil;
+        __block BOOL passcodeLocked = NO;
+        zxRunOnMainThread(^{
+            before = zxScreenStateMain();
+            if (sZXBlackoutActive) zxSetBlackoutMain(NO);
+            passcodeLocked = zxPasscodeLockedMain();
+        });
+        if (passcodeLocked) {
+            return @{
+                @"ok": @NO,
+                @"unlocked": @NO,
+                @"passcode_locked": @YES,
+                @"error": @"Device is passcode locked; passwordless unlock cannot bypass passcode",
+                @"before_state": before ?: @{},
+            };
+        }
+        __block NSDictionary *after = before;
+        for (int attempt = 0; attempt < 3; attempt++) {
+            zxRunOnMainThread(^{
+                zxRequestUIUnlockMain();
+            });
+            usleep(180000);
+            zxRunOnMainThread(^{
+                after = zxScreenStateMain();
+            });
+            if (![after[@"locked"] boolValue] && [after[@"screen_on"] boolValue]) {
+                break;
+            }
+            if (attempt == 1) {
+                zxDispatchConsumerButton(0x40, 80);
+                usleep(200000);
+            }
+        }
+        BOOL unlocked = ![after[@"locked"] boolValue] && [after[@"screen_on"] boolValue];
+        return @{
+            @"ok": @(unlocked),
+            @"unlocked": @(unlocked),
+            @"passcode_locked": @([after[@"passcode_locked"] boolValue]),
+            @"before_state": before ?: @{},
+            @"after_state": after ?: @{},
+            @"error": unlocked ? @"" : @"Screen remained locked after unlock attempts",
+        };
+    }
+
     if ([action isEqualToString:@"wake_screen"]) {
         BOOL goHome = [request[@"go_home"] isKindOfClass:[NSNumber class]] && [request[@"go_home"] boolValue];
+        BOOL wantUnlock = ![request[@"unlock"] isKindOfClass:[NSNumber class]] || [request[@"unlock"] boolValue];
         __block NSDictionary *before = nil;
+        __block BOOL passcodeLocked = NO;
         zxRunOnMainThread(^{
             before = zxScreenStateMain();
             if (sZXBlackoutActive) {
@@ -1311,26 +1429,47 @@ NSDictionary *zxHandleDeviceControlRequest(NSDictionary *request) {
             } else {
                 zxWakeDisplayMain();
             }
+            passcodeLocked = zxPasscodeLockedMain();
         });
-        if (goHome) {
-            BOOL wasOff = ![before[@"screen_on"] boolValue];
+        if (wantUnlock && !passcodeLocked) {
             BOOL wasLocked = [before[@"locked"] boolValue] || [before[@"lock_screen_visible"] boolValue];
-            if (wasOff) {
-                zxDispatchConsumerButton(0x30, 80); // Power
-                usleep(350000);
-                zxDispatchConsumerButton(0x40, 80); // Home
-            } else if (wasLocked) {
-                zxDispatchConsumerButton(0x40, 80); // Home #1
-                usleep(350000);
-                zxDispatchConsumerButton(0x40, 80); // Home #2
-            } else {
-                zxDispatchConsumerButton(0x40, 80); // Home
+            if (wasLocked) {
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    zxRunOnMainThread(^{ zxRequestUIUnlockMain(); });
+                    usleep(160000);
+                    __block NSDictionary *cur = nil;
+                    zxRunOnMainThread(^{ cur = zxScreenStateMain(); });
+                    if (![cur[@"locked"] boolValue] && [cur[@"screen_on"] boolValue]) break;
+                    if (attempt == 1) {
+                        zxDispatchConsumerButton(0x40, 80);
+                        usleep(180000);
+                    }
+                }
             }
-            usleep(250000);
+        }
+        if (goHome) {
+            __block BOOL atHome = NO;
+            zxRunOnMainThread(^{ atHome = zxIsShowingHomeScreenMain(); });
+            if (!atHome) {
+                BOOL sent = zxDispatchConsumerButton(0x40, 80);
+                usleep(250000);
+                zxRunOnMainThread(^{ atHome = zxIsShowingHomeScreenMain(); });
+                if (!sent || !atHome) {
+                    zxSimulateHomeButtonFallback();
+                    usleep(200000);
+                }
+            }
         }
         __block NSDictionary *after = nil;
         zxRunOnMainThread(^{ after = zxScreenStateMain(); });
-        return @{@"ok": @YES, @"before_state": before ?: @{}, @"after_state": after ?: @{}};
+        BOOL unlocked = ![after[@"locked"] boolValue] && [after[@"screen_on"] boolValue];
+        return @{
+            @"ok": @YES,
+            @"unlocked": @(unlocked),
+            @"passcode_locked": @([after[@"passcode_locked"] boolValue]),
+            @"before_state": before ?: @{},
+            @"after_state": after ?: @{},
+        };
     }
 
     if ([action isEqualToString:@"get_brightness"]) {
@@ -1450,6 +1589,15 @@ NSDictionary *zxHandleDeviceControlRequest(NSDictionary *request) {
         out[@"applied"] = applied;
         if (!allOk) out[@"error"] = @"One or more network settings could not be applied";
         return out;
+    }
+
+    if ([action isEqualToString:@"get_device_health"] ||
+        [action isEqualToString:@"configure_device_health"] ||
+        [action isEqualToString:@"get_process_memory"] ||
+        [action isEqualToString:@"get_system_metrics"] ||
+        [action isEqualToString:@"safe_reboot"]) {
+        double timeout = [action isEqualToString:@"get_system_metrics"] ? 45.0 : 20.0;
+        return zxRunnerDeviceHealth(request, timeout);
     }
 
     return @{@"ok": @NO, @"error": [NSString stringWithFormat:@"Unknown action: %@", action]};
