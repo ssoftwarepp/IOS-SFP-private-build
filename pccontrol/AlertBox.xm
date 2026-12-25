@@ -14,7 +14,7 @@ CFTimeInterval lastAlertBoxRequestTime(void)
 
 static void appendPromptDebugLog(NSString *message)
 {
-    NSString *logPath = @"/var/mobile/Library/ZXTouch/logs/prompt-debug.log";
+    NSString *logPath = @"/var/mobile/Library/IOS-SFP/logs/prompt-debug.log";
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:[logPath stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *line = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], message ?: @""];
@@ -34,7 +34,7 @@ void showAlertBoxFromRawData(UInt8 *eventData, NSError **error)
     NSArray *alertDataArray = [alertData componentsSeparatedByString:@";;"];
     if ([alertDataArray count] < 3)
     {
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to show alert box. The socket format should be title;;content;;duration.\r\n"}];
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to show alert box. The socket format should be title;;content;;duration.\r\n"}];
         return;
     }
     showAlertBox(alertDataArray[0], alertDataArray[1], [alertDataArray[2] intValue]);
@@ -44,7 +44,7 @@ NSString *promptInputFromRawData(UInt8 *eventData, NSError **error)
 {
     NSString *promptData = [NSString stringWithUTF8String:(char*)eventData] ?: @"";
     NSArray *parts = [promptData componentsSeparatedByString:@";;"];
-    NSString *title = parts.count > 0 && [parts[0] length] ? parts[0] : @"ZXTouch";
+    NSString *title = parts.count > 0 && [parts[0] length] ? parts[0] : @"IOS-SFP";
     NSString *message = parts.count > 1 ? parts[1] : @"";
     NSString *placeholder = parts.count > 2 ? parts[2] : @"";
     NSString *defaultValue = parts.count > 3 ? parts[3] : @"";
@@ -116,11 +116,11 @@ NSString *promptInputFromRawData(UInt8 *eventData, NSError **error)
     if (waitResult != 0) {
         appendPromptDebugLog(@"timed out");
         cleanup();
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Input prompt timed out.\r\n"}];
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Input prompt timed out.\r\n"}];
         return @"";
     }
     if (cancelled) {
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;User cancelled input prompt.\r\n"}];
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;User cancelled input prompt.\r\n"}];
         return @"";
     }
     return result ?: @"";

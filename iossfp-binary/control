@@ -1,0 +1,9 @@
+Package: com.iossfp.cli
+Name: iossfp-cli
+Version: 0.1.3
+Architecture: iphoneos-arm64
+Description: IOS-SFP command-line helper binary
+Maintainer: IOS-SFP
+Author: IOS-SFP
+Section: System
+Tag: role::hacker

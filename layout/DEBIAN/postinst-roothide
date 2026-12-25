@@ -7,85 +7,72 @@ if [ -x "$UICACHE" ]; then
     "$UICACHE" -a
 fi
 
-# sudoers entry for zxtouchb
-ZXTOUCHB=$(jbroot /usr/bin/zxtouchb)
+# sudoers entry for iossfpb
+IOSSFPB=$(jbroot /usr/bin/iossfpb)
 SUDOERS_D=$(jbroot /etc/sudoers.d)
 if [ -d "$SUDOERS_D" ]; then
-    echo "mobile ALL=(root) NOPASSWD:$ZXTOUCHB" > "$SUDOERS_D/zxtouch"
-    chmod 440 "$SUDOERS_D/zxtouch"
+    echo "mobile ALL=(root) NOPASSWD:$IOSSFPB" > "$SUDOERS_D/iossfp"
+    chmod 440 "$SUDOERS_D/iossfp"
 fi
 
 # Create required app directories
-mkdir -p /var/mobile/Library/ZXTouch/scripts/recording/
-mkdir -p /var/mobile/Library/ZXTouch/scripts/examples/
-mkdir -p /var/mobile/Library/ZXTouch/config/tweak/
-mkdir -p /var/mobile/Library/ZXTouch/coreutils/ScriptRuntime/
+mkdir -p /var/mobile/Library/IOS-SFP/scripts/recording/
+mkdir -p /var/mobile/Library/IOS-SFP/scripts/examples/
+mkdir -p /var/mobile/Library/IOS-SFP/config/tweak/
+mkdir -p /var/mobile/Library/IOS-SFP/coreutils/ScriptRuntime/
 
 # Existing user scripts are left untouched; new installs start with an empty library.
 
-REGISTRY=/var/mobile/Library/ZXTouch/config/tweak/script_registry.plist
-REGISTRY_SOURCE=$(jbroot /usr/share/zxtouch/script-registry.plist)
+REGISTRY=/var/mobile/Library/IOS-SFP/config/tweak/script_registry.plist
+REGISTRY_SOURCE=$(jbroot /usr/share/iossfp/script-registry.plist)
 if [ -f "$REGISTRY_SOURCE" ]; then
     cp -f "$REGISTRY_SOURCE" "$REGISTRY"
 fi
 
 # Install the same daily writer as rootless with a roothide-compatible shebang.
 SH=$(jbroot /bin/sh)
-SCRIPT=/var/mobile/Library/ZXTouch/coreutils/ScriptRuntime/add_datetime.sh
-SOURCE=$(jbroot /usr/share/zxtouch/add_datetime.sh)
+SCRIPT=/var/mobile/Library/IOS-SFP/coreutils/ScriptRuntime/add_datetime.sh
+SOURCE=$(jbroot /usr/share/iossfp/add_datetime.sh)
 if [ -f "$SOURCE" ]; then
     printf '#!%s\n' "$SH" > "$SCRIPT"
     tail -n +2 "$SOURCE" >> "$SCRIPT"
     chmod 755 "$SCRIPT"
 fi
-chown -R mobile:mobile /var/mobile/Library/ZXTouch
+chown -R mobile:mobile /var/mobile/Library/IOS-SFP
 
 # roothide has two views of /var/mobile: the real filesystem, and the one seen
-# through the jbroot. Everything above is created on the real filesystem, but
-# components that resolve paths through the jbroot look under
-# $(jbroot)/var/mobile/Library/ZXTouch, find nothing, and fail: scripts do not
-# play (python exits 2, "cannot open file"), the runtime log reads empty, and the
-# script registry is missing. Point the jbroot view at the real directory so both
+# through the jbroot. Point the jbroot view at the real directory so both
 # resolve to the same data.
-REAL_ZX=/var/mobile/Library/ZXTouch
-JB_ZX=$(jbroot /var/mobile/Library/ZXTouch 2>/dev/null)
+REAL_DATA=/var/mobile/Library/IOS-SFP
+JB_DATA=$(jbroot /var/mobile/Library/IOS-SFP 2>/dev/null)
 
-# Probe first. If a marker written on the real side is already visible through
-# the jbroot, the two paths are the same directory and linking them would create
-# a symlink loop, so leave everything alone.
 SAME_DIR=0
-if [ -n "$JB_ZX" ] && [ "$JB_ZX" != "$REAL_ZX" ]; then
-    : > "$REAL_ZX/.zx-path-probe" 2>/dev/null || true
-    if [ -e "$JB_ZX/.zx-path-probe" ]; then
+if [ -n "$JB_DATA" ] && [ "$JB_DATA" != "$REAL_DATA" ]; then
+    : > "$REAL_DATA/.sfp-path-probe" 2>/dev/null || true
+    if [ -e "$JB_DATA/.sfp-path-probe" ]; then
         SAME_DIR=1
     fi
-    rm -f "$REAL_ZX/.zx-path-probe" 2>/dev/null || true
+    rm -f "$REAL_DATA/.sfp-path-probe" 2>/dev/null || true
 fi
 
-if [ -n "$JB_ZX" ] && [ "$JB_ZX" != "$REAL_ZX" ] && [ "$SAME_DIR" = "0" ]; then
-    if [ -d "$JB_ZX" ] && [ ! -L "$JB_ZX" ]; then
-        # An earlier install left a real directory here. Preserve anything the
-        # user put in it before replacing it with the link.
-        cp -Rf "$JB_ZX/." "$REAL_ZX/" 2>/dev/null || true
-        rm -rf "$JB_ZX"
+if [ -n "$JB_DATA" ] && [ "$JB_DATA" != "$REAL_DATA" ] && [ "$SAME_DIR" = "0" ]; then
+    if [ -d "$JB_DATA" ] && [ ! -L "$JB_DATA" ]; then
+        cp -Rf "$JB_DATA/." "$REAL_DATA/" 2>/dev/null || true
+        rm -rf "$JB_DATA"
     fi
-    if [ ! -L "$JB_ZX" ]; then
+    if [ ! -L "$JB_DATA" ]; then
         mkdir -p "$(jbroot /var/mobile/Library)" 2>/dev/null || true
-        ln -s "$REAL_ZX" "$JB_ZX" 2>/dev/null || true
+        ln -s "$REAL_DATA" "$JB_DATA" 2>/dev/null || true
     fi
-    # A link that does not resolve to a usable directory is worse than no link.
-    if [ -L "$JB_ZX" ] && [ ! -d "$JB_ZX/" ]; then
-        rm -f "$JB_ZX"
-        echo "ZXTouch: warning - could not bridge the jbroot data path; scripts may not play." >&2
+    if [ -L "$JB_DATA" ] && [ ! -d "$JB_DATA/" ]; then
+        rm -f "$JB_DATA"
+        echo "IOS-SFP: warning - could not bridge the jbroot data path; scripts may not play." >&2
     else
-        chown -h mobile:mobile "$JB_ZX" 2>/dev/null || true
+        chown -h mobile:mobile "$JB_DATA" 2>/dev/null || true
     fi
 fi
 
-# Point $(jbroot)/usr/bin/python3 at the newest working Procursus Python we can
-# find. We no longer ship a bundled Python 3.7 runtime — its libpython dylib
-# lives under /usr/lib on stock iOS which doesn't exist on roothide, so it aborts
-# at dyld load. Users must install python3 from Sileo (Procursus).
+# Point $(jbroot)/usr/bin/python3 at the newest working Procursus Python we can find.
 PYTHON3=$(jbroot /usr/bin/python3)
 FOUND_PY=""
 for PYVER in \
@@ -103,25 +90,25 @@ for PYVER in \
     fi
 done
 if [ -z "$FOUND_PY" ]; then
-    echo "ZXTouch: warning — no working python3 found. Install one from Sileo (Procursus 'python3' package) before running .py scripts." >&2
+    echo "IOS-SFP: warning — no working python3 found. Install one from Sileo (Procursus 'python3' package) before running .py scripts." >&2
 fi
 
-# Install zxtouch Python module into every installed Python's site/dist-packages
-SRC=$(jbroot /usr/share/zxtouch/python/zxtouch)
+# Install iossfp Python module into every installed Python's site/dist-packages
+SRC=$(jbroot /usr/share/iossfp/python/iossfp)
 LIBBASE=$(jbroot /usr/lib)
 if [ -d "$SRC" ]; then
     for SP in "$LIBBASE"/python3*/site-packages "$LIBBASE"/python3*/dist-packages "$LIBBASE"/python3/dist-packages; do
         if [ -d "$SP" ]; then
-            rm -rf "$SP/zxtouch"
+            rm -rf "$SP/iossfp"
             cp -R "$SRC" "$SP/" 2>/dev/null || true
         fi
     done
 fi
 
 # Re-sign app with roothide entitlements
-APP=$(jbroot /Applications/zxtouch.app)
+APP=$(jbroot /Applications/iossfp.app)
 rm -f "$APP/embedded.mobileprovision"
-cat > /tmp/zxtouch-ent.plist << 'EOF'
+cat > /tmp/iossfp-ent.plist << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -132,25 +119,25 @@ cat > /tmp/zxtouch-ent.plist << 'EOF'
     <key>com.apple.private.security.no-sandbox</key><true/>
     <key>com.apple.private.security.storage.AppBundles</key><true/>
     <key>com.apple.private.security.storage.AppDataContainers</key><true/>
-    <key>application-identifier</key><string>com.zjx.zxtouch</string>
+    <key>application-identifier</key><string>com.iossfp.app</string>
 </dict>
 </plist>
 EOF
 LDID=$(jbroot /usr/bin/ldid)
 if [ -x "$LDID" ]; then
-    "$LDID" -S/tmp/zxtouch-ent.plist "$APP/zxtouch"
+    "$LDID" -S/tmp/iossfp-ent.plist "$APP/iossfp"
 fi
 
-# zxtouch-runner. On iOS 18 SpringBoard is not allowed to start processes, so
+# iossfp-runner. On iOS 18 SpringBoard is not allowed to start processes, so
 # scripts are handed to this daemon instead. It runs as mobile, so scripts keep
 # exactly the permissions they had when SpringBoard started them.
-RUNNER=$(jbroot /usr/libexec/zxtouch-runner)
+RUNNER=$(jbroot /usr/libexec/iossfp-runner)
 RUNNER_DIR=$(jbroot /Library/LaunchDaemons)
-RUNNER_PLIST="$RUNNER_DIR/com.zjx.zxtouch.runner.plist"
+RUNNER_PLIST="$RUNNER_DIR/com.iossfp.runner.plist"
 LAUNCHCTL=$(jbroot /usr/bin/launchctl)
 [ -x "$LAUNCHCTL" ] || LAUNCHCTL=launchctl
 if [ -x "$RUNNER" ]; then
-    cat > /tmp/zxtouch-runner-ent.plist << 'EOF'
+    cat > /tmp/iossfp-runner-ent.plist << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -163,7 +150,7 @@ if [ -x "$RUNNER" ]; then
 </plist>
 EOF
     if [ -x "$LDID" ]; then
-        "$LDID" -S/tmp/zxtouch-runner-ent.plist "$RUNNER" 2>/dev/null || true
+        "$LDID" -S/tmp/iossfp-runner-ent.plist "$RUNNER" 2>/dev/null || true
     fi
     mkdir -p "$RUNNER_DIR"
     cat > "$RUNNER_PLIST" << EOF
@@ -172,7 +159,7 @@ EOF
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.zjx.zxtouch.runner</string>
+    <string>com.iossfp.runner</string>
     <key>ProgramArguments</key>
     <array>
         <string>$RUNNER</string>
@@ -210,7 +197,5 @@ EOF
     "$LAUNCHCTL" load -w "$RUNNER_PLIST" 2>/dev/null || true
 fi
 
-# Never restart SpringBoard from a maintainer script. Package managers run this
-# inside the dpkg transaction, so a restart can kill their helper before dpkg
-# records the package as configured. Sileo can offer a respring after dpkg exits.
+# Never restart SpringBoard from a maintainer script.
 exit 0

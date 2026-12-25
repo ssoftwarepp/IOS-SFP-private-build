@@ -57,11 +57,11 @@ Get the size of the screen and set them.
 
 	if (device_screen_width == 0 || device_screen_height == 0 || device_screen_width > 10000 || device_screen_height > 10000)
 	{
-		NSLog(@"com.zjx.springboard: Unable to initialze the screen size. screen width: %f, screen height: %f", device_screen_width, device_screen_height);
+		NSLog(@"com.iossfp.springboard: Unable to initialze the screen size. screen width: %f, screen height: %f", device_screen_width, device_screen_height);
 	}
 	else
 	{
-		NSLog(@"com.zjx.springboard: successfully initialize the screen size. screen width: %f, screen height: %f", device_screen_width, device_screen_height);
+		NSLog(@"com.iossfp.springboard: successfully initialize the screen size. screen width: %f, screen height: %f", device_screen_width, device_screen_height);
 	}
 }
 
@@ -82,7 +82,7 @@ Get the size of the screen and set them.
             return orientation;
         }
         @catch (NSException *exception) {
-            NSLog(@"com.zjx.springboard: Debug: %@", exception.reason);
+            NSLog(@"com.iossfp.springboard: Debug: %@", exception.reason);
             return atomic_load_explicit(&zxLastScreenOrientation, memory_order_acquire);
         }
     }
@@ -101,7 +101,7 @@ Get the size of the screen and set them.
                 }
             }
             @catch (NSException *exception) {
-                NSLog(@"com.zjx.springboard: Debug: %@", exception.reason);
+                NSLog(@"com.iossfp.springboard: Debug: %@", exception.reason);
             }
         }
         dispatch_semaphore_signal(done);
@@ -142,7 +142,7 @@ Get the size of the screen and set them.
                         atomic_store_explicit(&zxLastScreenOrientation, orientation, memory_order_release);
                     }
                 } @catch (NSException *exception) {
-                    NSLog(@"com.zjx.springboard: Debug: %@", exception.reason);
+                    NSLog(@"com.iossfp.springboard: Debug: %@", exception.reason);
                 }
                 zxLastOrientationRefreshSec = zxScreenMonotonicSeconds();
                 atomic_store_explicit(&zxOrientationRefreshInFlight, 0, memory_order_release);
@@ -156,7 +156,7 @@ Get the size of the screen and set them.
 {
     if (device_screen_width == 0)
     {
-        NSLog(@"com.zjx.springboard: Cannot get screen width. Maybe you call [Screen getScreenWidth] before springboard getting the screen size.");
+        NSLog(@"com.iossfp.springboard: Cannot get screen width. Maybe you call [Screen getScreenWidth] before springboard getting the screen size.");
     }
     return device_screen_width;
 }
@@ -165,7 +165,7 @@ Get the size of the screen and set them.
 {
     if (device_screen_height == 0)
     {
-        NSLog(@"com.zjx.springboard: Cannot get screen height. Maybe you call [Screen getScreenHeight] before springboard getting the screen size.");
+        NSLog(@"com.iossfp.springboard: Cannot get screen height. Maybe you call [Screen getScreenHeight] before springboard getting the screen size.");
     }
     return device_screen_height;
 }
@@ -259,13 +259,13 @@ OBJC_EXTERN UIImage *_UICreateScreenUIImage(void);
     properties = nil;
 
     if (!screenSurface) {
-        NSLog(@"com.zjx.springboard: Unable to create IOSurface for screenshot.");
+        NSLog(@"com.iossfp.springboard: Unable to create IOSurface for screenshot.");
         return NULL;
     }
 
     kern_return_t lockResult = IOSurfaceLock(screenSurface, 0, NULL);
     if (lockResult != KERN_SUCCESS) {
-        NSLog(@"com.zjx.springboard: Unable to lock screenshot IOSurface: %d", lockResult);
+        NSLog(@"com.iossfp.springboard: Unable to lock screenshot IOSurface: %d", lockResult);
         CFRelease(screenSurface);
         return NULL;
     }

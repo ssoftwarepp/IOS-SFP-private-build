@@ -6,9 +6,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "layout/usr/share/zxtouch/python"))
+sys.path.insert(0, str(ROOT / "layout/usr/share/iossfp/python"))
 
-from zxtouch.automation import find_color, find_img_all, find_img_best, locate_elements, tap_element
+from iossfp.automation import find_color, find_img_all, find_img_best, locate_elements, tap_element
 
 
 class MockDevice:
@@ -44,7 +44,7 @@ class AutomationHelpersTests(unittest.TestCase):
         tree = {"root": {"role": "AXApplication", "children": [first, second]}}
         self.assertEqual(locate_elements(tree, label="确定"), [first, second])
         device = MockDevice(tree)
-        with patch("zxtouch.automation.random.uniform", side_effect=[30.0, 30.0]):
+        with patch("iossfp.automation.random.uniform", side_effect=[30.0, 30.0]):
             result = tap_element(device, label="确定", window_context_id=4)
         self.assertIs(result["node"], second)
         self.assertEqual(device.events, [[
@@ -65,7 +65,7 @@ class AutomationHelpersTests(unittest.TestCase):
         self.assertEqual(locate_elements(tree, label=r"re:^确认订单 \d+$", role="AXButton"),
                          [first, second])
         self.assertEqual(locate_elements(tree, label=r"re:^未找到 \d+$"), [])
-        with patch("zxtouch.automation.random.uniform", side_effect=[30.0, 30.0]):
+        with patch("iossfp.automation.random.uniform", side_effect=[30.0, 30.0]):
             result = tap_element(MockDevice(tree), label=r"re:^确认订单 \d+$", index=1)
         self.assertIs(result["node"], second)
         with self.assertRaisesRegex(re.error, "unterminated character set"):
@@ -75,7 +75,7 @@ class AutomationHelpersTests(unittest.TestCase):
         node = {"source": "visible2095", "label": "继续", "role": "AXElement",
                 "frame": {"x": 10, "y": 20, "width": 40, "height": 20}, "children": []}
         device = MockDevice({"mode": "visible2095", "root": {"role": "AXApplication", "children": [node]}})
-        with patch("zxtouch.automation.random.uniform", side_effect=[30.0, 30.0]):
+        with patch("iossfp.automation.random.uniform", side_effect=[30.0, 30.0]):
             result = tap_element(device, label="继续", mode="visible2095", budget_ms=12000)
         self.assertEqual(device.ax_request, ("visible2095", 12000))
         self.assertIs(result["node"], node)

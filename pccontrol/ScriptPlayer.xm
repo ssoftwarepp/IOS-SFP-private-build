@@ -9,7 +9,7 @@
 #include "Common.h"
 #include "Runner.h"
 #include "Toast.h"
-#import "../zxtouch/zxtouch/RuntimeLogs.h"
+#import "../app/iossfp/RuntimeLogs.h"
 #import <sys/stat.h>
 #include <errno.h>
 #include <unistd.h>
@@ -40,7 +40,7 @@ static NSString *ZXFirstExecutablePath(NSArray<NSString *> *candidates)
 static NSArray<NSString *> *ZXPythonCandidates(void)
 {
     // Prefer specific versions before the generic `python3` symlink. If a
-    // previous install of ZXTouch (or another package) pointed `python3` at a
+    // previous install of IOS-SFP (or another package) pointed `python3` at a
     // broken interpreter (e.g. Procursus 3.7 whose libpython lives at a path
     // dyld can't resolve on rootless), a versioned binary is more likely to
     // actually load. 3.7 is dropped entirely — it aborts at dyld on 15+.
@@ -108,7 +108,7 @@ static NSString *ZXDescribePath(NSString *path)
 static NSString *ZXPythonDiagnostics(void)
 {
     NSMutableArray<NSString *> *lines = [NSMutableArray array];
-    [lines addObject:@"ZXTouch: no usable python3 found. Interpreter search:"];
+    [lines addObject:@"IOS-SFP: no usable python3 found. Interpreter search:"];
     [lines addObject:[NSString stringWithFormat:@"  jbroot(\"/usr/bin\") = %@", jbroot(@"/usr/bin")]];
 
     for (NSString *candidate in ZXPythonCandidates()) {
@@ -154,16 +154,16 @@ static NSString *ZXShellPath(void)
 
 static NSString *ZXPythonModulePath(void)
 {
-    // The zxtouch module ships under /usr/share/zxtouch/python and the postinst
+    // The iossfp module ships under /usr/share/iossfp/python and the postinst
     // also copies it into every installed Python's site/dist-packages. Include
-    // the share path unconditionally so scripts still find `import zxtouch`
+    // the share path unconditionally so scripts still find `import iossfp`
     // even if the copy step skipped a Python version installed later.
     NSMutableArray<NSString *> *paths = [NSMutableArray array];
     for (NSString *path in @[
-        jbroot(@"/usr/share/zxtouch/python"),
+        jbroot(@"/usr/share/iossfp/python"),
         jbroot(@"/usr/lib/python3/site-packages"),
         jbroot(@"/usr/lib/python3/dist-packages"),
-        @"/var/jb/usr/share/zxtouch/python",
+        @"/var/jb/usr/share/iossfp/python",
         @"/var/jb/usr/lib/python3/site-packages",
         @"/var/jb/usr/lib/python3/dist-packages",
         @"/usr/lib/python3/site-packages",
@@ -212,7 +212,7 @@ static NSString *ZXPythonModulePath(void)
 - (void)setPath:(NSString*)path {
     if (isPlaying)
     {
-        NSLog(@"com.zjx.springboard: cannot change script path because a script is playing.");
+        NSLog(@"com.iossfp.springboard: cannot change script path because a script is playing.");
         return;
     }
     scriptBundlePath = path;
@@ -221,7 +221,7 @@ static NSString *ZXPythonModulePath(void)
 - (void)setRepeatTime:(int)rt {
     if (isPlaying)
     {
-        NSLog(@"com.zjx.springboard: cannot change repeat time because a script is playing.");
+        NSLog(@"com.iossfp.springboard: cannot change repeat time because a script is playing.");
         return;
     }
     repeatTime = rt;
@@ -230,7 +230,7 @@ static NSString *ZXPythonModulePath(void)
 - (void)setInterval:(float)intv {
     if (isPlaying)
     {
-        NSLog(@"com.zjx.springboard: cannot change interval because a script is playing.");
+        NSLog(@"com.iossfp.springboard: cannot change interval because a script is playing.");
         return;
     }
     interval = intv;
@@ -239,7 +239,7 @@ static NSString *ZXPythonModulePath(void)
 - (void)setSpeed:(float)sp {
     if (isPlaying)
     {
-        NSLog(@"com.zjx.springboard: cannot change speed because a script is playing.");
+        NSLog(@"com.iossfp.springboard: cannot change speed because a script is playing.");
         return;
     }
     speed = sp;
@@ -248,7 +248,7 @@ static NSString *ZXPythonModulePath(void)
 - (void)setSwitchApp:(BOOL)value {
     if (isPlaying)
     {
-        NSLog(@"com.zjx.springboard: cannot change speed because a script is playing.");
+        NSLog(@"com.iossfp.springboard: cannot change speed because a script is playing.");
         return;
     }
     switchAppBeforePlaying = value;
@@ -284,16 +284,16 @@ static NSString *ZXPythonModulePath(void)
 
     if (!scriptBundlePath)
     {
-        NSLog(@"com.zjx.springboard: Unable to run the script. ScriptBundlePath not set.");
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. ScriptBundlePath not set.\r\n"}];
+        NSLog(@"com.iossfp.springboard: Unable to run the script. ScriptBundlePath not set.");
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. ScriptBundlePath not set.\r\n"}];
         return -1;
     }
 
     BOOL isDir;
     if (![[NSFileManager defaultManager] fileExistsAtPath:scriptBundlePath isDirectory:&isDir] || !isDir)
     {
-        NSLog(@"com.zjx.springboard: Unable to run the script. Path not found or it is not a directory.");
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. Path not found or it is not a directory.\r\n"}];
+        NSLog(@"com.iossfp.springboard: Unable to run the script. Path not found or it is not a directory.");
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. Path not found or it is not a directory.\r\n"}];
         return -1;
     }
 
@@ -301,8 +301,8 @@ static NSString *ZXPythonModulePath(void)
     NSString *infoFilePath = [NSString stringWithFormat:@"%@/info.plist", scriptBundlePath];
     if (![[NSFileManager defaultManager] fileExistsAtPath:infoFilePath isDirectory:&isDir])
     {
-        NSLog(@"com.zjx.springboard: Unable to run the script. Info.plist not found.");
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. Info.plist not found.\r\n"}];
+        NSLog(@"com.iossfp.springboard: Unable to run the script. Info.plist not found.");
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. Info.plist not found.\r\n"}];
         return -1;
     }
     NSDictionary *scriptInfo = [NSDictionary dictionaryWithContentsOfFile:infoFilePath];
@@ -346,7 +346,7 @@ static NSString *ZXPythonModulePath(void)
     });
 
     NSString *entryFilePath = [scriptBundlePath stringByAppendingPathComponent:entryFileName];
-    NSLog(@"com.zjx.sprinboard: currently playing: %@. Repeat time: %d", entryFilePath, repeatTime);
+    NSLog(@"com.iossfp.springboard: currently playing: %@. Repeat time: %d", entryFilePath, repeatTime);
     
 
     if ([fileExtension isEqualToString:@"raw"])
@@ -382,8 +382,8 @@ static NSString *ZXPythonModulePath(void)
 {
     if (isPlaying)
     {
-        NSLog(@"com.zjx.springboard: Unable to run the script. Another script is currently running.");
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. Another script is currently running.\r\n"}];
+        NSLog(@"com.iossfp.springboard: Unable to run the script. Another script is currently running.");
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. Another script is currently running.\r\n"}];
         return -1;
     }
     _completedRuns = 0;
@@ -403,7 +403,7 @@ static NSString *ZXPythonModulePath(void)
 
     if (!file)
     {
-        showAlertBox(@"Error", [NSString stringWithFormat:@"Cannot play this script because zxtouch cannot open the file. File path: %@", filePath], 999);
+        showAlertBox(@"Error", [NSString stringWithFormat:@"Cannot play this script because IOS-SFP cannot open the file. File path: %@", filePath], 999);
         isPlaying = false;
         return;
     }
@@ -461,11 +461,11 @@ static NSString *ZXPythonModulePath(void)
     if (!pythonPath)
     {
         NSString *diagnostics = ZXPythonDiagnostics();
-        NSLog(@"com.zjx.springboard: %@", diagnostics);
+        NSLog(@"com.iossfp.springboard: %@", diagnostics);
         zxAppendRuntimeLog(diagnostics);
 
         showAlertBox(@"Python not installed",
-                     @"ZXTouch could not find a working python3 on this device.\n\nIf python3 is installed from Sileo already, open Logs: the interpreter search is recorded there and shows which paths were checked and why each was rejected.",
+                     @"IOS-SFP could not find a working python3 on this device.\n\nIf python3 is installed from Sileo already, open Logs: the interpreter search is recorded there and shows which paths were checked and why each was rejected.",
                      999);
         isPlaying = false;
         return;
@@ -479,10 +479,10 @@ static NSString *ZXPythonModulePath(void)
     }
     [[NSFileManager defaultManager] createDirectoryAtPath:ZXRuntimeLogDirectory()
                               withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *dateWrapper = @"/var/mobile/Library/ZXTouch/coreutils/ScriptRuntime/add_datetime.sh";
+    NSString *dateWrapper = @"/var/mobile/Library/IOS-SFP/coreutils/ScriptRuntime/add_datetime.sh";
     NSString *shellPath = ZXShellPath();
     if (![[NSFileManager defaultManager] fileExistsAtPath:dateWrapper]) {
-        NSString *bundled = [jbroot(@"/usr/share/zxtouch/add_datetime.sh") copy];
+        NSString *bundled = [jbroot(@"/usr/share/iossfp/add_datetime.sh") copy];
         NSString *source = [NSString stringWithContentsOfFile:bundled encoding:NSUTF8StringEncoding error:nil];
         NSRange firstLine = [source rangeOfString:@"\n"];
         if (firstLine.location != NSNotFound) {
@@ -494,7 +494,7 @@ static NSString *ZXPythonModulePath(void)
     }
 
     NSString *scriptDir = [filePath stringByDeletingLastPathComponent];
-    NSString *statusFile = @"/var/mobile/Library/ZXTouch/coreutils/ScriptRuntime/last_python_status";
+    NSString *statusFile = @"/var/mobile/Library/IOS-SFP/coreutils/ScriptRuntime/last_python_status";
     NSString *pythonModulePath = ZXPythonModulePath();
     NSString *envPrefix = pythonModulePath.length > 0 ? [NSString stringWithFormat:@"PYTHONPATH=%@ ", ZXShellQuote(pythonModulePath)] : @"";
     NSString *commandToRun = [NSString stringWithFormat:@"rm -f %@; (cd %@ && %@%@ -u %@ 2>&1; echo $? > %@) | %@ %@ %@; exit $(cat %@ 2>/dev/null || echo 1)",
@@ -508,7 +508,7 @@ static NSString *ZXPythonModulePath(void)
                               ZXShellQuote(dateWrapper),
                               ZXShellQuote(filePath),
                               ZXShellQuote(statusFile)];
-    NSLog(@"com.zjx.springboard: command to run for running py file %@", commandToRun);
+    NSLog(@"com.iossfp.springboard: command to run for running py file %@", commandToRun);
 
     int shellExitCode = system2Cancelable([commandToRun UTF8String], NULL, NULL,
                                           &pythonProcessGroup, &scriptStopRequested);
@@ -527,23 +527,23 @@ static NSString *ZXPythonModulePath(void)
             // shell was unusable. Common on semi-jailbreaks with stripped
             // entitlements. Check Console.app for `system2` NSLog output.
             title = @"Script could not launch";
-            message = @"ZXTouch could not start a shell to run the script (posix_spawn failed).\n\nOpen Logs: the exact error and the shell path it tried are recorded there.";
+            message = @"IOS-SFP could not start a shell to run the script (posix_spawn failed).\n\nOpen Logs: the exact error and the shell path it tried are recorded there.";
         } else if (pythonExitCode == 134 && dyldLibpythonMissing) {
             // 134 = SIGABRT. Dyld couldn't find libpython — the interpreter
             // was linked against a path that doesn't exist on this JB (classic
             // Procursus python3.7 on rootless).
             title = @"Python interpreter is broken";
-            message = @"The installed python3 aborted at launch because dyld cannot find its libpython dylib.\n\nInstall the 'python3' package (3.9 or newer) from Sileo (Procursus), then reinstall ZXTouch so it re-picks the working interpreter.";
+            message = @"The installed python3 aborted at launch because dyld cannot find its libpython dylib.\n\nInstall the 'python3' package (3.9 or newer) from Sileo (Procursus), then reinstall IOS-SFP so it re-picks the working interpreter.";
         } else if (pythonExitCode == 125) {
             title = @"Script could not launch";
-            message = @"ZXTouch started a process but the system refused to run a shell inside it.\n\nOpen Logs: the line beginning 'execve failed' gives the exact reason.";
+            message = @"IOS-SFP started a process but the system refused to run a shell inside it.\n\nOpen Logs: the line beginning 'execve failed' gives the exact reason.";
         } else if (pythonExitCode == 127) {
             title = @"Python could not be run";
             message = @"The shell started but could not run python3.\n\nOpen Logs for the exact error. If python3 is not installed, install it from Sileo (Procursus).";
         } else {
             message = [NSString stringWithFormat:@"Python script exited with code %d. Open Logs for the traceback.", pythonExitCode];
         }
-        NSLog(@"com.zjx.springboard: %@ — %@", title, message);
+        NSLog(@"com.iossfp.springboard: %@ — %@", title, message);
         showAlertBox(title, message, 999);
     }
     if (!stoppedByUser) [self playHasStopped];
@@ -561,7 +561,7 @@ static NSString *ZXPythonModulePath(void)
     if (!zxRunnerWaitAvailable(5.0))
     {
         showAlertBox(@"Runner unavailable",
-                     @"zxtouch-runner 守护进程未连接，无法运行受保护脚本。请重启设备或检查 launchd 服务。",
+                     @"iossfp-runner 守护进程未连接，无法运行受保护脚本。请重启设备或检查 launchd 服务。",
                      999);
         isPlaying = false;
         [self clear];
@@ -603,7 +603,7 @@ static NSString *ZXPythonModulePath(void)
         }
 
         zxAppendRuntimeLog([NSString stringWithFormat:
-            @"ZXTouch: zxtouch-runner disconnected unexpectedly while running %@ (drop %d/5); waiting for reconnect to auto-resume...",
+            @"IOS-SFP: iossfp-runner disconnected unexpectedly while running %@ (drop %d/5); waiting for reconnect to auto-resume...",
             bundlePath.lastPathComponent, consecutiveRunnerDrops]);
 
         BOOL reconnected = NO;
@@ -625,7 +625,7 @@ static NSString *ZXPythonModulePath(void)
             break;
         }
         zxAppendRuntimeLog([NSString stringWithFormat:
-            @"ZXTouch: zxtouch-runner reconnected; seamlessly resuming %@.",
+            @"IOS-SFP: iossfp-runner reconnected; seamlessly resuming %@.",
             bundlePath.lastPathComponent]);
     }
 
@@ -657,7 +657,7 @@ static NSString *ZXPythonModulePath(void)
 }
 
 - (void)replay:(NSTimer*)nstimer {
-    NSLog(@"com.zjx.springboard: script is replaying...");
+    NSLog(@"com.iossfp.springboard: script is replaying...");
     NSError *err = nil;
 
     [self runScript:&err];
@@ -670,7 +670,7 @@ static NSString *ZXPythonModulePath(void)
     // If forceStop already called clear(), isPlaying is false — don't show finished popup
     if (!isPlaying) return;
 
-    NSLog(@"com.zjx.springboard: script has finished");
+    NSLog(@"com.iossfp.springboard: script has finished");
     _completedRuns++;
 
     // check whether need to replay
@@ -680,7 +680,7 @@ static NSString *ZXPythonModulePath(void)
             circleView.backgroundColor = [UIColor orangeColor];
         });
 
-        NSLog(@"com.zjx.springboard: need replay. Replay time: %d", repeatTime);
+        NSLog(@"com.iossfp.springboard: need replay. Replay time: %d", repeatTime);
 
         replayTimer = [NSTimer scheduledTimerWithTimeInterval:interval
          target:self selector:@selector(replay:) 
@@ -725,8 +725,8 @@ static NSString *ZXPythonModulePath(void)
 - (void)forceStop:(NSError**)error {
     if (currentScriptType == -1)
     {
-        NSLog(@"com.zjx.springboard: Cannot stop playing script. No script is playing.");
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Cannot stop script. No script is playing.\r\n"}];
+        NSLog(@"com.iossfp.springboard: Cannot stop playing script. No script is playing.");
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Cannot stop script. No script is playing.\r\n"}];
         return;
     }
 
@@ -745,15 +745,15 @@ static NSString *ZXPythonModulePath(void)
         scriptStopRequested = 1;
         pid_t processGroup = pythonProcessGroup;
         if (processGroup > 0 && kill(-processGroup, SIGKILL) != 0 && errno != ESRCH) {
-            NSLog(@"com.zjx.springboard: failed to stop Python process group %d: errno %d",
+            NSLog(@"com.iossfp.springboard: failed to stop Python process group %d: errno %d",
                   processGroup, errno);
         }
         [self clear];
     }
     else
     {
-        NSLog(@"com.zjx.springboard: unknown currently playing script type.");
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Cannot stop script. Unkonwn currently playing script type.\r\n"}];
+        NSLog(@"com.iossfp.springboard: unknown currently playing script type.");
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Cannot stop script. Unkonwn currently playing script type.\r\n"}];
         return;
     }
 

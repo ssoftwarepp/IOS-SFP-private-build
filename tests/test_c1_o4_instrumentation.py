@@ -9,17 +9,17 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "zxtouch" / "python"))
-from zxtouch.client import zxtouch  # noqa: E402
+sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "iossfp" / "python"))
+from iossfp.client import iossfp  # noqa: E402
 
 
 class QueryDiagnosticsTests(unittest.TestCase):
     def setUp(self):
-        self.device = zxtouch.__new__(zxtouch)
+        self.device = iossfp.__new__(iossfp)
         self.output = io.StringIO()
 
     def test_image_success_and_error_preserve_result_and_exception(self):
-        with patch.dict(os.environ, {"ZXTOUCH_TRACE_FLOW": "1"}), contextlib.redirect_stdout(self.output), patch.object(self.device, "_ax_deadline") as deadline, patch.object(
+        with patch.dict(os.environ, {"IOSSFP_TRACE_FLOW": "1"}), contextlib.redirect_stdout(self.output), patch.object(self.device, "_ax_deadline") as deadline, patch.object(
                 self.device, "_json_query", return_value={"matches": [{"score": 0.95}]}) as query:
             deadline.return_value.__enter__.return_value = None
             result = self.device.match_templates(["/secret/template.png"])
@@ -81,7 +81,7 @@ vm.createContext(ctx); vm.runInContext(snippet, ctx);
   console.log('polling contract PASS');
 })().catch(error=>{console.error(error); process.exitCode=1;});
 """
-        result = subprocess.run(["node", "-e", script, str(ROOT / "zxtouch" / "zxtouch" / "http" / "index.html")],
+        result = subprocess.run(["node", "-e", script, str(ROOT / "app" / "iossfp" / "http" / "index.html")],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("polling contract PASS", result.stdout)
@@ -145,7 +145,7 @@ assert.strictEqual(elements.stop.disabled,false);
 assert.strictEqual(runButton.disabled,false);
 console.log('stale rendering PASS');
 """
-        result = subprocess.run(["node", "-e", script, str(ROOT / "zxtouch" / "zxtouch" / "http" / "index.html")],
+        result = subprocess.run(["node", "-e", script, str(ROOT / "app" / "iossfp" / "http" / "index.html")],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("stale rendering PASS", result.stdout)

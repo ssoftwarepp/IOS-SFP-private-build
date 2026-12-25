@@ -33,6 +33,7 @@
 #include "AlertBox.h"
 #include "Popup.h"
 #include "Record.h"
+#import "DeviceControl.h"
 #include "Toast.h"
 #include "Play.h"
 #include "PaddleOCRBridge.h"
@@ -136,23 +137,8 @@ static void stopCrazyTapCallback()
 
 void crazyTapTimeUpCallback(int sig)
 {
-    NSLog(@"com.zjx.springboard: crazy tap stop.");
+    NSLog(@"com.iossfp.springboard: crazy tap stop.");
     stopCrazyTap();
-}
-
-void dontPutThisFileIntoIda()
-{
-    return;
-}
-
-void becauseTheSourceCodeWillBeReleasedAtGithub()
-{
-    return;
-}
-
-void repoNameIsIOS13SimulateTouch()
-{
-    return;
 }
 
 /*
@@ -175,7 +161,7 @@ static void runConfiguredTriggerAction(NSString *action, NSString *scriptPath)
     {
         NSError *err = nil;
         stopScriptPlaying(&err);
-        showAlertBox(@"ZXTouch", @"Script stopped.", 1);
+        showAlertBox(@"IOS-SFP", @"Script stopped.", 1);
         return;
     }
 
@@ -184,14 +170,14 @@ static void runConfiguredTriggerAction(NSString *action, NSString *scriptPath)
         if (isRecordingStart())
         {
             stopRecording();
-            showAlertBox(@"ZXTouch", @"Recording stopped and saved.", 1);
+            showAlertBox(@"IOS-SFP", @"Recording stopped and saved.", 1);
         }
         else
         {
             NSError *err = nil;
             startRecording(0, &err);
             if (err) showAlertBox(@"Error", [NSString stringWithFormat:@"Unable to start recording: %@", [err localizedDescription]], 999);
-            else showAlertBox(@"ZXTouch", @"Recording started.", 1);
+            else showAlertBox(@"IOS-SFP", @"Recording started.", 1);
         }
         return;
     }
@@ -206,7 +192,7 @@ static void runConfiguredTriggerAction(NSString *action, NSString *scriptPath)
         }
         else
         {
-            showAlertBox(@"ZXTouch", @"No default trigger script is set.", 2);
+            showAlertBox(@"IOS-SFP", @"No default trigger script is set.", 2);
         }
         return;
     }
@@ -221,13 +207,13 @@ static void runConfiguredTriggerAction(NSString *action, NSString *scriptPath)
     {
         NSError *err = nil;
         stopScriptPlaying(&err);
-        showAlertBox(@"ZXTouch", @"Script stopped.", 1);
+        showAlertBox(@"IOS-SFP", @"Script stopped.", 1);
         return;
     }
     if (isRecordingStart())
     {
         stopRecording();
-        showAlertBox(@"ZXTouch", @"Recording stopped and saved.", 1);
+        showAlertBox(@"IOS-SFP", @"Recording stopped and saved.", 1);
         [popupWindow show];
         return;
     }
@@ -306,6 +292,7 @@ static void popupWindowCallBack(void* target, void* refcon, IOHIDServiceRef serv
         if (IOHIDEventGetIntegerValue(event, kIOHIDEventFieldKeyboardDown) == 0)
         {
             long usage = IOHIDEventGetIntegerValue(event, kIOHIDEventFieldKeyboardUsage);
+            zxRegisterBlackoutSafetyButton(usage);
             NSString *triggerKey = triggerKeyForKeyboardUsage(usage);
             if (triggerKey) handleConfiguredTriggerClick(triggerKey);
         }
@@ -321,7 +308,7 @@ void startPopupListeningCallBack()
 
     IOHIDEventSystemClientScheduleWithRunLoop(ioHIDEventSystemForPopupDectect, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
     IOHIDEventSystemClientRegisterEventCallback(ioHIDEventSystemForPopupDectect, (IOHIDEventSystemClientEventCallback)popupWindowCallBack, NULL, NULL);
-    //NSLog(@"### com.zjx.springboard: screen width: %f, screen height: %f", device_screen_width, device_screen_height);
+    //NSLog(@"### com.iossfp.springboard: screen width: %f, screen height: %f", device_screen_width, device_screen_height);
 }
 
 
@@ -334,7 +321,7 @@ Boolean initConfig()
     if (![[NSFileManager defaultManager] fileExistsAtPath:configFilePath]) // if missing, then use the default value
     {
         //showAlertBox(@"Error", configFilePath, 999);
-        NSLog(@"com.zjx.springboard: unable to get config file. File not found. Using default value. Path: %@", configFilePath);
+        NSLog(@"com.iossfp.springboard: unable to get config file. File not found. Using default value. Path: %@", configFilePath);
         return true;
     }
     // read indicator color from the config file
@@ -351,7 +338,7 @@ Boolean initConfig()
 
     if (config[@"double_click_volume_show_popup"])
     {
-        NSLog(@"com.zjx.springboard: show popup %d", [config[@"double_click_volume_show_popup"] boolValue]);
+        NSLog(@"com.iossfp.springboard: show popup %d", [config[@"double_click_volume_show_popup"] boolValue]);
         openPopUpByDoubleVolumnDown = [config[@"double_click_volume_show_popup"] boolValue];
     }
 
@@ -395,7 +382,7 @@ static void zxStartSpringBoardServices(void) {
             if (!init()) { return; }
             [@"6-init-done" writeToFile:@"/var/mobile/d6.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
 
-            call_system("chown -R mobile:mobile /var/mobile/Library/ZXTouch");
+            call_system("chown -R mobile:mobile /var/mobile/Library/IOS-SFP");
             [@"7-before-socketServer" writeToFile:@"/var/mobile/d7.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
 
             [[ZXPaddleOCRBridge sharedBridge] warmWorkerAsync];
@@ -415,7 +402,7 @@ static void zxStartSpringBoardServices(void) {
 
 %ctor {
     %init;
-    notify_register_dispatch("com.zjx.zxtouch.remote-dashboard-changed", &remoteDashboardNotificationToken, dispatch_get_main_queue(), ^(int token) {
+    notify_register_dispatch("com.iossfp.remote-dashboard-changed", &remoteDashboardNotificationToken, dispatch_get_main_queue(), ^(int token) {
         ZXDashboardReloadConfiguration();
     });
     dispatch_async(dispatch_get_main_queue(), ^{

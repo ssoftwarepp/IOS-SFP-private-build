@@ -13,7 +13,7 @@
 static BOOL switchAppBeforeRunScript = true;
 ScriptPlayer *scriptPlayer;
 static float currentRunSpeed = 1.0f;
-static NSString *const kActiveDaemonPath = @"/var/mobile/Library/ZXTouch/config/tweak/active_daemon.plist";
+static NSString *const kActiveDaemonPath = @"/var/mobile/Library/IOS-SFP/config/tweak/active_daemon.plist";
 static int zxStartScript(NSString *path, int repeatTime, float playSpeed, float interval, NSError **error);
 
 void initScriptPlayer()
@@ -30,8 +30,8 @@ int playScript(UInt8* path, NSError **error)
 {
     if (!scriptPlayer)
     {
-        NSLog(@"com.zjx.springboard: Unable to run the script. Internal error. scriptPlayer is null.");
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. Internal error. scriptPlayer is null.\r\n"}];
+        NSLog(@"com.iossfp.springboard: Unable to run the script. Internal error. scriptPlayer is null.");
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. Internal error. scriptPlayer is null.\r\n"}];
         return -1;
     }
     // read config file to get repeat time etc
@@ -39,7 +39,7 @@ int playScript(UInt8* path, NSError **error)
     float sleepBetweenRun = 0;
     float playSpeed = 1.0f;
     
-    NSLog(@"com.zjx.springboard: path: %s", path);
+    NSLog(@"com.iossfp.springboard: path: %s", path);
     NSDictionary *config = nil;
     if ([[NSFileManager defaultManager] fileExistsAtPath:SCRIPT_PLAY_CONFIG_PATH])
         config = [[NSDictionary alloc] initWithContentsOfFile:SCRIPT_PLAY_CONFIG_PATH];
@@ -67,22 +67,22 @@ int playScriptWithSettings(UInt8* path, int repeatTime, float playSpeed, float s
 {
     if (!scriptPlayer)
     {
-        NSLog(@"com.zjx.springboard: Unable to run the script. Internal error. scriptPlayer is null.");
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. Internal error. scriptPlayer is null.\r\n"}];
+        NSLog(@"com.iossfp.springboard: Unable to run the script. Internal error. scriptPlayer is null.");
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. Internal error. scriptPlayer is null.\r\n"}];
         return -1;
     }
     NSString *bundlePath = [[NSString stringWithUTF8String:(const char *)path] stringByStandardizingPath];
     if (!bundlePath.length) {
-        *error = [NSError errorWithDomain:@"ZXTouch" code:1 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Invalid script path\r\n"}];
+        *error = [NSError errorWithDomain:@"IOS-SFP" code:1 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Invalid script path\r\n"}];
         return -1;
     }
     if (isScriptPlaying() || zxScriptSettingsVisible()) {
-        *error = [NSError errorWithDomain:@"ZXTouch" code:2 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Another script or settings page is active\r\n"}];
+        *error = [NSError errorWithDomain:@"IOS-SFP" code:2 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Another script or settings page is active\r\n"}];
         return -1;
     }
     if (zxScriptHasSettings(bundlePath)) {
         if (!zxReserveScriptSettings()) {
-            *error = [NSError errorWithDomain:@"ZXTouch" code:2 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Settings page is already active\r\n"}];
+            *error = [NSError errorWithDomain:@"IOS-SFP" code:2 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Settings page is already active\r\n"}];
             return -1;
         }
         zxPresentScriptSettings(bundlePath, YES, ^(BOOL saved) {
@@ -120,7 +120,7 @@ void stopScriptPlaying(NSError **error)
     if (wasPlaying) {
         [scriptPlayer forceStop:error];
     }
-    // Always notify zxtouch-runner to terminate any active or orphaned script process group,
+    // Always notify iossfp-runner to terminate any active or orphaned script process group,
     // so Stop still works even if SpringBoard lost tracking state after a runner restart.
     BOOL sentKill = zxRunnerKillActive();
     if (!wasPlaying && !sentKill && error) {
@@ -142,7 +142,7 @@ void zxSetActiveDaemonBundle(NSString *bundlePath)
 
 void zxMaybeAutoResumeDaemonScript(void)
 {
-    NSDictionary *tweakCfg = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/ZXTouch/config/tweak/config.plist"];
+    NSDictionary *tweakCfg = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/IOS-SFP/config/tweak/config.plist"];
     if (![tweakCfg isKindOfClass:[NSDictionary class]] || ![tweakCfg[@"auto_resume_daemon"] boolValue]) return;
 
     NSDictionary *saved = [NSDictionary dictionaryWithContentsOfFile:kActiveDaemonPath];
@@ -172,15 +172,15 @@ void playHasStoppedCallBack()
     // Users can turn the "Script Finished" popup off in the app's settings
     // (Script -> Script Finished Popup). Absent key means on, so existing
     // installs keep the previous behaviour.
-    NSDictionary *tweakCfg = [[NSDictionary alloc] initWithContentsOfFile:@"/var/mobile/Library/ZXTouch/config/tweak/config.plist"];
+    NSDictionary *tweakCfg = [[NSDictionary alloc] initWithContentsOfFile:@"/var/mobile/Library/IOS-SFP/config/tweak/config.plist"];
     id showFinishedPopup = tweakCfg[@"show_script_finished_popup"];
     if (showFinishedPopup != nil && ![showFinishedPopup boolValue]) {
-        NSLog(@"com.zjx.springboard: Script Finished popup disabled in settings.");
+        NSLog(@"com.iossfp.springboard: Script Finished popup disabled in settings.");
         return;
     }
 
     if (CFAbsoluteTimeGetCurrent() - lastAlertBoxRequestTime() < 4.0) {
-        NSLog(@"com.zjx.springboard: skipping Script Finished popup because script recently showed an alert.");
+        NSLog(@"com.iossfp.springboard: skipping Script Finished popup because script recently showed an alert.");
         return;
     }
 

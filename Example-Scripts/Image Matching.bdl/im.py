@@ -1,9 +1,9 @@
-from zxtouch.client import zxtouch
-from zxtouch.toasttypes import *
+from iossfp.client import iossfp
+from iossfp.toasttypes import *
 import time
 
-device = zxtouch("127.0.0.1")
-template = "/var/mobile/Library/ZXTouch/scripts/examples/Image Matching.bdl/examples_folder.jpg"
+device = iossfp("127.0.0.1")
+template = "/var/mobile/Library/IOS-SFP/scripts/examples/Image Matching.bdl/examples_folder.jpg"
 
 toast_result = device.show_toast(TOAST_WARNING, "Matching the visible word: examples", 2, TOAST_TOP)
 print("start toast result:", toast_result)

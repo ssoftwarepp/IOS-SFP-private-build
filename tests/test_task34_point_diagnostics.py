@@ -4,11 +4,11 @@ import socket
 from pathlib import Path
 import unittest
 from test_ax_elements import make_device, framed_response
-from zxtouch.client import zxtouch
-from zxtouch import tasktypes
+from iossfp.client import iossfp
+from iossfp import tasktypes
 
 ROOT = Path(__file__).resolve().parent.parent
-CLIENT = ROOT / 'layout/usr/share/zxtouch/python/zxtouch/client.py'
+CLIENT = ROOT / 'layout/usr/share/iossfp/python/iossfp/client.py'
 NATIVE = ROOT / 'pccontrol/PointCapture.inc'
 ENTRY = ROOT / 'pccontrol/AccessibilityTree.xm'
 TASK = ROOT / 'pccontrol/Task.xm'
@@ -68,7 +68,7 @@ class PointProtocol(unittest.TestCase):
     def test_real_socketpair_keeps_protocol_exception_after_close(self):
         client, server = socket.socketpair()
         try:
-            device = zxtouch.__new__(zxtouch)
+            device = iossfp.__new__(iossfp)
             device.s = client
             device._recv_buffer = bytearray()
             server.sendall(b'0;;application/json;;invalid\r\n')
@@ -82,7 +82,7 @@ class PointProtocol(unittest.TestCase):
     def test_real_socketpair_oversize_exception_after_close(self):
         client, server = socket.socketpair()
         try:
-            device = zxtouch.__new__(zxtouch)
+            device = iossfp.__new__(iossfp)
             device.s = client
             device._recv_buffer = bytearray(b'X' * 65537)
             with self.assertRaisesRegex(RuntimeError, 'header exceeds 65536'):
@@ -233,13 +233,13 @@ class NativeContract(unittest.TestCase):
         self.assertEqual(fb["diagnostics"]["hitMode"], "tree-geometry-fallback")
 
     def test_dashboard_has_point_test_panel(self):
-        html = (ROOT / 'zxtouch/zxtouch/http/index.html').read_text(encoding='utf-8')
+        html = (ROOT / 'app/iossfp/http/index.html').read_text(encoding='utf-8')
         for control in ('axClickMode', 'axShotOnly', 'axPointX', 'axPointY', 'axPointUnit',
                         'axPointAttrScope', 'axPointBudget', 'axPointSystemWide',
                         'axPointTest', 'axPointCopyCode', 'axPointStatus', 'axPointScreenInfo'):
             self.assertIn(f'id="{control}"', html)
         self.assertIn("postJSON('/api/ax/point', payload)", html)
-        advanced = (ROOT / 'zxtouch/zxtouch/AdvancedTools.inc').read_text(encoding='utf-8')
+        advanced = (ROOT / 'app/iossfp/AdvancedTools.inc').read_text(encoding='utf-8')
         for field in ('coordUnit', 'budgetMs', 'attrScope', 'allowSystemWide'):
             self.assertIn(f'@"{field}"', advanced)
 

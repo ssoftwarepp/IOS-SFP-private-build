@@ -1,9 +1,9 @@
-Package: com.zjx.appdelegate
-Name: ZXTouch-appdelegate
+Package: com.iossfp.appdelegate
+Name: IOS-SFP-appdelegate
 Version: 1.0.1
 Depends: mobilesubstrate | ellekit, firmware (>= 15.0)
 Architecture: iphoneos-arm64
-Description: A component of zxtouch inside apps that works for zxtouch
-Maintainer: Jason Z
-Author: Jason Z
+Description: Application-side keyboard fallback helper for IOS-SFP
+Maintainer: IOS-SFP
+Author: IOS-SFP
 Section: Tweaks

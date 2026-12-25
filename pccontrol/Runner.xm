@@ -3,7 +3,7 @@
 #include "Common.h"
 #include "Play.h"
 
-// SpringBoard side of zxtouch-runner (see zxtouch-runner/main.m for why it
+// SpringBoard side of iossfp-runner (see iossfp-runner/main.m for why it
 // exists). Jobs travel over the runner's own connection to the socket server,
 // and the caller blocks until the runner reports how the job ended.
 
@@ -18,7 +18,7 @@
 @implementation ZXRunnerJob
 @end
 
-static NSString *const kRunnerSecretPath = @"/var/mobile/Library/ZXTouch/config/tweak/runner.secret";
+static NSString *const kRunnerSecretPath = @"/var/mobile/Library/IOS-SFP/config/tweak/runner.secret";
 
 // gRunnerLock guards the stream, the job table and the job counter.
 // gRunnerWriteLock serialises writes, so blocking I/O never holds gRunnerLock.
@@ -54,10 +54,10 @@ void zxRunnerRegister(const char *secret, CFWriteStreamRef stream)
 {
     zxRunnerInit();
 
-    // Port 6000 listens on every interface so ZXTouch can be driven over Wi-Fi.
+    // Port 6000 listens on every interface so IOS-SFP can be driven over Wi-Fi.
     // The runner is always local, so a registration from anywhere else is not it.
     if (!zxSocketClientIsLoopback(stream)) {
-        zxAppendRuntimeLog(@"ZXTouch: ignored a runner registration from a non-local connection.");
+        zxAppendRuntimeLog(@"IOS-SFP: ignored a runner registration from a non-local connection.");
         return;
     }
 
@@ -65,7 +65,7 @@ void zxRunnerRegister(const char *secret, CFWriteStreamRef stream)
                           stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     NSString *offered = secret ? [NSString stringWithUTF8String:secret] : nil;
     if (expected.length < 64 || ![expected isEqualToString:offered]) {
-        zxAppendRuntimeLog(@"ZXTouch: ignored a runner registration with the wrong secret.");
+        zxAppendRuntimeLog(@"IOS-SFP: ignored a runner registration with the wrong secret.");
         return;
     }
 
@@ -92,7 +92,7 @@ void zxRunnerRegister(const char *secret, CFWriteStreamRef stream)
         zxSocketDisconnectClient(previousStream);
         CFRelease(previousStream);
     }
-    NSLog(@"com.zjx.springboard: zxtouch-runner connected.");
+    NSLog(@"com.iossfp.springboard: iossfp-runner connected.");
     zxMaybeAutoResumeDaemonScript();
 }
 
@@ -135,7 +135,7 @@ void zxRunnerHandleEvent(const char *payload, CFWriteStreamRef stream)
 
     if (job && [parts[0] isEqualToString:@"FAILED"]) {
         zxAppendRuntimeLog([NSString stringWithFormat:
-            @"ZXTouch: zxtouch-runner could not start the shell: %s", strerror(value)]);
+            @"IOS-SFP: iossfp-runner could not start the shell: %s", strerror(value)]);
     }
     if (job) dispatch_semaphore_signal(job.signal);
 }
@@ -349,7 +349,7 @@ NSDictionary *zxRunnerCloudSync(NSDictionary *request, double timeoutSeconds)
                                    timeoutSeconds > 0 ? timeoutSeconds : 60.0,
                                    &res);
     if (res) return res;
-    return @{@"ok": @NO, @"error": rc < 0 ? @"zxtouch-runner 未连接" : @"云同步未返回结果"};
+    return @{@"ok": @NO, @"error": rc < 0 ? @"iossfp-runner 未连接" : @"云同步未返回结果"};
 }
 
 BOOL zxRunnerKillActive(void)

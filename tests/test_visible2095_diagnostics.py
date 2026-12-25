@@ -11,8 +11,8 @@ class Visible2095DiagnosticsContractTests(unittest.TestCase):
     def setUpClass(cls):
         cls.source = (ROOT / "pccontrol" / "Visible2095Capture.inc").read_text(encoding="utf-8")
         cls.docs = (ROOT / "AX_VISIBLE2095_DIAGNOSTICS.md").read_text(encoding="utf-8")
-        cls.server = (ROOT / "zxtouch" / "zxtouch" / "RemoteDashboardServer.m").read_text(encoding="utf-8")
-        cls.html = (ROOT / "zxtouch" / "zxtouch" / "http" / "index.html").read_text(encoding="utf-8")
+        cls.server = (ROOT / "app" / "iossfp" / "RemoteDashboardServer.m").read_text(encoding="utf-8")
+        cls.html = (ROOT / "app" / "iossfp" / "http" / "index.html").read_text(encoding="utf-8")
 
     def test_error_code_table_matches_implementation(self):
         codes = {100, 101, 102, 103, 104, 105, 106, 107, 108, 110, 111, 112, 120,
@@ -76,7 +76,7 @@ class Visible2095DiagnosticsContractTests(unittest.TestCase):
     def test_long_error_header_limit_covers_serialized_diagnostics(self):
         self.assertIn("while (header.length < 65536)", self.server)
         diagnostic = {"schemaVersion": 2, "issues": [{"reason": "x" * 5000} for _ in range(8)]}
-        message = "ZXTouchAX: 121: stage=node-frame-copy diagnostics=" + json.dumps(diagnostic)
+        message = "IOSSFPAX: 121: stage=node-frame-copy diagnostics=" + json.dumps(diagnostic)
         self.assertLess(len(message.encode("utf-8")) + len(b"-1;;\r\n"), 65536)
 
 

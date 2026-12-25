@@ -1,7 +1,7 @@
 #include "Common.h"
 #include "Config.h"
 #include "Runner.h"
-#import "../zxtouch/zxtouch/RuntimeLogs.h"
+#import "../app/iossfp/RuntimeLogs.h"
 #import <sys/utsname.h>
 #import <sys/wait.h>
 #include <dlfcn.h>
@@ -65,7 +65,7 @@ void zxAppendRuntimeLog(NSString *text)
             [handle writeData:[stamped dataUsingEncoding:NSUTF8StringEncoding]];
         }
         @catch (NSException *exception) {
-            NSLog(@"com.zjx.springboard: could not append to runtime log: %@", exception.reason);
+            NSLog(@"com.iossfp.springboard: could not append to runtime log: %@", exception.reason);
         }
         @finally {
             [handle closeFile];
@@ -133,7 +133,7 @@ int getRandomNumberInt(int min, int max)
 
 	if (max < min)
 	{
-		NSLog(@"### com.zjx.springboard: Max is less than min in getRandomNumberInt(). max: %d, min: %d", max, min);
+		NSLog(@"### com.iossfp.springboard: Max is less than min in getRandomNumberInt(). max: %d, min: %d", max, min);
 	}
 	return arc4random_uniform(abs(max-min)) + min;
 }
@@ -151,7 +151,7 @@ float getRandomNumberFloat(float min, float max)
 
 	if (max < min)
 	{
-		NSLog(@"### com.zjx.springboard: Max is less than min in getRandomNumberFloat(). max: %f, min: %f", max, min);
+		NSLog(@"### com.iossfp.springboard: Max is less than min in getRandomNumberFloat(). max: %f, min: %f", max, min);
 	}
 
 	
@@ -233,7 +233,7 @@ static void zxLogSandboxState(const char *path, const char *when)
     }
 
     zxAppendRuntimeLog([NSString stringWithFormat:
-        @"ZXTouch: sandbox state %s: sandboxed=%d exec-denied=%d access(X_OK)=%s",
+        @"IOS-SFP: sandbox state %s: sandboxed=%d exec-denied=%d access(X_OK)=%s",
         when, sandboxed, execDenied, accessOK ? "ok" : strerror(accessErr)]);
 }
 
@@ -254,7 +254,7 @@ static BOOL zxReacquireJailbreakExecGrant(const char *shellPath)
         if (!lib) {
             const char *err = dlerror();
             zxAppendRuntimeLog([NSString stringWithFormat:
-                @"ZXTouch: could not load libjailbreak: %s", err ? err : "unknown"]);
+                @"IOS-SFP: could not load libjailbreak: %s", err ? err : "unknown"]);
             return;
         }
 
@@ -262,7 +262,7 @@ static BOOL zxReacquireJailbreakExecGrant(const char *shellPath)
         zx_sb_consume_t consume = (zx_sb_consume_t)dlsym(RTLD_DEFAULT, "sandbox_extension_consume");
         if (!checkin || !consume) {
             zxAppendRuntimeLog([NSString stringWithFormat:
-                @"ZXTouch: missing symbols (checkin=%s consume=%s)",
+                @"IOS-SFP: missing symbols (checkin=%s consume=%s)",
                 checkin ? "yes" : "no", consume ? "yes" : "no"]);
             return;
         }
@@ -280,7 +280,7 @@ static BOOL zxReacquireJailbreakExecGrant(const char *shellPath)
         }
         // The tokens themselves are capabilities, so only their shape is logged.
         zxAppendRuntimeLog([NSString stringWithFormat:
-            @"ZXTouch: jbclient_process_checkin rc=%d root=%s extensions=%d executable-class=%s",
+            @"IOS-SFP: jbclient_process_checkin rc=%d root=%s extensions=%d executable-class=%s",
             rc, rootPath ? rootPath : "(null)", tokenCount, hasExecutable ? "present" : "not seen"]);
 
         int consumed = 0, failed = 0;
@@ -293,7 +293,7 @@ static BOOL zxReacquireJailbreakExecGrant(const char *shellPath)
         free(rootPath); free(bootUUID); free(extensions);
 
         zxAppendRuntimeLog([NSString stringWithFormat:
-            @"ZXTouch: consumed %d sandbox extension(s), %d failed.", consumed, failed]);
+            @"IOS-SFP: consumed %d sandbox extension(s), %d failed.", consumed, failed]);
         zxLogSandboxState(shellPath, "after re-checkin");
 
         acquired = (rc == 0 && consumed > 0);
@@ -313,7 +313,7 @@ pid_t system2(const char *command, int *infp, int *outfp)
 
 // Set once SpringBoard has been refused a spawn even after re-acquiring the
 // Dopamine exec grant. That does not change for the life of the process, so
-// later calls go straight to zxtouch-runner instead of failing again first.
+// later calls go straight to iossfp-runner instead of failing again first.
 static volatile BOOL gInProcessSpawnBlocked = NO;
 
 // Returns YES if the runner took the job, with its result in *result.
@@ -322,13 +322,13 @@ static BOOL zxRunThroughRunner(const char *command, pid_t *processGroup,
 {
     // Allow for the runner reconnecting right after a respring.
     if (!zxRunnerWaitAvailable(5.0)) {
-        zxAppendRuntimeLog(@"ZXTouch: SpringBoard cannot start processes on this system and zxtouch-runner is not connected. Reinstall ZXTouch, or reboot and re-jailbreak, so the runner daemon is loaded.");
+        zxAppendRuntimeLog(@"IOS-SFP: SpringBoard cannot start processes on this system and iossfp-runner is not connected. Reinstall IOS-SFP, or reboot and re-jailbreak, so the runner daemon is loaded.");
         return NO;
     }
 
     static dispatch_once_t announced;
     dispatch_once(&announced, ^{
-        zxAppendRuntimeLog(@"ZXTouch: SpringBoard is not allowed to start processes on this system, so scripts run through zxtouch-runner.");
+        zxAppendRuntimeLog(@"IOS-SFP: SpringBoard is not allowed to start processes on this system, so scripts run through iossfp-runner.");
     });
 
     *result = zxRunnerRunCommand(command, processGroup, cancelRequested);
@@ -354,12 +354,12 @@ pid_t system2Cancelable(const char *command, int *infp, int *outfp,
     if (processGroup) *processGroup = 0;
 
     if (pipe(p_stdin) == -1) {
-        NSLog(@"com.zjx.springboard: system2 pipe(stdin) failed: %s", strerror(errno));
+        NSLog(@"com.iossfp.springboard: system2 pipe(stdin) failed: %s", strerror(errno));
         return -1;
     }
 
     if (pipe(p_stdout) == -1) {
-        NSLog(@"com.zjx.springboard: system2 pipe(stdout) failed: %s", strerror(errno));
+        NSLog(@"com.iossfp.springboard: system2 pipe(stdout) failed: %s", strerror(errno));
         close(p_stdin[0]);
         close(p_stdin[1]);
         return -1;
@@ -381,8 +381,8 @@ pid_t system2Cancelable(const char *command, int *infp, int *outfp,
         }
         if (!shellPath) {
             NSString *report = [NSString stringWithFormat:
-                @"ZXTouch: no usable shell found. jbroot(\"/bin/sh\") = %@", jbroot(@"/bin/sh")];
-            NSLog(@"com.zjx.springboard: %@", report);
+                @"IOS-SFP: no usable shell found. jbroot(\"/bin/sh\") = %@", jbroot(@"/bin/sh")];
+            NSLog(@"com.iossfp.springboard: %@", report);
             zxAppendRuntimeLog(report);
             close(p_stdin[0]); close(p_stdin[1]);
             close(p_stdout[0]); close(p_stdout[1]);
@@ -453,7 +453,7 @@ pid_t system2Cancelable(const char *command, int *infp, int *outfp,
         pid = 0;
         spawnErr = posix_spawn(&pid, shellPath, &actions, &attrs, argv, environ);
         zxAppendRuntimeLog([NSString stringWithFormat:
-            @"ZXTouch: posix_spawn after re-checkin: %s",
+            @"IOS-SFP: posix_spawn after re-checkin: %s",
             spawnErr == 0 ? "succeeded" : strerror(spawnErr)]);
     }
 
@@ -465,19 +465,19 @@ pid_t system2Cancelable(const char *command, int *infp, int *outfp,
         // is useless in practice, and the errno is the whole diagnosis: EPERM
         // means the sandbox refused the exec, ENOENT means the path is wrong.
         NSString *report = [NSString stringWithFormat:
-            @"ZXTouch: posix_spawn(%s) failed: %s (errno %d). command=%.120s",
+            @"IOS-SFP: posix_spawn(%s) failed: %s (errno %d). command=%.120s",
             shellPath, strerror(spawnErr), spawnErr, command];
-        NSLog(@"com.zjx.springboard: %@", report);
+        NSLog(@"com.iossfp.springboard: %@", report);
         zxAppendRuntimeLog(report);
 
         struct stat sst;
         if (stat(shellPath, &sst) == 0) {
             zxAppendRuntimeLog([NSString stringWithFormat:
-                @"ZXTouch: shell %s exists, mode=%04o, size=%lld",
+                @"IOS-SFP: shell %s exists, mode=%04o, size=%lld",
                 shellPath, sst.st_mode & 07777, (long long)sst.st_size]);
         } else {
             zxAppendRuntimeLog([NSString stringWithFormat:
-                @"ZXTouch: shell %s cannot be stat'd: %s", shellPath, strerror(errno)]);
+                @"IOS-SFP: shell %s cannot be stat'd: %s", shellPath, strerror(errno)]);
         }
 
         // Dopamine's own 2.2.2 changelog records that certain sandbox profiles
@@ -502,7 +502,7 @@ pid_t system2Cancelable(const char *command, int *infp, int *outfp,
                 }
             }
 
-            zxAppendRuntimeLog(@"ZXTouch: retrying with fork + execve.");
+            zxAppendRuntimeLog(@"IOS-SFP: retrying with fork + execve.");
 
             pid = fork();
             if (pid == 0) {
@@ -537,7 +537,7 @@ pid_t system2Cancelable(const char *command, int *infp, int *outfp,
                 int execErrno = errno;
                 int logFd = open(logPathForChild, O_WRONLY | O_APPEND | O_CREAT, 0644);
                 if (logFd >= 0) {
-                    const char *prefix = "ZXTouch: execve failed: ";
+                    const char *prefix = "IOS-SFP: execve failed: ";
                     write(logFd, prefix, strlen(prefix));
                     const char *reason = strerror(execErrno);
                     if (reason) write(logFd, reason, strlen(reason));
@@ -556,12 +556,12 @@ pid_t system2Cancelable(const char *command, int *infp, int *outfp,
                 // execve in the child succeeded is reported by the child itself,
                 // either through its output or through exit code 125.
                 zxAppendRuntimeLog([NSString stringWithFormat:
-                    @"ZXTouch: fork succeeded (pid %d), exec result follows.", pid]);
+                    @"IOS-SFP: fork succeeded (pid %d), exec result follows.", pid]);
                 goto spawned;
             }
 
             zxAppendRuntimeLog([NSString stringWithFormat:
-                @"ZXTouch: fork also failed: %s", strerror(errno)]);
+                @"IOS-SFP: fork also failed: %s", strerror(errno)]);
         }
 
         close(p_stdin[0]); close(p_stdin[1]);
@@ -592,7 +592,7 @@ spawned:
 
     int status = 0;
     if (waitpid(pid, &status, 0) == -1) {
-        NSLog(@"com.zjx.springboard: system2 waitpid failed: %s", strerror(errno));
+        NSLog(@"com.iossfp.springboard: system2 waitpid failed: %s", strerror(errno));
         if (processGroup) *processGroup = 0;
         return -1;
     }

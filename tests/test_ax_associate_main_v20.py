@@ -21,7 +21,7 @@ class AXAssociateMainAndGrayFindTests(unittest.TestCase):
         self.assertIn('c->hitMode = @"springboard-local-hittest";', point)
 
     def test_dashboard_find_image_has_gray_checkbox(self):
-        html = (ROOT / "zxtouch" / "zxtouch" / "http" / "index.html").read_text(encoding="utf-8")
+        html = (ROOT / "app" / "iossfp" / "http" / "index.html").read_text(encoding="utf-8")
         self.assertIn('id="imageGray"', html)
         self.assertIn("gray: Boolean(elements.imageGray?.checked)", html)
 

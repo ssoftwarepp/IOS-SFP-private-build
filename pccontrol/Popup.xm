@@ -103,7 +103,7 @@ static void styleIconButton(UIButton *button, NSString *symbolName, UIColor *col
 
         // Header
         UILabel *ttl = [[UILabel alloc] initWithFrame:CGRectMake(12,8,pw-104,30)];
-        ttl.text = @"ZXTouch Panel"; ttl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        ttl.text = @"IOS-SFP 控制面板"; ttl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
         ttl.textColor = [UIColor labelColor]; [cv addSubview:ttl];
 
         // ⚙️ toggle — tap to enable/disable "ask settings before play"
@@ -259,7 +259,7 @@ void applyPanelDarkMode(BOOL dark) {
                 // Logged because a play button that silently does nothing is
                 // otherwise indistinguishable from one whose tap never fired.
                 zxAppendRuntimeLog([NSString stringWithFormat:
-                    @"ZXTouch: panel play tapped. settingsMode=%@ path=%@",
+                    @"IOS-SFP: panel play tapped. settingsMode=%@ path=%@",
                     _settingsVisible ? @"on" : @"off", fullPath]);
                 if (_settingsVisible) {
                     UIAlertController *alert = [UIAlertController
@@ -302,12 +302,12 @@ void applyPanelDarkMode(BOOL dark) {
                     dispatch_async(dispatch_get_main_queue(), ^{
                         UIViewController *presenter = _window.rootViewController;
                         zxAppendRuntimeLog([NSString stringWithFormat:
-                            @"ZXTouch: presenting play settings. rootVC=%@ windowHidden=%@ alreadyPresenting=%@",
+                            @"IOS-SFP: presenting play settings. rootVC=%@ windowHidden=%@ alreadyPresenting=%@",
                             presenter ?: @"(nil)",
                             _window.hidden ? @"yes" : @"no",
                             presenter.presentedViewController ? @"yes" : @"no"]);
                         [presenter presentViewController:alert animated:YES completion:^{
-                            zxAppendRuntimeLog(@"ZXTouch: play settings dialog presented.");
+                            zxAppendRuntimeLog(@"IOS-SFP: play settings dialog presented.");
                         }];
                     });
                 } else {
@@ -318,7 +318,7 @@ void applyPanelDarkMode(BOOL dark) {
                         NSError *err = nil;
                         int rc = playScriptWithSettings((UInt8*)[fullPath UTF8String], 0, 1.0f, 0.0f, &err);
                         zxAppendRuntimeLog([NSString stringWithFormat:
-                            @"ZXTouch: panel direct play returned %d%@", rc,
+                            @"IOS-SFP: panel direct play returned %d%@", rc,
                             err ? [@", error: " stringByAppendingString:[err localizedDescription]] : @""]);
                         if (err) showAlertBox(@"Error", [err localizedDescription], 999);
                     });
@@ -406,7 +406,7 @@ void applyPanelDarkMode(BOOL dark) {
 - (void) stopPlaying {
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
         NSError *err = nil;
-        // Always delegate to stopScriptPlaying so zxtouch-runner also terminates any
+        // Always delegate to stopScriptPlaying so iossfp-runner also terminates any
         // orphaned script process group even if SpringBoard's isPlaying flag was cleared.
         stopScriptPlaying(&err);
         // Don't show alert here — volume button handler shows it
@@ -423,7 +423,7 @@ void applyPanelDarkMode(BOOL dark) {
     {
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
             stopRecording();
-            showAlertBox(@"ZXTouch", @"Recording stopped and saved.", 1);
+            showAlertBox(@"IOS-SFP", @"Recording stopped and saved.", 1);
         });
         return;
     }
@@ -455,7 +455,7 @@ void applyPanelDarkMode(BOOL dark) {
         }
         [self updateSettingsButtonAppearance];
         NSDictionary *tweakCfg = nil;
-        NSString *configFilePath = [NSString stringWithFormat:@"/var/mobile/Library/ZXTouch/config/tweak/config.plist"];
+        NSString *configFilePath = [NSString stringWithFormat:@"/var/mobile/Library/IOS-SFP/config/tweak/config.plist"];
         if ([[NSFileManager defaultManager] fileExistsAtPath:configFilePath])
             tweakCfg = [[NSDictionary alloc] initWithContentsOfFile:configFilePath];
         BOOL dark = tweakCfg[@"dark_mode"] ? [tweakCfg[@"dark_mode"] boolValue] : NO;

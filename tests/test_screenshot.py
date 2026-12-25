@@ -6,12 +6,12 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON_CLIENT_ROOT = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "layout", "usr", "share", "zxtouch", "python")
+    os.path.join(os.path.dirname(__file__), "..", "layout", "usr", "share", "iossfp", "python")
 )
 sys.path.insert(0, PYTHON_CLIENT_ROOT)
 
-from zxtouch import datahandler, tasktypes  # noqa: E402
-from zxtouch.client import zxtouch  # noqa: E402
+from iossfp import datahandler, tasktypes  # noqa: E402
+from iossfp.client import iossfp  # noqa: E402
 
 
 class ChunkedSocket:
@@ -54,7 +54,7 @@ class ChunkedSocket:
 
 
 def make_device(chunks):
-    device = zxtouch.__new__(zxtouch)
+    device = iossfp.__new__(iossfp)
     device.s = ChunkedSocket(chunks)
     device._recv_buffer = bytearray()
     return device
@@ -149,8 +149,8 @@ class ScreenshotProtocolTests(unittest.TestCase):
 
     def test_native_region_crop_and_http_route_contracts(self):
         task_xm = (ROOT / "pccontrol" / "Task.xm").read_text(encoding="utf-8")
-        dash = (ROOT / "zxtouch" / "zxtouch" / "DashboardTools.inc").read_text(encoding="utf-8")
-        adv = (ROOT / "zxtouch" / "zxtouch" / "AdvancedTools.inc").read_text(encoding="utf-8")
+        dash = (ROOT / "app" / "iossfp" / "DashboardTools.inc").read_text(encoding="utf-8")
+        adv = (ROOT / "app" / "iossfp" / "AdvancedTools.inc").read_text(encoding="utf-8")
         self.assertIn("CGImageCreateWithImageInRect(orientedCG, cropRect)", task_xm)
         self.assertIn("Screenshot region outside screen bounds", task_xm)
         self.assertIn("CGImageRelease(croppedCG);", task_xm)
@@ -195,17 +195,17 @@ class ScreenshotProtocolTests(unittest.TestCase):
         buf = io.BytesIO()
         Image.new("RGB", (200, 100), color=(12, 34, 56)).save(buf, format="PNG")
         png_bytes = buf.getvalue()
-        cropped_jpg = zxtouch.crop_image(png_bytes, (10, 20, 80, 40), format="jpeg", quality=75)
+        cropped_jpg = iossfp.crop_image(png_bytes, (10, 20, 80, 40), format="jpeg", quality=75)
         self.assertTrue(cropped_jpg.startswith(b"\xff\xd8"))
         with Image.open(io.BytesIO(cropped_jpg)) as out:
             self.assertEqual(out.size, (80, 40))
             self.assertEqual(out.format, "JPEG")
-        cropped_png = zxtouch.crop_image(png_bytes, (0, 0, 50, 30), format="png")
+        cropped_png = iossfp.crop_image(png_bytes, (0, 0, 50, 30), format="png")
         self.assertTrue(cropped_png.startswith(b"\x89PNG"))
         with Image.open(io.BytesIO(cropped_png)) as out:
             self.assertEqual(out.size, (50, 30))
         with self.assertRaises(ValueError):
-            zxtouch.crop_image(png_bytes, (150, 0, 60, 20))
+            iossfp.crop_image(png_bytes, (150, 0, 60, 20))
 
 
 if __name__ == "__main__":

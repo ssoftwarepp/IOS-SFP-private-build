@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(
-    os.path.dirname(__file__), "..", "layout", "usr", "share", "zxtouch", "python")))
-from zxtouch.client import zxtouch  # noqa: E402
+    os.path.dirname(__file__), "..", "layout", "usr", "share", "iossfp", "python")))
+from iossfp.client import iossfp  # noqa: E402
 
 
 class ScriptedSocket:
@@ -47,18 +47,18 @@ class ScriptedSocket:
 class QueryDeadlineTests(unittest.TestCase):
     def make_client(self, *streams):
         sockets = [ScriptedSocket(stream) for stream in streams]
-        factory = patch("zxtouch.client.socket.socket", side_effect=sockets)
-        sleep = patch("zxtouch.client.time.sleep")
+        factory = patch("iossfp.client.socket.socket", side_effect=sockets)
+        sleep = patch("iossfp.client.time.sleep")
         factory.start()
         sleep.start()
         self.addCleanup(factory.stop)
         self.addCleanup(sleep.stop)
-        return zxtouch("127.0.0.1"), sockets
+        return iossfp("127.0.0.1"), sockets
 
     def live_client(self, prefix):
         client_socket, peer_socket = socket.socketpair()
         peer_socket.sendall(prefix)
-        client = zxtouch.__new__(zxtouch)
+        client = iossfp.__new__(iossfp)
         client.s = client_socket
         client._recv_buffer = bytearray()
         self.addCleanup(client_socket.close)

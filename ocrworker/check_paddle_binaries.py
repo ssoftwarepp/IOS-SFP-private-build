@@ -14,7 +14,7 @@ def output(*args):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--worker', default='ocrworker/.theos/obj/zxtouch-ocr-worker')
+    parser.add_argument('--worker', default='ocrworker/.theos/obj/iossfp-ocr-worker')
     parser.add_argument('--out', default='.codex-session-data/paddle-build/binary-audit.json')
     args = parser.parse_args()
     paths = [ROOT / args.worker, ROOT / 'third_party/paddleocr/runtime/ios/lib/libonnxruntime.a']

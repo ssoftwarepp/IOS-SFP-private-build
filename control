@@ -1,10 +1,10 @@
-Package: com.zjx.ioscontrol
+Package: com.iossfp.platform
 Name: IOS-SFP
-Version: 1.0.2-sfp31-masklayout20261215
+Version: 1.0.2-sfp32-iossfp20261225
 Depends: mobilesubstrate | ellekit, firmware (>= 15.0), python3
 Architecture: iphoneos-arm64
-Description: ZXTouch rootless with AX queries and Chinese dashboard (iOS 15-18)
-Maintainer: softwarpp
-Author: Jason Z
+Description: IOS-SFP automation platform with AX, OpenCV, PaddleOCR, DeviceControl, XUI and Chinese dashboard (iOS 15-18)
+Maintainer: IOS-SFP
+Author: IOS-SFP
 Section: Utilities
 Tag: role::developer

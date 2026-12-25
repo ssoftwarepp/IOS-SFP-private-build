@@ -176,9 +176,9 @@ class SFBCryptoTests(unittest.TestCase):
         )
 
     def test_no_compile_time_keys_baked_into_runner(self):
-        self.assertFalse((ROOT / 'zxtouch-runner' / 'SFBKeys.h').exists(),
-                         'Open platform build must not bake SFBKeys.h into zxtouch-runner')
-        crypto_m = (ROOT / 'zxtouch-runner' / 'SFBCrypto.m').read_text(encoding='utf-8')
+        self.assertFalse((ROOT / 'iossfp-runner' / 'SFBKeys.h').exists(),
+                         'Open platform build must not bake SFBKeys.h into iossfp-runner')
+        crypto_m = (ROOT / 'iossfp-runner' / 'SFBCrypto.m').read_text(encoding='utf-8')
         self.assertNotIn('SFBKeys.h', crypto_m)
         self.assertIn('SFBWrapSecret', crypto_m)
         self.assertIn('SFBUnwrapSecret', crypto_m)
@@ -284,7 +284,7 @@ class SFBCryptoTests(unittest.TestCase):
 
 if __name__ == '__main__':
     if '--write-vector' in sys.argv:
-        (ROOT / 'zxtouch-runner' / 'SFBKeys.h').write_bytes(
+        (ROOT / 'iossfp-runner' / 'SFBKeys.h').write_bytes(
             sfb.keys_header(bytes(65), bytes(32), placeholder=True).encode('utf-8')
         )
         VECTOR_PATH.write_bytes((json.dumps(build_reference_vector(), indent=2) + '\n').encode('utf-8'))

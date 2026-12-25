@@ -1,8 +1,8 @@
-from zxtouch.client import zxtouch
-from zxtouch.toasttypes import *
+from iossfp.client import iossfp
+from iossfp.toasttypes import *
 import time
 
-device = zxtouch("127.0.0.1")
+device = iossfp("127.0.0.1")
 
 
 # screen size

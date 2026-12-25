@@ -1,11 +1,11 @@
 
 
-from zxtouch.client import zxtouch
-from zxtouch.toasttypes import *
+from iossfp.client import iossfp
+from iossfp.toasttypes import *
 import time
-from zxtouch.touchtypes import *
+from iossfp.touchtypes import *
 
-device = zxtouch("127.0.0.1")
+device = iossfp("127.0.0.1")
 
 device.show_toast(TOAST_WARNING, "Touching point (400, 400)", 1.5)
 device.touch(TOUCH_DOWN, 1, 400, 400)

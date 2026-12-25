@@ -71,8 +71,8 @@ static void zxVisibleFail(ZXVisibleCapture *capture, NSInteger code, NSString *s
     NSString *message = [NSString stringWithFormat:
         @"AX 2095 capture failed: stage=%@ errorCode=%ld pid=%d axStatus=%@ attribute=%@ nodeIndex=%ld diagnostics=%@",
         stage, (long)code, capture.pid, status ?: @"none", attribute ?: @"none", (long)index, text];
-    NSLog(@"com.zjx.springboard: %@", message);
-    capture.failure = [NSError errorWithDomain:@"ZXTouchAX" code:code
+    NSLog(@"com.iossfp.springboard: %@", message);
+    capture.failure = [NSError errorWithDomain:@"IOSSFPAX" code:code
         userInfo:@{NSLocalizedDescriptionKey: message, @"stage": stage, @"diagnostics": capture.diagnostics}];
 }
 

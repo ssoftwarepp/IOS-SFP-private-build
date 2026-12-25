@@ -74,10 +74,10 @@ static UIInterfaceOrientation firstOrientationInMask(UIInterfaceOrientationMask 
     return UIInterfaceOrientationPortrait;
 }
 
-@interface ZXTouchIndicatorRootViewController : UIViewController
+@interface IOS-SFPIndicatorRootViewController : UIViewController
 @end
 
-@implementation ZXTouchIndicatorRootViewController
+@implementation IOS-SFPIndicatorRootViewController
 
 - (BOOL)shouldAutorotate {
     NSUInteger mask = indicatorOrientationMask;
@@ -99,7 +99,7 @@ static UIInterfaceOrientation firstOrientationInMask(UIInterfaceOrientationMask 
 
 static void appendTouchIndicatorDebugLog(NSString *message)
 {
-    NSString *logPath = @"/var/mobile/Library/ZXTouch/logs/orientation-debug.log";
+    NSString *logPath = @"/var/mobile/Library/IOS-SFP/logs/orientation-debug.log";
     NSFileManager *fm = [NSFileManager defaultManager];
     [fm createDirectoryAtPath:[logPath stringByDeletingLastPathComponent] withIntermediateDirectories:YES attributes:nil error:nil];
     if (![fm fileExistsAtPath:logPath]) {
@@ -274,7 +274,7 @@ static UIInterfaceOrientation currentIndicatorOrientation(void)
     if (logNextIndicatorOrientation) {
         NSString *message = [NSString stringWithFormat:@"bundle=%@ supportedMask=%lu frontOrientation=%d selectedOrientation=%ld inputOrientation=%ld deviceOrientation=%ld mirrorX=%d\n",
                              bundleIdentifier ?: @"unknown", (unsigned long)supportedMask, frontOrientation, (long)selectedOrientation, (long)cachedInputOrientation, (long)deviceOrientation, cachedMirrorInputX];
-        NSLog(@"com.zjx.springboard.touchindicator: %@", message);
+        NSLog(@"com.iossfp.springboard.touchindicator: %@", message);
         appendTouchIndicatorDebugLog(message);
         logNextIndicatorOrientation = NO;
     }
@@ -312,10 +312,10 @@ void report_memory(void) {
                                  (task_info_t)&info,
                                  &size);
   if( kerr == KERN_SUCCESS ) {
-    NSLog(@"com.zjx.springboard: Memory in use (in bytes): %lu", info.resident_size);
-    NSLog(@"com.zjx.springboard: Memory in use (in MiB): %f", ((CGFloat)info.resident_size / 1048576));
+    NSLog(@"com.iossfp.springboard: Memory in use (in bytes): %lu", info.resident_size);
+    NSLog(@"com.iossfp.springboard: Memory in use (in MiB): %f", ((CGFloat)info.resident_size / 1048576));
   } else {
-    NSLog(@"com.zjx.springboard: Error with task_info(): %s", mach_error_string(kerr));
+    NSLog(@"com.iossfp.springboard: Error with task_info(): %s", mach_error_string(kerr));
   }
 }
 
@@ -334,7 +334,7 @@ void handleTouchIndicatorTaskWithRawData(UInt8* eventData, NSError **error)
     {
         if (!isShowing)
         {
-            *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Cannot reload config file because the touch indicator is not showing.\r\n"}];
+            *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Cannot reload config file because the touch indicator is not showing.\r\n"}];
             return;
         }
         // check whether config file exist
@@ -342,8 +342,8 @@ void handleTouchIndicatorTaskWithRawData(UInt8* eventData, NSError **error)
 
         if (![[NSFileManager defaultManager] fileExistsAtPath:configFilePath])
         {
-            *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to show touch indicator because the configuration file is missing. Please go to \"zxtouch - settings - fix configuration\" to fix this problem.\r\n"}];
-            showAlertBox(@"Error", @"Unable to show touch indicator because the configuration file is missing. Please go to \"zxtouch - settings - fix configuration\" to fix this problem.", 999);
+            *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to show touch indicator because the configuration file is missing. Please go to \"IOS-SFP - settings - fix configuration\" to fix this problem.\r\n"}];
+            showAlertBox(@"Error", @"Unable to show touch indicator because the configuration file is missing. Please go to \"IOS-SFP - settings - fix configuration\" to fix this problem.", 999);
             return;
         }
         // read indicator color from the config file
@@ -359,11 +359,11 @@ void handleTouchIndicatorTaskWithRawData(UInt8* eventData, NSError **error)
             green = [config[@"touch_indicator"][@"color"][@"g"] floatValue];
             blue = [config[@"touch_indicator"][@"color"][@"b"] floatValue];
             alpha = [config[@"touch_indicator"][@"color"][@"alpha"] floatValue];
-            NSLog(@"com.zjx.springboard: reload touch indicator. Read color: red: %f, g: %f, b: %f", red, green, blue);
+            NSLog(@"com.iossfp.springboard: reload touch indicator. Read color: red: %f, g: %f, b: %f", red, green, blue);
         }
         @catch (NSException *exception) {
-            *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"-1;;Unable to show touch indicator because key error in configuration file: %@. Please go to \"zxtouch - settings - fix configuration\" to fix this problem.\r\n", exception]}];
-            showAlertBox(@"Error", [NSString stringWithFormat:@"Unable to show touch indicator because key error in configuration file: %@. Please go to \"zxtouch - settings - fix configuration\" to fix this problem.", exception], 999);
+            *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"-1;;Unable to show touch indicator because key error in configuration file: %@. Please go to \"IOS-SFP - settings - fix configuration\" to fix this problem.\r\n", exception]}];
+            showAlertBox(@"Error", [NSString stringWithFormat:@"Unable to show touch indicator because key error in configuration file: %@. Please go to \"IOS-SFP - settings - fix configuration\" to fix this problem.", exception], 999);
             return;
         }
 
@@ -373,8 +373,8 @@ void handleTouchIndicatorTaskWithRawData(UInt8* eventData, NSError **error)
     }
     else
     {
-        NSLog(@"com.zjx.springboard: Unknown touch indicator data");
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unknown touch indicator data\r\n"}];
+        NSLog(@"com.iossfp.springboard: Unknown touch indicator data");
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unknown touch indicator data\r\n"}];
         return;
     }
 
@@ -382,7 +382,7 @@ void handleTouchIndicatorTaskWithRawData(UInt8* eventData, NSError **error)
 
 void stopTouchIndicator(NSError **error)
 {
-    NSLog(@"com.zjx.springboard: Touch indicator turn off request");
+    NSLog(@"com.iossfp.springboard: Touch indicator turn off request");
     [touchIndicatorWindow stopOrientationTracking];
     // set touch indicator window to nil
     touchIndicatorWindow = nil;
@@ -407,12 +407,12 @@ void startTouchIndicator(NSError **error)
 {
     if (isShowing)
     {
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Touch indicator is already showing\r\n"}];
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Touch indicator is already showing\r\n"}];
         showAlertBox(@"Error", @"Touch indicator is already showing", 999);
         return;
     }
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        NSLog(@"com.zjx.springboard: Touch indicator turn on request");
+        NSLog(@"com.iossfp.springboard: Touch indicator turn on request");
 
         // check whether config file exist
         NSString *configFilePath = getCommonConfigFilePath();
@@ -425,8 +425,8 @@ void startTouchIndicator(NSError **error)
         if ([[NSFileManager defaultManager] fileExistsAtPath:configFilePath])
         {
             /*
-            *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to show touch indicator because the configuration file is missing. Please go to \"zxtouch - settings - fix configuration\" to fix this problem.\r\n"}];
-            showAlertBox(@"Error", @"Unable to show touch indicator because the configuration file is missing. Please go to \"zxtouch - settings - fix configuration\" to fix this problem.", 999);
+            *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to show touch indicator because the configuration file is missing. Please go to \"IOS-SFP - settings - fix configuration\" to fix this problem.\r\n"}];
+            showAlertBox(@"Error", @"Unable to show touch indicator because the configuration file is missing. Please go to \"IOS-SFP - settings - fix configuration\" to fix this problem.", 999);
             return;
             */
                     // read indicator color from the config file
@@ -439,12 +439,12 @@ void startTouchIndicator(NSError **error)
                 alpha = [config[@"touch_indicator"][@"color"][@"alpha"] floatValue];
                 if (config[@"touch_indicator"][@"show_coordinates"] != nil)
                     showCoordinates = [config[@"touch_indicator"][@"show_coordinates"] boolValue];
-                NSLog(@"com.zjx.springboard: red: %f, g: %f, b: %f, showCoords: %d", red, green, blue, showCoordinates);
+                NSLog(@"com.iossfp.springboard: red: %f, g: %f, b: %f, showCoords: %d", red, green, blue, showCoordinates);
             }
             @catch (NSException *exception) {
-                NSLog(@"com.zjx.springboard: 123123");
-                *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"-1;;Unable to show touch indicator because key error in configuration file: %@. Please go to \"zxtouch - settings - fix configuration\" to fix this problem.\r\n", exception]}];
-                showAlertBox(@"Error", [NSString stringWithFormat:@"Unable to show touch indicator because key error in configuration file: %@. Please go to \"zxtouch - settings - fix configuration\" to fix this problem.", exception], 999);
+                NSLog(@"com.iossfp.springboard: 123123");
+                *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:@"-1;;Unable to show touch indicator because key error in configuration file: %@. Please go to \"IOS-SFP - settings - fix configuration\" to fix this problem.\r\n", exception]}];
+                showAlertBox(@"Error", [NSString stringWithFormat:@"Unable to show touch indicator because key error in configuration file: %@. Please go to \"IOS-SFP - settings - fix configuration\" to fix this problem.", exception], 999);
                 return;
             }
         }
@@ -462,7 +462,7 @@ void startTouchIndicator(NSError **error)
         if (screenBoundsWidth == 0 || screenBoundsHeight == 0)
         {
             showAlertBox(@"Error", @"Cannot get screen bound.", 999);
-            *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Cannot get screen bound\r\n"}];
+            *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Cannot get screen bound\r\n"}];
             return;
         }
 
@@ -510,8 +510,8 @@ static void IOHIDEventCallbackForTouchIndicator(void* target, void* refcon, IOHI
             int range = IOHIDEventGetIntegerValue(event, (IOHIDEventField)kIOHIDEventFieldDigitizerRange);
             int touch = IOHIDEventGetIntegerValue(event, (IOHIDEventField)kIOHIDEventFieldDigitizerTouch);
             int index = IOHIDEventGetIntegerValue(event, (IOHIDEventField)kIOHIDEventFieldDigitizerIndex);
-            //NSLog(@"### com.zjx.springboard: x %f : y %f. eventMask: %d. index: %d, range: %d. Touch: %d", x, y, eventMask, index, range, touch);
-            //NSLog(@"### com.zjx.springboard:  x %f : y %f. eventMask: %d. index: %d, range: %d. Touch: %d.", x, y, eventMask, index, range, touch);
+            //NSLog(@"### com.iossfp.springboard: x %f : y %f. eventMask: %d. index: %d, range: %d. Touch: %d", x, y, eventMask, index, range, touch);
+            //NSLog(@"### com.iossfp.springboard:  x %f : y %f. eventMask: %d. index: %d, range: %d. Touch: %d.", x, y, eventMask, index, range, touch);
 
             IOHIDFloat majorRadius = IOHIDEventGetFloatValue(event, 0xb0014);
 
@@ -611,7 +611,7 @@ static void IOHIDEventCallbackForTouchIndicator(void* target, void* refcon, IOHI
         _window = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, screenBoundsWidth, screenBoundsHeight)];
     }
     _window.windowLevel = UIWindowLevelAlert + 2;
-    _window.rootViewController = [[ZXTouchIndicatorRootViewController alloc] init];
+    _window.rootViewController = [[IOS-SFPIndicatorRootViewController alloc] init];
     _window.backgroundColor = [UIColor clearColor];
     _window.userInteractionEnabled = NO;
     _window.hidden = YES;

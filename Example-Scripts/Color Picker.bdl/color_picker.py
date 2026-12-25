@@ -1,8 +1,8 @@
-from zxtouch.client import zxtouch
-from zxtouch.toasttypes import *
+from iossfp.client import iossfp
+from iossfp.toasttypes import *
 import time
 
-device = zxtouch("127.0.0.1")
+device = iossfp("127.0.0.1")
 device.show_toast(TOAST_MESSAGE, "Picking color from 100, 100 after 1.5 seconds...", 1.5)
 time.sleep(1.5)
 result_tuple = device.pick_color(100, 100)

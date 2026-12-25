@@ -17,7 +17,7 @@ class CrashGuardAndPointSelectTests(unittest.TestCase):
         sock = (ROOT / "pccontrol" / "SocketServer.xm").read_text(encoding="utf-8")
         self.assertIn("IOS-SFP task=%d uncaught exception=", sock)
         self.assertIn('"-1;;Internal exception\\r\\n"', sock)
-        dash = (ROOT / "zxtouch" / "zxtouch" / "RemoteDashboardServer.m").read_text(encoding="utf-8")
+        dash = (ROOT / "app" / "iossfp" / "RemoteDashboardServer.m").read_text(encoding="utf-8")
         self.assertIn("响应序列化失败", dash)
 
     def test_task34_leaf_caps_attribute_timeout_and_preserves_partial(self):
@@ -26,7 +26,7 @@ class CrashGuardAndPointSelectTests(unittest.TestCase):
         self.assertIn('node[@"partial"] = @YES;', point)
 
     def test_dashboard_point_test_selects_matching_tree_node(self):
-        html = (ROOT / "zxtouch" / "zxtouch" / "http" / "index.html").read_text(encoding="utf-8")
+        html = (ROOT / "app" / "iossfp" / "http" / "index.html").read_text(encoding="utf-8")
         self.assertIn("function findMatchingAXNodeIndex(target, lx, ly)", html)
         self.assertIn("const matchedIndex = findMatchingAXNodeIndex(node, lx, ly);", html)
         self.assertIn("if (matchedIndex >= 0) { selectAX(matchedIndex);", html)

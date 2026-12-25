@@ -1,10 +1,10 @@
 
 
-from zxtouch.client import zxtouch
-from zxtouch.toasttypes import *
+from iossfp.client import iossfp
+from iossfp.toasttypes import *
 import time
 
-device = zxtouch("127.0.0.1")
+device = iossfp("127.0.0.1")
 
 device.show_toast(TOAST_SUCCESS, "This is an success message toast", 1.5)
 time.sleep(1.5)

@@ -3,9 +3,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent /
-                       "layout/usr/share/zxtouch/python"))
+                       "layout/usr/share/iossfp/python"))
 
-from zxtouch.batch_scan import _scan_pass, scan_batch
+from iossfp.batch_scan import _scan_pass, scan_batch
 
 
 class Clock:

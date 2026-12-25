@@ -162,7 +162,7 @@ static float nccScoreFast(const float *img, size_t imgW,
     size_t imgW = 0, imgH = 0;
     float *imgGray = cgImageToGrayscaleFloat(img, &imgW, &imgH);
     if (!imgGray) {
-        *err = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999
+        *err = [NSError errorWithDomain:@"com.iossfp.sp" code:999
                 userInfo:@{NSLocalizedDescriptionKey:@"-1;;image_match: failed to convert screenshot to grayscale\r\n"}];
         return CGRectZero;
     }
@@ -171,7 +171,7 @@ static float nccScoreFast(const float *img, size_t imgW,
     float *tmplGray = loadImageToGrayscaleFloat(templatePath, &tmplW, &tmplH);
     if (!tmplGray) {
         free(imgGray);
-        *err = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999
+        *err = [NSError errorWithDomain:@"com.iossfp.sp" code:999
                 userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:
                     @"-1;;image_match: failed to load template: %@\r\n", templatePath]}];
         return CGRectZero;
@@ -182,7 +182,7 @@ static float nccScoreFast(const float *img, size_t imgW,
     if (!buildIntegralImages(imgGray, imgW, imgH, &integral, &sqIntegral)) {
         free(imgGray);
         free(tmplGray);
-        *err = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999
+        *err = [NSError errorWithDomain:@"com.iossfp.sp" code:999
                 userInfo:@{NSLocalizedDescriptionKey:@"-1;;image_match: failed to allocate integral image buffers\r\n"}];
         return CGRectZero;
     }
@@ -271,13 +271,13 @@ static float nccScoreFast(const float *img, size_t imgW,
 
     CFTimeInterval elapsed = CFAbsoluteTimeGetCurrent() - startedAt;
     if (bestScore >= _acceptableValue) {
-        NSLog(@"com.zjx.springboard: image_match success. x:%.0f y:%.0f w:%.0f h:%.0f score:%.3f elapsed:%.3fs",
+        NSLog(@"com.iossfp.springboard: image_match success. x:%.0f y:%.0f w:%.0f h:%.0f score:%.3f elapsed:%.3fs",
               best.origin.x, best.origin.y, best.size.width, best.size.height, bestScore, elapsed);
         return best;
     }
 
-    NSLog(@"com.zjx.springboard: image_match failed. best score: %.3f elapsed:%.3fs", bestScore, elapsed);
-    *err = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999
+    NSLog(@"com.iossfp.springboard: image_match failed. best score: %.3f elapsed:%.3fs", bestScore, elapsed);
+    *err = [NSError errorWithDomain:@"com.iossfp.sp" code:999
             userInfo:@{NSLocalizedDescriptionKey:[NSString stringWithFormat:
                 @"-1;;image_match: no match found (best score: %.3f, required: %.3f)\r\n",
                 bestScore, _acceptableValue]}];

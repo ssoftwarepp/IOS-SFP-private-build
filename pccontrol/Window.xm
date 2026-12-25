@@ -35,7 +35,7 @@
 }
 
 -(void) test{
-    NSLog(@"com.zjx.springboard: window test");
+    NSLog(@"com.iossfp.springboard: window test");
 }
 
 @end

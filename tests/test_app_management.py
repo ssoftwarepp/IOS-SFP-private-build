@@ -5,9 +5,9 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'layout/usr/share/zxtouch/python'))
-from zxtouch import datahandler, tasktypes  # noqa: E402
-from zxtouch.client import zxtouch  # noqa: E402
+sys.path.insert(0, str(ROOT / 'layout/usr/share/iossfp/python'))
+from iossfp import datahandler, tasktypes  # noqa: E402
+from iossfp.client import iossfp  # noqa: E402
 
 
 def framed(value):
@@ -32,7 +32,7 @@ class Socket:
 
 
 def device(chunks):
-    result = zxtouch.__new__(zxtouch)
+    result = iossfp.__new__(iossfp)
     result.s = Socket(chunks)
     result._recv_buffer = bytearray()
     return result

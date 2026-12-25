@@ -46,6 +46,6 @@ void updateCacheFromRawData(UInt8* eventData, NSError **error)
     }
     else
     {
-        NSLog(@"com.zjx.springboard: unknown task type for updating cache.");
+        NSLog(@"com.iossfp.springboard: unknown task type for updating cache.");
     }
 }

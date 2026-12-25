@@ -26,8 +26,8 @@ jobs:
 
       - name: Run native SFBCrypto cross-platform vector test
         run: |
-          clang -fobjc-arc -Wall -Werror -Izxtouch-runner \
-            tests/native/sfb_crypto_test.m zxtouch-runner/SFBCrypto.m \
+          clang -fobjc-arc -Wall -Werror -Iiossfp-runner \
+            tests/native/sfb_crypto_test.m iossfp-runner/SFBCrypto.m \
             -framework Foundation -framework Security -o /tmp/sfb_crypto_test
           /tmp/sfb_crypto_test tests/sfb_v1_vector.json
 
@@ -43,8 +43,8 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild \
-            -project zxtouch/zxtouch.xcodeproj \
-            -target zxtouch \
+            -project app/iossfp.xcodeproj \
+            -target iossfp \
             -sdk iphoneos \
             -configuration Release \
             SYMROOT="$(pwd)/app-build" \
@@ -54,7 +54,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
-            PRODUCT_BUNDLE_IDENTIFIER=com.zjx.zxtouch \
+            PRODUCT_BUNDLE_IDENTIFIER=com.iossfp.app \
             2>&1 | tee xcode_build.log | grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)|Compiling|Linking" | tail -40
           echo "--- Built app location ---"
           find ./app-build -name "*.app" -type d 2>/dev/null || echo "No .app found"
@@ -68,17 +68,18 @@ jobs:
 
       - name: Sign App with ldid
         run: |
-          APP=$(find ./app-build -name "zxtouch.app" -type d | head -1)
+          APP=$(find ./app-build -name "iossfp.app" -type d | head -1)
           echo "App found at: $APP"
           command -v ldid >/dev/null 2>&1 || HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ldid 2>/dev/null || true
-          ldid -Szxtouch/app-entitlements.plist "$APP/zxtouch"
+          ldid -Sapp/app-entitlements.plist "$APP/iossfp"
           EXT="$APP/PlugIns/shortcutext.appex/shortcutext"
           if [ -f "$EXT" ]; then
-            ldid -Szxtouch/shortcutext-entitlements.plist "$EXT"
+            ldid -Sapp/shortcutext-entitlements.plist "$EXT"
             echo "Signed extension"
           fi
-          rm -rf layout/Applications/zxtouch.app
-          cp -r "$APP" layout/Applications/zxtouch.app
+          mkdir -p layout/Applications
+          rm -rf layout/Applications/iossfp.app
+          cp -r "$APP" layout/Applications/iossfp.app
           echo "App installed to layout"
 
       # ── Setup Theos (roothide fork — 100% compat with rootless + adds roothide support) ──
@@ -116,8 +117,8 @@ jobs:
           DEB=$(ls packages/*.deb | head -1)
           python3 ocrworker/verify_package.py "$DEB"
           VERSION=$(grep '^Version:' control | awk '{print $2}')
-          cp "$DEB" "artifacts/com.zjx.ioscontrol_${VERSION}_rootless.deb"
-          echo "Saved: artifacts/com.zjx.ioscontrol_${VERSION}_rootless.deb"
+          cp "$DEB" "artifacts/com.iossfp.platform_${VERSION}_rootless.deb"
+          echo "Saved: artifacts/com.iossfp.platform_${VERSION}_rootless.deb"
 
       # ── Roothide build ─────────────────────────────────────────────────────
       - name: Swap postinst for Roothide
@@ -143,8 +144,8 @@ jobs:
           DEB=$(ls packages/*.deb | head -1)
           python3 ocrworker/verify_package.py "$DEB"
           VERSION=$(grep '^Version:' control | awk '{print $2}')
-          cp "$DEB" "artifacts/com.zjx.ioscontrol_${VERSION}_roothide.deb"
-          echo "Saved: artifacts/com.zjx.ioscontrol_${VERSION}_roothide.deb"
+          cp "$DEB" "artifacts/com.iossfp.platform_${VERSION}_roothide.deb"
+          echo "Saved: artifacts/com.iossfp.platform_${VERSION}_roothide.deb"
 
       # ── Upload artifacts ───────────────────────────────────────────────────
       - name: Upload Rootless deb

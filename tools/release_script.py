@@ -33,11 +33,15 @@ from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT_ID_RE = re.compile(r'[A-Za-z0-9_.-]{1,64}')
 UI_EXTENSIONS = ('.html', '.js', '.css')
-SKIP_ROOT_FILES = {'info.plist', 'settings.json', 'readme.md', 'license', '.gitignore', '.ds_store'}
+SKIP_ROOT_FILES = {
+    'info.plist', 'settings.json', 'readme.md', 'agents.md', 'license', '.gitignore', '.ds_store',
+    'start_rpa_studio.bat', 'rpa_project.json',
+}
 SKIP_DIRS = {
     '.git', '.vscode', '.idea', '.pytest_cache', '__pycache__',
     'tests', 'docs', 'milestones', 'snapshots', 'dist', 'build',
     'keys', 'certs', 'node_modules', '.venv', 'venv', 'var',
+    'rpa_studio',
 }
 RESERVED_ASSET_NAMES = {'settings.json', 'info.plist', 'payload.sfb', 'manifest.json', 'manifest.sig'}
 KEY_FILE = 'sfb_signing_key.pem'
@@ -128,7 +132,7 @@ def read_bundle(src):
         name = rel.as_posix()
         if path.suffix == '.py':
             code[name] = data
-        elif len(parts) == 1 and path.suffix.lower() in UI_EXTENSIONS:
+        elif len(parts) == 1 and (path.suffix.lower() in UI_EXTENSIONS or name.lower() == 'ui.json'):
             ui[name] = data
         else:
             if name.lower() in RESERVED_ASSET_NAMES or len(parts) > 5:

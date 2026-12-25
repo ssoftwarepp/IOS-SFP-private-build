@@ -823,7 +823,7 @@ static NSDictionary *zxPointAttemptsLocked(ZXPointContext *c) {
 }
 static NSError *zxPointError(int code, int32_t status, pid_t pid, NSString *stage,
                              BOOL inFlight, uint64_t elapsed, const ZXPointRuntime *r) {
-    return [NSError errorWithDomain:@"ZXTouchAXTask34" code:code userInfo:@{
+    return [NSError errorWithDomain:@"IOSSFPAXTask34" code:code userInfo:@{
         NSLocalizedDescriptionKey:zxPointErrorDescription(code,status,pid,stage,inFlight,elapsed,r)}];
 }
 static void zxPointFinish(ZXPointContext *c) {
@@ -881,10 +881,10 @@ NSData *zxCopyAccessibilityElementAtPointWithOptions(CGPoint point, NSDictionary
     c->totalNS = totalBudgetNS;
 
     dispatch_once(&zxPointQueuesOnce, ^{
-        zxPointSetupQueue = dispatch_queue_create("com.zxtouch.task34.setup", DISPATCH_QUEUE_SERIAL);
-        zxPointWorkerQueue = dispatch_queue_create("com.zxtouch.task34.worker", DISPATCH_QUEUE_SERIAL);
-        zxPointCompletionQueue = dispatch_queue_create("com.zxtouch.task34.complete", DISPATCH_QUEUE_SERIAL);
-        zxPointDeadlineQueue = dispatch_queue_create("com.zxtouch.task34.deadline", DISPATCH_QUEUE_SERIAL);
+        zxPointSetupQueue = dispatch_queue_create("com.iossfp.task34.setup", DISPATCH_QUEUE_SERIAL);
+        zxPointWorkerQueue = dispatch_queue_create("com.iossfp.task34.worker", DISPATCH_QUEUE_SERIAL);
+        zxPointCompletionQueue = dispatch_queue_create("com.iossfp.task34.complete", DISPATCH_QUEUE_SERIAL);
+        zxPointDeadlineQueue = dispatch_queue_create("com.iossfp.task34.deadline", DISPATCH_QUEUE_SERIAL);
     });
     __weak ZXPointContext *weak = c;
     c->queueTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,zxPointDeadlineQueue);
@@ -961,7 +961,7 @@ NSData *zxCopyAccessibilityElementAtPointWithOptions(CGPoint point, NSDictionary
     [c->lock unlock];
     if (c->queueTimer) { dispatch_source_cancel(c->queueTimer); c->queueTimer=nil; }
     if (c->totalTimer) { dispatch_source_cancel(c->totalTimer); c->totalTimer=nil; }
-    if (code && error) *error=[NSError errorWithDomain:@"ZXTouchAXTask34" code:code userInfo:@{
+    if (code && error) *error=[NSError errorWithDomain:@"IOSSFPAXTask34" code:code userInfo:@{
         NSLocalizedDescriptionKey:zxPointErrorDescriptionDetails(code,raw,pid,stage,inFlight,zxPointNow()-start,runtime,attempts)}];
     return code ? nil : result;
 }

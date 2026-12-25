@@ -7,11 +7,11 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "zxtouch" / "python"))
+sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "iossfp" / "python"))
 
 from test_ax_elements import framed_response, make_device  # noqa: E402
-from zxtouch import datahandler, tasktypes  # noqa: E402
-from zxtouch.automation import tap_element  # noqa: E402
+from iossfp import datahandler, tasktypes  # noqa: E402
+from iossfp.automation import tap_element  # noqa: E402
 
 
 class _CapturingDevice:
@@ -38,10 +38,10 @@ class AXParamsAndStabilityV13Tests(unittest.TestCase):
         cls.tree = (ROOT / "pccontrol" / "AccessibilityTree.xm").read_text(encoding="utf-8")
         cls.visible = (ROOT / "pccontrol" / "Visible2095Capture.inc").read_text(encoding="utf-8")
         cls.task = (ROOT / "pccontrol" / "Task.xm").read_text(encoding="utf-8")
-        cls.tools = (ROOT / "zxtouch" / "zxtouch" / "DashboardTools.inc").read_text(encoding="utf-8")
-        cls.dashboard = (ROOT / "zxtouch" / "zxtouch" / "RemoteDashboardServer.m").read_text(encoding="utf-8")
-        cls.log_vc = (ROOT / "zxtouch" / "zxtouch" / "LogViewController.m").read_text(encoding="utf-8")
-        cls.html = (ROOT / "zxtouch" / "zxtouch" / "http" / "index.html").read_text(encoding="utf-8")
+        cls.tools = (ROOT / "app" / "iossfp" / "DashboardTools.inc").read_text(encoding="utf-8")
+        cls.dashboard = (ROOT / "app" / "iossfp" / "RemoteDashboardServer.m").read_text(encoding="utf-8")
+        cls.log_vc = (ROOT / "app" / "iossfp" / "LogViewController.m").read_text(encoding="utf-8")
+        cls.html = (ROOT / "app" / "iossfp" / "http" / "index.html").read_text(encoding="utf-8")
         cls.readme = (ROOT / "readme.md").read_text(encoding="utf-8")
         cls.api_doc = (ROOT / "API_REFERENCE.md").read_text(encoding="utf-8")
         cls.visible_doc = (ROOT / "AX_VISIBLE2095_DIAGNOSTICS.md").read_text(encoding="utf-8")
@@ -85,7 +85,7 @@ class AXParamsAndStabilityV13Tests(unittest.TestCase):
         self.assertNotIn("await loadStatus(); const budget", self.html)
 
     def test_log_view_controller_background_queue_and_ax_isolation(self):
-        self.assertIn('dispatch_queue_create("com.zjx.zxtouch.log-view-reader", DISPATCH_QUEUE_SERIAL)', self.log_vc)
+        self.assertIn('dispatch_queue_create("com.iossfp.log-view-reader", DISPATCH_QUEUE_SERIAL)', self.log_vc)
         self.assertIn("_textView.isAccessibilityElement = NO;", self.log_vc)
         self.assertIn("_textView.accessibilityElementsHidden = YES;", self.log_vc)
         self.assertIn("ZXReadRuntimeLogs(65536)", self.log_vc)
@@ -104,7 +104,7 @@ class AXParamsAndStabilityV13Tests(unittest.TestCase):
         from unittest.mock import patch
         device = make_device([framed_response(tree)])
         buf = io.StringIO()
-        with patch.dict(os.environ, {"ZXTOUCH_TRACE_FLOW": "1"}), contextlib.redirect_stdout(buf):
+        with patch.dict(os.environ, {"IOSSFP_TRACE_FLOW": "1"}), contextlib.redirect_stdout(buf):
             received = device.get_element_tree()
         self.assertEqual(received, tree)
         self.assertEqual(device.s.sent, [datahandler.format_socket_data(
@@ -141,7 +141,7 @@ class AXParamsAndStabilityV13Tests(unittest.TestCase):
             tasktypes.TASK_ACCESSIBILITY_HIERARCHY, 6000, "visible2095", "both", 1)])
 
         cap = _CapturingDevice(tree)
-        with patch("zxtouch.automation.random.uniform", side_effect=[20.0, 30.0]):
+        with patch("iossfp.automation.random.uniform", side_effect=[20.0, 30.0]):
             tap_element(cap, label="确定", mode="visible2095", budget_ms=8000,
                         attr_scope="string", probe_counts=True)
         self.assertEqual(cap.calls, [{

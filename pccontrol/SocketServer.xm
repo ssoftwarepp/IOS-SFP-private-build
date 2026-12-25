@@ -69,7 +69,7 @@ static void zxRecordTaskDuration(volatile int64_t *count, volatile int64_t *tota
     } while (!__sync_bool_compare_and_swap(maximum, previous, elapsed));
 }
 static NSMutableSet *socketLoopbackClients = NULL;
-static NSString *const zxRequestClosedKey = @"com.zjx.springboard.requestClosed";
+static NSString *const zxRequestClosedKey = @"com.iossfp.springboard.requestClosed";
 
 ZXSocketClientClosedCheck zxSocketCurrentRequestClosedCheck(void)
 {
@@ -127,7 +127,7 @@ void socketServer()
         CFSocketRef _socket = CFSocketCreate(kCFAllocatorDefault, PF_INET, SOCK_STREAM, IPPROTO_TCP, kCFSocketAcceptCallBack, TCPServerAcceptCallBack, NULL);
         
         if (_socket == NULL) {
-            NSLog(@"### com.zjx.springboard: failed to create socket.");
+            NSLog(@"### com.iossfp.springboard: failed to create socket.");
             return;
         }
         
@@ -149,7 +149,7 @@ void socketServer()
         CFSocketError bindResult = CFSocketSetAddress(_socket, address);
         CFRelease(address);
         if (bindResult != kCFSocketSuccess) {
-            NSLog(@"### com.zjx.springboard: failed to bind socket on port %d", PORT);
+            NSLog(@"### com.iossfp.springboard: failed to bind socket on port %d", PORT);
             [@"socket-bind-failed" writeToFile:@"/var/mobile/d_sockfail.txt" atomically:YES encoding:NSUTF8StringEncoding error:nil];
             if (_socket) CFRelease(_socket);
             return;
@@ -164,7 +164,7 @@ void socketServer()
         socketWriteStates = [[NSMutableDictionary alloc] init];
         socketLoopbackClients = [[NSMutableSet alloc] init];
 
-        NSLog(@"### com.zjx.springboard: connection waiting");
+        NSLog(@"### com.iossfp.springboard: connection waiting");
         CFRunLoopRef cfrunLoop = CFRunLoopGetCurrent();
         CFRunLoopSourceRef source = CFSocketCreateRunLoopSource(kCFAllocatorDefault, _socket, 0);
 
@@ -393,7 +393,7 @@ static int zxWriteClientData(const UInt8 *data, CFIndex length, CFWriteStreamRef
         double elapsed = (double)(now.tv_sec - started.tv_sec) +
                          (double)(now.tv_nsec - started.tv_nsec) / 1000000000.0;
         if (elapsed >= maxWriteSeconds) {
-            NSLog(@"com.zjx.springboard: socket write deadline after %ld/%ld bytes",
+            NSLog(@"com.iossfp.springboard: socket write deadline after %ld/%ld bytes",
                   (long)totalWritten, (long)length);
             return -1;
         }
@@ -414,7 +414,7 @@ static int zxWriteClientData(const UInt8 *data, CFIndex length, CFWriteStreamRef
             CFStreamStatus status = CFWriteStreamGetStatus(client);
             if (status == kCFStreamStatusError || status == kCFStreamStatusClosed ||
                 status == kCFStreamStatusNotOpen) {
-                NSLog(@"com.zjx.springboard: socket closed after %ld/%ld bytes (status %ld)",
+                NSLog(@"com.iossfp.springboard: socket closed after %ld/%ld bytes (status %ld)",
                       (long)totalWritten, (long)length, (long)status);
                 return -1;
             }
@@ -423,7 +423,7 @@ static int zxWriteClientData(const UInt8 *data, CFIndex length, CFWriteStreamRef
         }
 
         CFStreamError error = CFWriteStreamGetError(client);
-        NSLog(@"com.zjx.springboard: socket write failed after %ld/%ld bytes (domain: %ld, error: %d)",
+        NSLog(@"com.iossfp.springboard: socket write failed after %ld/%ld bytes (domain: %ld, error: %d)",
               (long)totalWritten, (long)length, (long)error.domain, (int)error.error);
         return -1;
     }
@@ -462,7 +462,7 @@ int notifyClient(UInt8* msg, CFWriteStreamRef client)
 
 static BOOL zxRemoteSocketAllowed(void)
 {
-    NSDictionary *cfg = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/ZXTouch/config/tweak/config.plist"];
+    NSDictionary *cfg = [NSDictionary dictionaryWithContentsOfFile:@"/var/mobile/Library/IOS-SFP/config/tweak/config.plist"];
     return [cfg isKindOfClass:[NSDictionary class]] && [cfg[@"allow_remote_socket"] boolValue];
 }
 
@@ -487,7 +487,7 @@ static void TCPServerAcceptCallBack(CFSocketRef socket, CFSocketCallBackType typ
         
         if (getpeername(nativeSocketHandle, (struct sockaddr *)name, &namelen) != 0) {
             
-            NSLog(@"### com.zjx.springboard: getpeername failed");
+            NSLog(@"### com.iossfp.springboard: getpeername failed");
             close(nativeSocketHandle);
             return;
         }
@@ -495,11 +495,11 @@ static void TCPServerAcceptCallBack(CFSocketRef socket, CFSocketCallBackType typ
         struct sockaddr_in *addr_in = (struct sockaddr_in *)name;
         BOOL isLoopback = ((ntohl(addr_in->sin_addr.s_addr) >> 24) == 127);
         if (!isLoopback && !zxRemoteSocketAllowed()) {
-            NSLog(@"### com.zjx.springboard: rejected non-local socket client %s (enable allow_remote_socket to permit)", inet_ntoa(addr_in->sin_addr));
+            NSLog(@"### com.iossfp.springboard: rejected non-local socket client %s (enable allow_remote_socket to permit)", inet_ntoa(addr_in->sin_addr));
             close(nativeSocketHandle);
             return;
         }
-        NSLog(@"### com.zjx.springboard: connection from %s:%d", inet_ntoa(addr_in->sin_addr), addr_in->sin_port);
+        NSLog(@"### com.iossfp.springboard: connection from %s:%d", inet_ntoa(addr_in->sin_addr), addr_in->sin_port);
         
         CFReadStreamRef clientReadStream = NULL;
         CFWriteStreamRef clientWriteStream = NULL;
@@ -528,7 +528,7 @@ static void TCPServerAcceptCallBack(CFSocketRef socket, CFSocketCallBackType typ
                                      kCFStreamEventEndEncountered |
                                      kCFStreamEventErrorOccurred;
         if (!CFReadStreamSetClient(clientReadStream, streamEvents, readStream, &context)) {
-            NSLog(@"### com.zjx.springboard: error 1");
+            NSLog(@"### com.iossfp.springboard: error 1");
             CFReadStreamClose(clientReadStream);
             CFWriteStreamClose(clientWriteStream);
             CFRelease(clientReadStream);
@@ -560,7 +560,7 @@ static void TCPServerAcceptCallBack(CFSocketRef socket, CFSocketCallBackType typ
         __sync_add_and_fetch(&zxOpenSocketClients, 1);
 
         dispatch_queue_t clientQueue =
-            dispatch_queue_create("com.zjx.springboard.socket-client", DISPATCH_QUEUE_SERIAL);
+            dispatch_queue_create("com.iossfp.springboard.socket-client", DISPATCH_QUEUE_SERIAL);
         [socketClientQueues setObject:clientQueue forKey:@((long)clientReadStream)];
 		
     }

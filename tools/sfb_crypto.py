@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """SFB v1 容器：脚本包的加密、签名与解析（发布端参考实现）。
 
-设备端实现在 zxtouch-runner/SFBCrypto.m，二者必须逐字节一致，
+设备端实现在 iossfp-runner/SFBCrypto.m，二者必须逐字节一致，
 tests/sfb_v1_vector.json 是双方共用的测试向量。
 
 只使用 iOS 公开的系统算法：AES-256-CBC + HMAC-SHA256（Encrypt-then-MAC）与 ECDSA P-256。

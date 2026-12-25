@@ -4,11 +4,11 @@ import unittest
 
 
 CLIENT_ROOT = os.path.abspath(os.path.join(
-    os.path.dirname(__file__), "..", "layout", "usr", "share", "zxtouch", "python"))
+    os.path.dirname(__file__), "..", "layout", "usr", "share", "iossfp", "python"))
 sys.path.insert(0, CLIENT_ROOT)
 
-from zxtouch import datahandler, deviceinfotasktypes, tasktypes  # noqa: E402
-from zxtouch.client import zxtouch  # noqa: E402
+from iossfp import datahandler, deviceinfotasktypes, tasktypes  # noqa: E402
+from iossfp.client import iossfp  # noqa: E402
 
 
 class FakeSocket:
@@ -30,7 +30,7 @@ class FakeSocket:
 
 
 def make_client(response):
-    client = zxtouch.__new__(zxtouch)
+    client = iossfp.__new__(iossfp)
     client.s = FakeSocket(response)
     client._recv_buffer = bytearray()
     return client

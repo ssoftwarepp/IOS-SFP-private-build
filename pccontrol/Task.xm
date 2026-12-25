@@ -27,6 +27,7 @@
 #include "MaskedTemplateMatch.h"
 #import "PaddleOCRBridge.h"
 #import "ScriptSettings.h"
+#import "DeviceControl.h"
 #import <time.h>
 #import <math.h>
 
@@ -74,7 +75,7 @@ static NSData *zxCaptureScreenPNGData(NSString **error) {
         return pngData;
     }
     @catch (NSException *exception) {
-        NSLog(@"com.zjx.springboard: Screenshot capture failed: %@", exception.reason);
+        NSLog(@"com.iossfp.springboard: Screenshot capture failed: %@", exception.reason);
         if (error) *error = @"Unable to capture screenshot";
         return nil;
     }
@@ -116,7 +117,7 @@ static ZXPasteboardResult zxAccessPasteboard(void (^operation)(void)) {
     if ([NSProcessInfo processInfo].operatingSystemVersion.majorVersion >= 16) {
         static dispatch_queue_t queue;
         static dispatch_once_t once;
-        dispatch_once(&once, ^{ queue = dispatch_queue_create("com.zjx.zxtouch.pasteboard", DISPATCH_QUEUE_SERIAL); });
+        dispatch_once(&once, ^{ queue = dispatch_queue_create("com.iossfp.app.pasteboard", DISPATCH_QUEUE_SERIAL); });
         dispatch_semaphore_t finished = dispatch_semaphore_create(0);
         volatile int32_t *requestState = (volatile int32_t *)calloc(3, sizeof(*requestState));
         if (!requestState) return ZXPasteboardResultCancelled;
@@ -196,18 +197,22 @@ static BOOL zxPressKey(NSString *key, NSUInteger durationMs) {
     static IOHIDEventSystemClientRef hidClient;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        keyQueue = dispatch_queue_create("com.zjx.zxtouch.keys", DISPATCH_QUEUE_SERIAL);
+        keyQueue = dispatch_queue_create("com.iossfp.app.keys", DISPATCH_QUEUE_SERIAL);
         hidClient = IOHIDEventSystemClientCreate(kCFAllocatorDefault);
     });
     NSDictionary<NSString *, NSNumber *> *keys = @{
         @"enter": @40, @"return": @40, @"tab": @43, @"delete": @76, @"del": @76,
         @"backspace": @42, @"space": @44, @"up": @82, @"down": @81,
-        @"left": @80, @"right": @79, @"home": @64, @"power": @48
+        @"left": @80, @"right": @79, @"home": @64, @"power": @48,
+        @"volume_up": @233, @"volume_down": @234, @"mute": @226
     };
     NSString *name = key.lowercaseString;
     NSNumber *usage = keys[name];
     if (!usage || !hidClient) return NO;
-    uint16_t page = ([name isEqualToString:@"home"] || [name isEqualToString:@"power"]) ? 0x0c : 0x07;
+    BOOL isConsumer = ([name isEqualToString:@"home"] || [name isEqualToString:@"power"] ||
+                       [name isEqualToString:@"volume_up"] || [name isEqualToString:@"volume_down"] ||
+                       [name isEqualToString:@"mute"]);
+    uint16_t page = isConsumer ? 0x0c : 0x07;
     __block BOOL success = NO;
     dispatch_sync(keyQueue, ^{
         BOOL pressed = zxSendKeyEvent(hidClient, page, usage.unsignedShortValue, YES);
@@ -242,7 +247,7 @@ Process Task
 */
 void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
 {
-    //NSLog(@"### com.zjx.springboard: task type: %d. Data: %s", getTaskType(buff), buff);
+    //NSLog(@"### com.iossfp.springboard: task type: %d. Data: %s", getTaskType(buff), buff);
     UInt8 *eventData = buff + 0x2;
     int taskType = getTaskType(buff);
 
@@ -284,10 +289,10 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 usleepTime = atoi((char*)eventData);
             }
             @catch (NSException *exception) {
-                NSLog(@"com.zjx.springboard: Debug: %@", exception.reason);
+                NSLog(@"com.iossfp.springboard: Debug: %@", exception.reason);
                 return;
             }
-            //NSLog(@"com.zjx.springboard: sleep %d microseconds", usleepTime);
+            //NSLog(@"com.iossfp.springboard: sleep %d microseconds", usleepTime);
             usleep(usleepTime);
             notifyClient((UInt8*)"0;;Sleep ends\r\n", writeStreamRef); 
         }
@@ -299,10 +304,10 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 usleepTime = atoi((char*)eventData);
             }
             @catch (NSException *exception) {
-                NSLog(@"com.zjx.springboard: Debug: %@", exception.reason);
+                NSLog(@"com.iossfp.springboard: Debug: %@", exception.reason);
                 return;
             }
-            //NSLog(@"com.zjx.springboard: sleep %d microseconds", usleepTime);
+            //NSLog(@"com.iossfp.springboard: sleep %d microseconds", usleepTime);
             usleep(usleepTime);
         }
 
@@ -531,7 +536,7 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 double reqY = [request[@"y"] doubleValue];
                 NSString *coordUnit = [request[@"coordUnit"] isKindOfClass:[NSString class]] ? request[@"coordUnit"] : @"logical";
                 if (![coordUnit isEqualToString:@"logical"] && ![coordUnit isEqualToString:@"physical"]) {
-                    error = [NSError errorWithDomain:@"ZXTouchAXTask34" code:3400 userInfo:@{
+                    error = [NSError errorWithDomain:@"IOSSFPAXTask34" code:3400 userInfo:@{
                         NSLocalizedDescriptionKey: @"AXPOINT-20261203-01/task34/v7 stage=point-validate code=3400 axStatus=null diagnostics={\"error\":\"coordUnit must be logical or physical\"}"}];
                 } else {
                     CGFloat scale = [Screen getScale];
@@ -693,10 +698,10 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                     zxCopyAccessibilityTreeWithOptions(budget, attrScope, probeCounts, &error);
             }
             if (!treeData) {
-                NSLog(@"com.zjx.springboard: AX hierarchy failed: %@", error);
+                NSLog(@"com.iossfp.springboard: AX hierarchy failed: %@", error);
                 NSString *detail = error ? [NSString stringWithFormat:@"%@: %ld: %@",
                                             error.domain, (long)error.code, error.localizedDescription]
-                                         : @"ZXTouchAX: 0: AX hierarchy unavailable";
+                                         : @"IOSSFPAX: 0: AX hierarchy unavailable";
                 NSString *reply = [NSString stringWithFormat:@"-1;;%@\r\n", detail];
                 notifyClient((UInt8 *)reply.UTF8String, writeStreamRef);
                 return;
@@ -923,11 +928,11 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 if (notifyClientData((const UInt8 *)[encodedData bytes],
                                      (CFIndex)[encodedData length],
                                      writeStreamRef) != 0) {
-                    NSLog(@"com.zjx.springboard: Failed to send screenshot payload.");
+                    NSLog(@"com.iossfp.springboard: Failed to send screenshot payload.");
                 }
             }
             @catch (NSException *exception) {
-                NSLog(@"com.zjx.springboard: Screenshot task failed: %@", exception.reason);
+                NSLog(@"com.iossfp.springboard: Screenshot task failed: %@", exception.reason);
                 if (!responseHeaderSent) {
                     notifyClient((UInt8 *)"-1;;Unable to capture screenshot\r\n", writeStreamRef);
                 }
@@ -1013,9 +1018,12 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
         if (!text) {
             notifyClient((UInt8 *)"-1;;Invalid input text\r\n", writeStreamRef);
         } else {
-            [[NSDistributedNotificationCenter defaultCenter]
-                postNotificationName:@"com.zjx.zxtouch.keyboardcontrol" object:nil
-                userInfo:@{@"task_id": @"1", @"task_content": text} deliverImmediately:NO];
+            BOOL hidDispatched = (text.length == 0) || zxDispatchUnicodeHIDText(text);
+            if (!hidDispatched) {
+                [[NSDistributedNotificationCenter defaultCenter]
+                    postNotificationName:@"com.iossfp.keyboardcontrol" object:nil
+                    userInfo:@{@"task_id": @"1", @"task_content": text} deliverImmediately:NO];
+            }
             notifyClient((UInt8 *)"0\r\n", writeStreamRef);
         }
     }
@@ -1123,11 +1131,49 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 request = (NSDictionary *)parsed;
             }
             if (!zxRunnerWaitAvailable(3.0)) {
-                zxReplyJSON(@{@"ok": @NO, @"error": @"zxtouch-runner 未连接"}, writeStreamRef);
+                zxReplyJSON(@{@"ok": @NO, @"error": @"iossfp-runner 未连接"}, writeStreamRef);
                 return;
             }
             NSDictionary *result = zxRunnerCloudSync(request, 180.0);
             zxReplyJSON(result, writeStreamRef);
+        }
+    }
+    else if (taskType == TASK_DEVICE_CONTROL)
+    {
+        @autoreleasepool {
+            if (!writeStreamRef) return;
+            NSDictionary *request = @{};
+            if (eventData && eventData[0] != '\0') {
+                NSData *encoded = [[NSData alloc] initWithBase64EncodedString:
+                    [NSString stringWithUTF8String:(const char *)eventData] options:0];
+                id parsed = encoded ? [NSJSONSerialization JSONObjectWithData:encoded options:0 error:nil] : nil;
+                if (![parsed isKindOfClass:[NSDictionary class]]) {
+                    notifyClient((UInt8 *)"-1;;Invalid device control JSON request\r\n", writeStreamRef);
+                    return;
+                }
+                request = (NSDictionary *)parsed;
+            }
+            NSDictionary *result = zxHandleDeviceControlRequest(request);
+            zxReplyJSON(result ?: @{@"ok": @NO, @"error": @"Device control failed"}, writeStreamRef);
+        }
+    }
+    else if (taskType == TASK_SHOW_UI)
+    {
+        @autoreleasepool {
+            if (!writeStreamRef) return;
+            NSDictionary *request = @{};
+            if (eventData && eventData[0] != '\0') {
+                NSData *encoded = [[NSData alloc] initWithBase64EncodedString:
+                    [NSString stringWithUTF8String:(const char *)eventData] options:0];
+                id parsed = encoded ? [NSJSONSerialization JSONObjectWithData:encoded options:0 error:nil] : nil;
+                if (![parsed isKindOfClass:[NSDictionary class]]) {
+                    notifyClient((UInt8 *)"-1;;Invalid show_ui JSON request\r\n", writeStreamRef);
+                    return;
+                }
+                request = (NSDictionary *)parsed;
+            }
+            NSDictionary *result = zxPresentRuntimeUI(request);
+            zxReplyJSON(result ?: @{@"ok": @NO, @"error": @"show_ui failed"}, writeStreamRef);
         }
     }
     else if (taskType == TASK_CLEAR_APP_DATA)

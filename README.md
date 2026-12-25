@@ -1,10 +1,13 @@
 # IOS-SFP
 
-IOS-SFP 是面向 iOS 15–18 越狱环境（Rootless / Roothide）的自动化运行平台，基于 ZXTouch 深度重构：提供触摸/按键自动化、设备端 AX 元素树与坐标命中、OpenCV 共享内存零拷贝多图匹配、PaddleOCR 离线识别、中文远程控制台，以及**开放式脚本加密（`.sfb`）、离线运行与 24 小时常驻云更新体系**。
+IOS-SFP 是面向 iOS 15–18 越狱环境（Rootless / Roothide）的原生自动化运行平台：提供系统级触控与免注入硬件 HID 文本/按键、SpringBoard 设备控制中枢（24h 息屏挂机、屏幕/亮度/音量、网络与系统 VPN、系统弹窗按需清理）、设备端 AX 元素树与坐标命中、OpenCV 共享内存零拷贝多图匹配、PaddleOCR 离线识别、声明式 XUI 表单与运行时交互弹窗、中文远程控制台，以及**开放式脚本加密（`.sfb`）、离线运行与 24 小时常驻云更新体系**。
 
-- 云更新与脚本加密详细技术文档：[CLOUD_UPDATE.md](CLOUD_UPDATE.md)
-- 协议与 Python SDK 接口参考：[API_REFERENCE.md](API_REFERENCE.md)
-- 历史功能与早期真机实测记录：[README_old.md](README_old.md)
+- 协议与完整 Python SDK / HTTP 接口参考：[API_REFERENCE.md](API_REFERENCE.md)
+- 手机端脚本设置页、声明式 XUI（`ui.json`）与运行时弹窗（`show_ui`）：[SCRIPT_SETTINGS.md](SCRIPT_SETTINGS.md)
+- 云更新与脚本加密（`.sfb` / 双 TOFU / 24h 守护）技术文档：[CLOUD_UPDATE.md](CLOUD_UPDATE.md)
+- AX 参数化与稳定性 / `visible2095` 诊断文档：[AX_PARAMS_AND_STABILITY_20261202.md](AX_PARAMS_AND_STABILITY_20261202.md)、[AX_VISIBLE2095_DIAGNOSTICS.md](AX_VISIBLE2095_DIAGNOSTICS.md)
+
+当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp32-iossfp20261225`（Rootless & Roothide 双包公开编译，零内置密钥）。
 
 ---
 
@@ -22,11 +25,11 @@ Ubuntu / 本机服务端（servers_v2）
   └─ /api/updates/*       -> 公钥分发（TOFU）、目录、签名清单、增量 Blob、在线解锁与底座检查
         │ HTTPS（系统信任或双 TOFU 自动锁定自签 CA + 发布公钥）
         ▼
-iPhone 越狱设备（IOS-SFP .deb）
-  ├─ zxtouch.app          -> 设置页云更新配置、云脚本导入、按脚本开启 [24h] 守护、日志查看
-  ├─ pccontrol.dylib      -> SpringBoard 侧 Socket 6000 服务、8080 控制台、任务分发与守护恢复
-  ├─ zxtouch-runner       -> LaunchDaemon：SFBCrypto 验签/解密、内存管道执行、离线密钥缓存、后台预下载热重载
-  └─ zxtouch-ocr-worker   -> arm64 独立推理进程（OpenCV 模板匹配 + PaddleOCR ONNX）
+iPhone 越狱设备（IOS-SFP .deb / com.iossfp.platform）
+  ├─ iossfp.app           -> 设置页云更新配置、云脚本导入、按脚本开启 [24h] 守护、脚本设置（index.html / ui.json）、日志查看
+  ├─ pccontrol.dylib      -> SpringBoard 侧 Socket 6000 服务、8080 控制台、DeviceControl 设备控制、XUI 设置页/运行时弹窗、AX 与守护恢复
+  ├─ iossfp-runner        -> LaunchDaemon（com.iossfp.runner）：SFBCrypto 验签/解密、内存管道执行、离线密钥缓存、后台预下载热重载
+  └─ iossfp-ocr-worker    -> arm64 独立推理进程（OpenCV 模板匹配 + PaddleOCR ONNX）
 ```
 
 ---
@@ -35,11 +38,10 @@ iPhone 越狱设备（IOS-SFP .deb）
 
 ### 1. 获取安装包（公开编译，零内置密钥）
 - 仓库已接入 GitHub Actions（[.github/workflows/build.yml](.github/workflows/build.yml)），推送 `main` 或 tag 后自动执行：
-  1. Python 223 项单测（`unittest discover -s tests`）
-  2. macOS 原生 `clang` 跨平台加解密与 ECDSA P-256 验签向量测试（`tests/native/sfb_crypto_test.m`）
-  3. Xcode 16.4 / iOS 18.5 SDK 编译 `zxtouch.app`（`arm64 + arm64e`）与 `ldid` 签名
-  4. Theos 构建 **Rootless（Dopamine）** 与 **Roothide** 两份 `.deb`，并由 `ocrworker/verify_package.py` 校验包结构
-- 最新全绿构建参考：[Run #50650847015](https://github.com/ssoftwarepp/IOS-SFP-private-build/actions/runs/50650847015)（产物 `IOS-SFP-rootless-deb`、`IOS-SFP-roothide-deb`）。
+  1. Python 240+ 项单测（`unittest discover -s tests`）
+  2. macOS 原生 `clang` 跨平台加解密与 ECDSA P-256 验签向量测试（`tests/native/sfb_crypto_test.m`）及 Task 34 原生回归（`tests/native/task34_*.mm`）
+  3. Xcode 16.4 / iOS 18.5 SDK 编译 `iossfp.app`（`arm64 + arm64e`）与 `ldid` 签名
+  4. Theos 构建 **Rootless（Dopamine）** 与 **Roothide** 两份 `.deb`（`com.iossfp.platform_*`），并由 `ocrworker/verify_package.py` 校验包结构
 - 平台 `.deb` **不内置任何发布公钥或解密密钥**，一套公开编译包可适配任意自建 `servers_v2` 服务器。
 
 ### 2. PC 端生成签名密钥并一键加密发版
@@ -53,7 +55,7 @@ iPhone 越狱设备（IOS-SFP .deb）
 1. 安装对应越狱方案的 `.deb` 并 Respring。
 2. 打开 `IOS-SFP` → **设置 → 云更新配置**：
    - 填写服务端 `https://<你的IP或域名>`、账号、密码、通道（默认 `stable`），**CA 证书路径留空** → 点击 **保存**。
-   - **纯 IP 自签证书场景**：App 自动探测服务器证书链并校验 IP SAN 与有效期，弹出链尾 CA 的 SHA-256 指纹，点击 **「信任并锁定」** 即可自动保存至 `/var/mobile/Library/ZXTouch/config/tweak/server_ca.pem`（`0600`），并紧接着拉取锁定 `/api/updates/pubkey` ECDSA 发布公钥，**全程无需往手机手动传证书文件**（也保留手填 `ca_cert_path` 通道）。
+   - **纯 IP 自签证书场景**：App 自动探测服务器证书链并校验 IP SAN 与有效期，弹出链尾 CA 的 SHA-256 指纹，点击 **「信任并锁定」** 即可自动保存至 `/var/mobile/Library/IOS-SFP/config/tweak/server_ca.pem`（`0600`），并紧接着拉取锁定 `/api/updates/pubkey` ECDSA 发布公钥，**全程无需往手机手动传证书文件**（也保留手填 `ca_cert_path` 通道）。
    - **公网域名 + Let's Encrypt 场景**：iOS 原生信任直接通过，自动锁定发布公钥。
 3. 点击 **设置 → 云端脚本导入**，选择目标脚本安装：
    - 首次安装自动下载 `payload.sfb`、`ui.zip`、增量资源并密封缓存本机离线密钥（`.key.enc`）；
@@ -67,13 +69,25 @@ iPhone 越狱设备（IOS-SFP .deb）
 
 ## 三、核心能力总览
 
-- **触摸与自动化**：Socket 6000 与 Python `zxtouch` 客户端支持点击/滑动、多点触控、切前台、输入文字、弹框、取色/找色、运行/停止脚本、录制回放及音量键浮窗面板。
-- **屏幕与图像（Task 30 / 33）**：全屏与区域裁剪 PNG/JPEG 截图；Task 33 原生多图默认经常驻 `arm64` 进程 `zxtouch-ocr-worker` + `mmap` 共享内存零拷贝走 OpenCV 引擎（保留 `legacy_ssd` 回退），支持多模板、批查 `items`、ROI、多尺度、透明/外置掩模、灰度、`frameId` 双槽复用、物理 IOSurface 直读旋转、延迟 ROI 转换及帧间差分。
+- **触摸、免注入输入与硬件物理键（Task 10 / 47 / 48）**：
+  - Socket 6000 与 Python `iossfp` SDK（`from iossfp.client import IOSSFP`，共 **74 个公开方法**）支持单/多指触控、切前台、结束进程、清数据、剪贴板读写与粘贴、弹框、取色/找色、运行/停止脚本、录制回放及音量键浮窗面板。
+  - **免注入原生 HID Unicode 输入（Task 47 `input_text`）**：优先走 `IOHIDEventCreateUnicodeEvent`（UTF-16LE）直达前台进程，支持中文/英文/Emoji/符号/换行，**无需向目标 App 注入 Dylib**（Choicy 屏蔽 App、WebView、游戏及系统弹窗均可输入），运行时不可用时自动回退 `appdelegate` 通知。
+  - **硬件级 HID 按键（Task 48 `press_key` / `press_*`）**：支持 `enter/return/tab/delete/backspace/space/up/down/left/right` 以及 Consumer 物理键 `home`、`power`、`volume_up`、`volume_down`、`mute`（可配按住时长 `1..5000ms`）。
+- **SpringBoard 设备控制中枢（Task 51 `DeviceControl.mm`）**：
+  - **24h 息屏挂机（`set_blackout`）**：通过 `BKSDisplayBrightness` / `DisplayBrightnessFactor=0` 熄灭背光并阻止休眠锁屏，挂机期间截图/OpenCV/OCR/AX/触控全速照跑；手机端随时可通过物理紧急组合 **`音量+ → 音量- → 音量+`** 或 **连按 3 次 `Home`** 立即亮屏恢复。
+  - **屏幕、亮度与音量控制**：`get_screen_state`（锁屏/熄屏/变暗/亮度/息屏状态）、`wake_screen(go_home=...)`、`get/set_brightness`、`get/set_volume`、`set_mute`、`open_url`（支持 `http(s)://` 与任意 App URL Scheme）。
+  - **网络与系统 VPN 控制**：`get_network_state` / `set_network` / `set_airplane_mode` / `set_wifi` / `set_cellular` / `cycle_airplane_mode`（蜂窝流量一键开关飞行模式换 IP）；`get_vpn_state` / `list_vpns` / `set_vpn(enabled, name=None)` 直接读写系统「设置 → VPN」（`VPNPreferences.bundle` `VPNConnectionStore`，支持原生 IPSec/IKEv2 及小火箭/WireGuard 等 Personal VPN 切换）。
+  - **系统弹窗按需检测与清理**：`get_system_alert` / `dismiss_system_alert(button=None)` 仅在脚本主动调用时查询并关闭 SpringBoard 系统级弹窗（低电量、更新提示、iTunes 异常、系统权限等），**零全局 Hook**，绝不误杀业务流程里的「打开/允许」。
+- **声明式 XUI 表单、原生 Bridge 与运行时交互弹窗（Task 36 / 52 + `ui.json`）**：
+  - `.bdl` 脚本包支持零前端代码放置 `ui.json`（自动由内置 iOS 风格渲染器 `/usr/share/iossfp/ui/xui_renderer.html` 渲染，保留 `index.html` + `settings.js` 100% 兼容）：内置 16 类控件、`showWhen` 条件显隐、`app_picker` / `vpn_picker`、穿透隐藏截取真实底层屏幕的 `rect_picker` 拖框与 `poscolor_picker` 取点取色，以及快捷动作按钮。
+  - 所有设置页（含自定义 `index.html`）自动注入 `window.iosSfpBridge.call(method, params)`（`list_apps`、`list_vpns`、`screenshot`、`get/set_clipboard`、`get_device_info`、`reset_settings`、`cancel`）。
+  - **运行时阻塞交互弹窗（Task 52 `device.show_ui`）**：脚本运行中途可随时弹出表单/截图验证码页并阻塞等待用户提交或取消，直接返回结果字典且不污染包内 `settings.json`。详见 [SCRIPT_SETTINGS.md](SCRIPT_SETTINGS.md)。
+- **屏幕、图像与离线 OCR（Task 30 / 33 / 49）**：全屏与区域裁剪 PNG/JPEG 截图；Task 33 原生多图默认经常驻 `arm64` 进程 `iossfp-ocr-worker` + `mmap` 共享内存零拷贝走 OpenCV 引擎（保留 `legacy_ssd` 回退），支持多模板、批查 `items`、ROI、多尺度、透明/外置掩模、灰度、`frameId` 双槽复用、物理 IOSurface 直读旋转、延迟 ROI 转换及帧间差分；Task 49 `TASK_PADDLE_OCR` 与 `device.paddle_ocr()` 直接复用同进程 PP-OCRv5 ONNX 识别。
 - **无障碍元素（Task 32 / 34）**：前台应用/SpringBoard AX 候选元素树抓取（支持 `compactAttrs`、`filter` 流式过滤、`attrScope` 与 `visible2095`）及指定逻辑/物理坐标命中元素。
-- **中文远程控制台（8080）**：提供脚本编辑、截图、图色、元素树、AX 框叠加点击、定位代码/标注图导出，以及 `POST /api/ocr`（`vision` / `paddleocr`）。源码见 [DashboardTools.inc](zxtouch/zxtouch/DashboardTools.inc)、[AdvancedTools.inc](zxtouch/zxtouch/AdvancedTools.inc)。
-- **加密脚本（`.sfb`）、离线缓存与 24h 云更新（Task 50）**：`AES-256-CBC + HMAC-SHA256`（Encrypt-then-MAC）+ `ECDSA P-256` 签名校验、内存管道 `fd=3` 加载 Python（明文 `.py` 不落盘）、Keychain/本机根密钥密封离线缓存、两阶段暂存热更新、单日 20 MiB 截断 + 48 小时日志自动清理。详见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。
+- **中文远程控制台（8080）**：提供脚本编辑、截图、图色、元素树、AX 框叠加点击、定位代码/标注图导出，以及 `POST /api/ocr`（`vision` / `paddleocr`）。源码见 [DashboardTools.inc](app/iossfp/DashboardTools.inc)、[AdvancedTools.inc](app/iossfp/AdvancedTools.inc)。
+- **加密脚本（`.sfb`）、离线缓存与 24h 云更新（Task 50）**：`AES-256-CBC + HMAC-SHA256`（Encrypt-then-MAC）+ `ECDSA P-256` 签名校验、内存管道 `fd=3` 加载 Python（明文 `.py` 不落盘）、Keychain/本机根密钥密封离线缓存、两阶段暂存热更新（全面支持 `ui.json` 打包与 `.prev/` 回滚）、单日 20 MiB 截断 + 48 小时日志自动清理。详见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。
 - **安全封口**：
-  - 移除 `app-entitlements.plist`、`DEBIAN/postinst`、`DEBIAN/postinst-roothide` 中的 `get-task-allow`；
+  - 移除 `app-entitlements.plist`、`shortcutext-entitlements.plist`、`DEBIAN/postinst`、`DEBIAN/postinst-roothide` 中的 `get-task-allow`；
   - 受保护 `.bdl` 在 App 中禁止浏览目录与打开代码编辑器；8080 控制台 `/api/download`、`/api/assets` 对受保护包返回 `403`；
   - 6000 端口默认仅放行 `127.0.0.1`（局域网联调可在 App 设置临时开启 `allow_remote_socket`）。
 
@@ -83,18 +97,21 @@ iPhone 越狱设备（IOS-SFP .deb）
 
 ```text
 IOS-SFP/
-  zxtouch/                  # iOS 客户端 App（Xcode 工程、CloudUpdateHelper.h、RemoteDashboardServer.m）
-  pccontrol/                # SpringBoard Tweak（SocketServer / Task / Play / Runner / ScriptPlayer / AX / Screen）
-  zxtouch-runner/           # LaunchDaemon（main.m / SFBCrypto.{h,m} / SFBExecutor.{h,m} / CloudUpdater.{h,m}）
-  ocrworker/                # arm64 独立视觉进程（PaddleOCR ONNX + OpenCV 模板匹配 + verify_package.py）
-  appdelegate/              # 应用侧辅助 Tweak
-  layout/                   # .deb 打包布局（DEBIAN/postinst*、Python zxtouch SDK、示例脚本）
+  app/                      # iOS 客户端 App（app/iossfp.xcodeproj、app/iossfp/、shortcutext）
+  pccontrol/                # SpringBoard Tweak（SocketServer / Task / DeviceControl / ScriptSettings / Play / Runner / AX / Screen）
+  iossfp-runner/            # LaunchDaemon（com.iossfp.runner：SFBCrypto / SFBExecutor / CloudUpdater）
+  iossfp-binary/            # 命令行辅助工具（iossfpb）
+  ocrworker/                # arm64 独立视觉进程（iossfp-ocr-worker：PaddleOCR ONNX + OpenCV 模板匹配 + verify_package.py）
+  appdelegate/              # 应用侧键盘回退辅助 Tweak
+  layout/                   # .deb 打包布局（DEBIAN/postinst*、Python iossfp SDK、内置 xui_renderer.html、Settings Form 示例）
+  Example-Scripts/          # 开发参考示例（含 XUI Schema Form.bdl 声明式 ui.json 完整样例）
+  docs/archive/             # 归档的历史专项修复与研究文档
   tools/
     sfb_crypto.py           # SFB v1 跨平台加密/签名/解包核心库
-    release_script.py       # 命令行发版工具（keygen / pack / verify / publish / platform）
+    release_script.py       # 命令行发版工具（keygen / pack / verify / publish / platform；支持 ui.json）
     release_ui.py           # PC 本地网页发版工作台（默认 127.0.0.1:18765，自动端口避让）
   start_release_ui.bat      # Windows 双击启动 PC 发版台
-  tests/                    # 223 项 Python 单测 + tests/native/sfb_crypto_test.m 跨端原生测试
+  tests/                    # 240+ 项 Python 单测 + tests/native/ 跨端原生测试
   third_party/paddleocr/    # ONNX Runtime 1.20.1 + OpenCV 4.10.0 iOS 静态库与 PP-OCRv5 模型
   .github/workflows/build.yml # macOS 自动化测试、App 构建与 Rootless/Roothide 双 .deb 打包
 ```
@@ -104,11 +121,11 @@ IOS-SFP/
 ## 五、本地测试与构建检查
 
 ```powershell
-# 1. 全量 Python 单测（Windows / macOS / Linux，223 项）
+# 1. 全量 Python 单测（Windows / macOS / Linux，240+ 项）
 python -m unittest discover -s tests -q
 
 # 2. macOS 原生 SFBCrypto 跨端向量验证
-clang -fobjc-arc -Wall -Werror -Izxtouch-runner tests/native/sfb_crypto_test.m zxtouch-runner/SFBCrypto.m -framework Foundation -framework Security -o /tmp/sfb_crypto_test
+clang -fobjc-arc -Wall -Werror -Iiossfp-runner tests/native/sfb_crypto_test.m iossfp-runner/SFBCrypto.m -framework Foundation -framework Security -o /tmp/sfb_crypto_test
 /tmp/sfb_crypto_test tests/sfb_v1_vector.json
 
 # 3. macOS/Theos 打包后结构与摘要校验
@@ -120,12 +137,27 @@ python3 ocrworker/verify_package.py packages/*.deb
 
 ## 六、目前验证边界
 
-- **已完成自动化与本机全链路验证**：223 项 Python 单元/集成测试、macOS 原生 `SFBCrypto` 向量测试、Xcode `arm64/arm64e` App 编译、Rootless & Roothide 双 `.deb` 打包与 `verify_package.py` 校验（[Run #50650847015](https://github.com/ssoftwarepp/IOS-SFP-private-build/actions/runs/50650847015)），以及本机 HTTPS 服务端与 `hy_batch_v5` 加密发布/下载/内存解密联调。
-- **待真机实测确认项**：最新 `.deb` 安装到越狱 iPhone 后的真机双 TOFU 绑定、24h 常驻热更新切版与设备端 PaddleOCR 推理实测。
+- **已完成自动化与本机合约验证**：240+ 项 Python 单元/集成测试（含 `tests/test_device_control.py`、`tests/test_xui_runtime.py`、`xui_renderer.html` Node.js 语法检查与全新品牌/标识清零校验）、macOS 原生 `SFBCrypto` 与 Task 34 向量测试、GitHub Actions Xcode `arm64/arm64e` App 编译与 Rootless/Roothide 双 `.deb` 打包。
+- **待真机实测确认项**：`com.iossfp.platform`（`1.0.2-sfp32-iossfp20261225`）新版 `.deb` 安装到越狱 iPhone 后的真机全链路验证（HID Unicode 免注入输入、Blackout 息屏与物理键紧急恢复、飞行模式/Wi-Fi/蜂窝与系统 VPN 切换、SpringBoard 弹窗清理、声明式 `ui.json` 截屏框选/取色及运行时 `show_ui`）。
 
 ---
 
 ## 七、版本演进记录
+
+### v28 全面品牌独立化（`com.iossfp.*`）+ 免注入 HID 输入 + 设备控制中枢（Blackout/网络/VPN/弹窗）+ 声明式 XUI 与运行时 `show_ui`（2026-12-25，版本 `1.0.2-sfp32-iossfp20261225`）
+
+- **全栈标识切换至 `IOS-SFP` / `com.iossfp.*`**：
+  - 主包 `com.iossfp.platform`、App `iossfp.app`（`com.iossfp.app`）、守护进程 `iossfp-runner`（`com.iossfp.runner`）、视觉进程 `iossfp-ocr-worker`（`com.iossfp.ocr-worker`）、CLI `iossfpb`、数据目录 `/var/mobile/Library/IOS-SFP/`、系统共享目录 `/usr/share/iossfp/`、Python SDK 模块 `iossfp`（`from iossfp.client import IOSSFP` / `iossfp`）；仅在 App「设置 → 关于」弹窗中保留原开源项目致谢。
+- **免注入 HID Unicode 输入与物理键扩展（`pccontrol/DeviceControl.{h,mm}`、`Task.xm`、`kbdtasktypes.py`）**：
+  - `TASK_INPUT_TEXT (47)` 升级为优先发送 `IOHIDEventCreateUnicodeEvent`（UTF-16LE，`kZXUnicodeEncodingUTF16LE = 1`），零目标 App 注入即可在 Choicy 屏蔽 App / WebView / 游戏 / 系统弹窗中输入中英文与符号；不可用时自动回退 `appdelegate` 分布式通知。
+  - `TASK_PRESS_KEY (48)` 新增 Consumer Page (`0x0C`) 物理键 `volume_up` (233)、`volume_down` (234)、`mute` (226)；Python SDK 新增 `press_volume_up` / `press_volume_down` / `press_mute` 并补全缺失的 `KEYBOARD_PASTE_FROM_CLIPBOARD = 5` 修复 `paste_from_clipboard()`。
+- **SpringBoard 统一设备控制中枢（`TASK_DEVICE_CONTROL = 51`）**：
+  - 15 个原生 action：`open_url`、`get_screen_state`、`set_blackout`（背光归零 + 阻止休眠，`Tweak.xm` 物理按键回调挂载 `音量+ - +` / `Home × 3` 紧急亮屏）、`wake_screen`、`get/set_brightness`、`get/set_volume`、`set_mute`、`get/set_network`（飞行模式 / Wi-Fi / 蜂窝数据）、`get_vpn_state` / `set_vpn`（`VPNPreferences.bundle` `VPNConnectionStore`）、`get_system_alert` / `dismiss_system_alert`（按需查询关闭 `SBAlertItemsController` / 顶层 `UIAlertController`，零全局 Hook）。
+  - Python SDK 新增 20 个对应方法（含便捷封装 `set_airplane_mode` / `set_wifi` / `set_cellular` / `cycle_airplane_mode` / `list_vpns`）。
+- **声明式 XUI（`ui.json`）+ JS Bridge + 运行时交互弹窗（`TASK_SHOW_UI = 52`）**：
+  - 新增内置 iOS 风格渲染器 `layout/usr/share/iossfp/ui/xui_renderer.html`（16 类控件、`showWhen`、`app_picker`、`vpn_picker`、穿透截屏 `rect_picker` / `poscolor_picker`、快捷动作按钮）与完整开发示例 `Example-Scripts/XUI Schema Form.bdl/`。
+  - `pccontrol/ScriptSettings.xm` 支持 `index.html` 与 `ui.json` 双形态，预注入 `window.iosSfpBridge.call(...)` 原生异步桥接，并新增 `zxPresentRuntimeUI` 实现 `device.show_ui(...)` 阻塞等待用户交互返回；同步打通 iOS App 脚本列表/更多菜单、`iossfp-runner/CloudUpdater.m` 热更新与回滚、`tools/release_script.py` 打包。
+- **仓库整理与完整文档**：归档历史专项文档至 `docs/archive/`，移除陈旧示例与废弃脚本，重写 [README.md](README.md) 与 [API_REFERENCE.md](API_REFERENCE.md)（完整覆盖 25 个 HTTP 路由、TCP 6000 全任务与 74 个 Python SDK 方法）。
 
 ### v27 开放式脚本加密（`.sfb`）+ 双 TOFU（TLS CA + 公钥）+ 离线缓存 + 24h 常驻云更新 + PC 发版台（2026-12-20）
 
@@ -136,7 +168,7 @@ python3 ocrworker/verify_package.py packages/*.deb
 ### v26 透明模板 OpenCV 掩模匹配修复 + 控制台布局优化（2026-12-15，版本 `1.0.2-sfp31-masklayout20261215`）
 
 - **透明模板掩模匹配修复（`ocrworker/TemplateMatchCV.mm`）**：带 alpha/外置 mask 模板跳过无掩模 1/2 灰度粗搜金字塔，避免透明像素解码为黑色导致粗搜失效；精搜对有纹理掩模改用 OpenCV 4.10.0 原生带掩模 `TM_CCOEFF_NORMED`（纯单色低方差抠图回退 `TM_CCORR_NORMED` + 彩色/灰度均值守卫 `|Δ|<=35`），消除白底误报；多尺度透明模板引入 `resizeWithAlphaMask` 归一化缩放防止黑边渗色。补充 `tests/test_opencv_template_match.py` 行为回归。
-- **远程控制台布局重构（`zxtouch/zxtouch/http/index.html`）**：图色/元素/脚本编辑视图按需扩展至 `1620px` 宽屏；元素工具拆分为双行配置栏与桌面三栏工作台（截图 / 元素树 / 详情与测点诊断）；图色工具重组为文字识别、交互模式与选区裁剪、拾色与找色、模板找图四张卡片并补充当前模式高亮；统一暗色表单与复选框排版、设备 3×2 状态格与脚本编辑器面板。
+- **远程控制台布局重构（`app/iossfp/http/index.html`）**：图色/元素/脚本编辑视图按需扩展至 `1620px` 宽屏；元素工具拆分为双行配置栏与桌面三栏工作台（截图 / 元素树 / 详情与测点诊断）；图色工具重组为文字识别、交互模式与选区裁剪、拾色与找色、模板找图四张卡片并补充当前模式高亮；统一暗色表单与复选框排版、设备 3×2 状态格与脚本编辑器面板。
 - **本地验证**：`source/tests` 全量单测 217 项通过（含 Node.js 控制台脚本校验、全中文标签检查与 OpenCV 掩模行为测试），待远程 CI 产出 Rootless/Roothide 双 `.deb` 后真机实测。
 
 ### v25 Batch A（AX 树优化）+ Batch B（截屏与 CV 优化）（2026-12-11，版本 `1.0.2-sfp30-batchab20261211`）
@@ -147,29 +179,29 @@ python3 ocrworker/verify_package.py packages/*.deb
 
 ### v18–v24 稳定性、零拷贝与控制台修复演进（2026-12-03 至 2026-12-07）
 
-- **v24（`1.0.2-sfp29-dashboard20261207`）**：修复网页控制台横屏截图缩小与切屏后残留旧取点标记/元素树的问题；工具栏固定 340px、画面占剩余宽度，`screenPoint` 直接按 `img` 实际矩形与 `naturalWidth/naturalHeight` 换算。详见 [控制台横屏修复说明](DASHBOARD_LANDSCAPE_V24_20261207.md)。
-- **v23（`1.0.2-sfp28-shm20261207`）**：修复 v22 直读 IOSurface 路径中 `IOSurfaceLock` 锁序与 GPU 瓦片缓存一致性缺陷导致的 `engine="opencv"` 随机漏检问题。详见 [IOSurface 锁序修复说明](IOSURFACE_LOCK_FIX_V23_20261207.md)。
+- **v24（`1.0.2-sfp29-dashboard20261207`）**：修复网页控制台横屏截图缩小与切屏后残留旧取点标记/元素树的问题；工具栏固定 340px、画面占剩余宽度，`screenPoint` 直接按 `img` 实际矩形与 `naturalWidth/naturalHeight` 换算。详见 [控制台横屏修复说明](docs/archive/DASHBOARD_LANDSCAPE_V24_20261207.md)。
+- **v23（`1.0.2-sfp28-shm20261207`）**：修复 v22 直读 IOSurface 路径中 `IOSurfaceLock` 锁序与 GPU 瓦片缓存一致性缺陷导致的 `engine="opencv"` 随机漏检问题。详见 [IOSurface 锁序修复说明](docs/archive/IOSURFACE_LOCK_FIX_V23_20261207.md)。
 - **v22**：Task 33 引入 `mmap` 共享内存零拷贝帧传输（`"ZXTS"`）、直读 IOSurface BGRA 截屏、worker 预热与客户端超时对齐（见 `tests/test_shm_zero_copy_v22.py`）。
 - **v21**：将 `Screen.xm`（屏幕方向原子缓存）与 `PointCapture.inc` 中的主队列同步跳转改为有界异步 + 信号量限时，防止主线程阻塞引发级联卡死（见 `tests/test_bounded_main_hops_v21.py`）。
 - **v20**：将全链路 `_AXAddAssociatedPid` 收口到主线程 `zxAssociatePIDOnMain` 串行执行，补充 SpringBoard 桌面 `hitTest` 兜底，并在控制台找图面板增加灰度选项（见 `tests/test_ax_associate_main_v20.py`）。
 - **v19**：为 AX 树帧坐标增加 `isfinite` 清洗与 JSON 序列化异常兜底，完善 Task 34 局部叶节点超时与点选联动元素树（见 `tests/test_crash_guard_v19.py`）。
 - **v18**：修复 SpringBoard 日志解析高 CPU 占用问题，并补充 JPEG 截图及 `POST /api/image/crop` 裁剪接口。
 
-### v17 手机端原生 OpenCV 模板匹配引擎（复用 `zxtouch-ocr-worker` + 模板缓存 + `frameId` 双槽位 + 批查 `items`，2026-12-03，版本 `1.0.2-sfp22-opencvmatch20261203`）
+### v17 手机端原生 OpenCV 模板匹配引擎（复用 `iossfp-ocr-worker` + 模板缓存 + `frameId` 双槽位 + 批查 `items`，2026-12-03，版本 `1.0.2-sfp22-opencvmatch20261203`）
 
-- 架构隔离：规避 `libopencv_*.a` 无 `arm64e` 切片的问题，在现有 `arm64` 常驻进程 `zxtouch-ocr-worker` 中新增 `TemplateMatchCV.mm` 与 `"ZXTM"` 二进制帧协议（零新增静态库、懒加载不触碰 ONNX、`pccontrol` 保持 `arm64 arm64e` 全机型兼容）。
+- 架构隔离：规避 `libopencv_*.a` 无 `arm64e` 切片的问题，在现有 `arm64` 常驻进程 `iossfp-ocr-worker` 中新增 `TemplateMatchCV.mm` 与 `"ZXTM"` 二进制帧协议（零新增静态库、懒加载不触碰 ONNX、`pccontrol` 保持 `arm64 arm64e` 全机型兼容）。
 - 匹配加速：128 项 LRU 模板缓存（`stat` 校验 `mtime`+`size` 自动热更、预反预乘 BGR + 灰度 + 1/2 缩放图）、`cur`/`prev` 双槽位底图复用（`frameId` / `captureSlot`）、大 ROI 两级金字塔（1/2 灰度粗搜 Top-8 + 1x 精搜）、无透明走 `TM_CCOEFF_NORMED` + 彩色均值守卫（`<=35`）、含透明/外部 `mask` 走 `TM_CCORR_NORMED`。
-- 协议与 SDK：Task 33 默认 `engine="opencv"`（保留 `engine="legacy_ssd"` 回退），新增 `frameId`、`captureSlot`、`items`（1..32 项独立区域/阈值/灰度批查）；`zxtouch.client.match_templates` 透传上述参数并在 `touch`/`switch_to_app`/`kill_process` 自动清空 `_last_frame_id`。
+- 协议与 SDK：Task 33 默认 `engine="opencv"`（保留 `engine="legacy_ssd"` 回退），新增 `frameId`、`captureSlot`、`items`（1..32 项独立区域/阈值/灰度批查）；`iossfp.client.match_templates` 透传上述参数并在 `touch`/`switch_to_app`/`kill_process` 自动清空 `_last_frame_id`。
 
 ### v16 修复 Task34 后台线程调用 `AXFrontBoardFocusedAppPID` 触发 SpringBoard Safe Mode（2026-12-03，版本 `1.0.2-sfp21-task34mainpid20261203`）
 
-- 根因（iPhone OS 15.8.8 `SpringBoard-2026-12-03-133419.ips`）：`AXFrontBoardFocusedAppPID` 内部调用 `-[FBSDisplayLayoutPublisher currentLayout]`，带 `dispatch_assert_queue(main_queue)` 强断言；v15 在 `com.zxtouch.task34.worker` 后台队列直接调用 `r->focused()` 触发 `EXC_BREAKPOINT (SIGTRAP)` 进入 Safe Mode。
-- 修复：将 `PointCapture.inc` 中全部 3 处 `r->focused()`（`zxPointResolveForegroundPID` 以及直连/重试后的诊断采样）全部收口到主线程 `dispatch_sync(dispatch_get_main_queue(), ...)` 执行，同时保持跨进程 `AXUIElement` 命中与属性读取继续在 `com.zxtouch.task34.worker` 后台队列执行。
+- 根因（iPhone OS 15.8.8 `SpringBoard-2026-12-03-133419.ips`）：`AXFrontBoardFocusedAppPID` 内部调用 `-[FBSDisplayLayoutPublisher currentLayout]`，带 `dispatch_assert_queue(main_queue)` 强断言；v15 在 `com.iossfp.task34.worker` 后台队列直接调用 `r->focused()` 触发 `EXC_BREAKPOINT (SIGTRAP)` 进入 Safe Mode。
+- 修复：将 `PointCapture.inc` 中全部 3 处 `r->focused()`（`zxPointResolveForegroundPID` 以及直连/重试后的诊断采样）全部收口到主线程 `dispatch_sync(dispatch_get_main_queue(), ...)` 执行，同时保持跨进程 `AXUIElement` 命中与属性读取继续在 `com.iossfp.task34.worker` 后台队列执行。
 
 ### v15 Task34 指定位置取元素稳定性修复 + 控制台测点测试面板（2026-12-03，版本 `1.0.2-sfp20-task34point20261203`）
 
 - **Task34 原生负值报错修复（`-25202`/`-25204`/`-25215`/`3411`/`3412`）**：
-  - 将 `PointCapture.inc` 的跨进程 AX IPC 移出 SpringBoard 主线程，改由独立串行队列 `com.zxtouch.task34.worker` 执行（仅在缺少 focused PID 时短切主线程查一次前台进程），消除主线程拥堵导致的 `3411` 排队超时；
+  - 将 `PointCapture.inc` 的跨进程 AX IPC 移出 SpringBoard 主线程，改由独立串行队列 `com.iossfp.task34.worker` 执行（仅在缺少 focused PID 时短切主线程查一次前台进程），消除主线程拥堵导致的 `3411` 排队超时；
   - 重试时重新查询前台 PID 并重新关联（治切页/切进程 `-25215`），对 `-25204` 增加 `100ms` 后台退避，并支持可配 `budgetMs`（`500..15000` ms，单次消息超时上限放宽至 `2.0s`）；
   - 应用直连重试仍失败时支持可选的无参数 `AXUIElementCreateSystemWide()` 直连兜底（不启用 `WithParams`），并用 `AXUIElementGetPid` 返回真实归属 `hitPid`；
   - 命中后默认 `attrScope="numeric"` 精简属性 IPC，支持 `coordUnit="logical"|"physical"` 坐标换算及 `outOfLogicalBounds` 越界诊断；Python SDK `get_element_at_point` 同步支持 `fallback_tree=True` 元素树几何兜底。
@@ -210,7 +242,7 @@ python3 ocrworker/verify_package.py packages/*.deb
 2. 已直接下载 `det.onnx` 与 `rec.onnx`；模型、配置和字典五个资源均通过 `sha256.json` 校验。
 3. [ios-mcp 构建运行](https://github.com/ssoftwarepp/ios-mcp/actions/runs/45048102079) 的依赖编译与上传成功，但该项目后续 Rootless `.deb` 步骤失败；该运行没有完整 ios-mcp DEB。
 4. 已将当前源码构建快照推至私有仓库 `ssoftwarepp/IOS-SFP-private-build`，提交 `3e97ae9a0171a596153e5290bb2c97fa5a41fc12`。[Actions 运行 45062307131](https://github.com/ssoftwarepp/IOS-SFP-private-build/actions/runs/45062307131) 成功：App、Rootless/Roothide `.deb` 构建及两次实际包内容校验通过，产物 `IOS-SFP-rootless-deb` 和 `IOS-SFP-roothide-deb` 已上传。验收核对了 worker 的 arm64 Mach-O 可执行头、iOS 平台标记、执行位与四份模型资源摘要。原 `origin` 和当前本地分支的提交历史未改；真机 OCR 尚待执行。
-5. 根据 `D:\codex_data\ajjl\hy\脚本.txt` 最终覆盖的 `FLOW`，实际入口只有 `click_zgd → scan_more`。新增 [横向批量扫描 helper](layout/usr/share/zxtouch/python/zxtouch/batch_scan.py)，组合已有模板匹配、AX 容器定位、分段横扫、按模板索引与容器相对 X 去重、回切、横向查找领取入口和关闭后消失验证。`app_timeout=8` 限制应用回切调用，`scan_timeout=45` 单独限制每批任务扫描和领取入口横扫；调用时使用实际存在的设备端 PNG 路径；MQ 的 `Attachment:` URI 与深层 XPath 不直接兼容，仓库与给定脚本目录均未找到原脚本引用的 `ys_g.png`。
+5. 根据 `D:\codex_data\ajjl\hy\脚本.txt` 最终覆盖的 `FLOW`，实际入口只有 `click_zgd → scan_more`。新增 [横向批量扫描 helper](layout/usr/share/iossfp/python/iossfp/batch_scan.py)，组合已有模板匹配、AX 容器定位、分段横扫、按模板索引与容器相对 X 去重、回切、横向查找领取入口和关闭后消失验证。`app_timeout=8` 限制应用回切调用，`scan_timeout=45` 单独限制每批任务扫描和领取入口横扫；调用时使用实际存在的设备端 PNG 路径；MQ 的 `Attachment:` URI 与深层 XPath 不直接兼容，仓库与给定脚本目录均未找到原脚本引用的 `ys_g.png`。
 
 ## 构建后检查
 

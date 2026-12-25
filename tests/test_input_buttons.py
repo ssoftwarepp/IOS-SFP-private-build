@@ -5,9 +5,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'layout/usr/share/zxtouch/python'))
-from zxtouch import datahandler, kbdtasktypes, tasktypes  # noqa: E402
-from zxtouch.client import zxtouch  # noqa: E402
+sys.path.insert(0, str(ROOT / 'layout/usr/share/iossfp/python'))
+from iossfp import datahandler, kbdtasktypes, tasktypes  # noqa: E402
+from iossfp.client import iossfp  # noqa: E402
 
 
 class FakeSocket:
@@ -26,7 +26,7 @@ class FakeSocket:
 
 
 def phone(replies):
-    client = zxtouch.__new__(zxtouch)
+    client = iossfp.__new__(iossfp)
     client.s = FakeSocket(replies)
     client._recv_buffer = bytearray()
     return client
@@ -46,7 +46,7 @@ class InputButtonTests(unittest.TestCase):
 
     def test_type_text_uses_per_character_reply_and_delay(self):
         client = phone([b'0\r\n0\r\n'])
-        with patch('zxtouch.client.time.sleep') as sleep:
+        with patch('iossfp.client.time.sleep') as sleep:
             self.assertEqual(client.type_text('甲乙', delay_ms=25), (True, ''))
             self.assertEqual(sleep.call_count, 2)
             sleep.assert_called_with(0.025)
@@ -60,13 +60,13 @@ class InputButtonTests(unittest.TestCase):
 
     def test_crlf_types_one_enter_and_unregisters_keyboard_observer(self):
         client = phone([b'0\r\n0\r\n0\r\n'])
-        with patch('zxtouch.client.time.sleep'):
+        with patch('iossfp.client.time.sleep'):
             self.assertEqual(client.type_text('a\r\nb'), (True, ''))
         self.assertEqual(client.s.sent[1], datahandler.format_socket_data(
             tasktypes.TASK_PRESS_KEY, 'enter', 50))
         self.assertEqual(len(client.s.sent), 3)
         keyboard = (ROOT / 'appdelegate/UIKeyboard.xm').read_text(encoding='utf-8')
-        self.assertEqual(keyboard.count('name:@"com.zjx.zxtouch.keyboardcontrol"'), 3)
+        self.assertEqual(keyboard.count('name:@"com.iossfp.keyboardcontrol"'), 3)
 
     def test_special_and_hardware_buttons(self):
         client = phone([b'0\r\n0\r\n0\r\n'])
@@ -90,7 +90,7 @@ class InputButtonTests(unittest.TestCase):
             self.assertIn('#define %s %d' % (name, number), header)
             self.assertEqual(getattr(tasktypes, name), number)
         self.assertIn('initWithBase64EncodedString:', task)
-        self.assertIn('postNotificationName:@"com.zjx.zxtouch.keyboardcontrol"', task)
+        self.assertIn('postNotificationName:@"com.iossfp.keyboardcontrol"', task)
         self.assertIn('IOHIDEventCreateKeyboardEvent(', task)
         self.assertIn('IOHIDEventSystemClientDispatchEvent(client, event)', task)
         self.assertIn('zxSendKeyEvent(hidClient, page, usage.unsignedShortValue, YES)', task)

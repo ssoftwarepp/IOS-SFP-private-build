@@ -9,9 +9,9 @@
 ## 接口
 
 ```python
-from zxtouch.client import zxtouch
+from iossfp.client import iossfp
 
-phone = zxtouch("127.0.0.1")
+phone = iossfp("127.0.0.1")
 try:
     tree = phone.get_element_tree(mode="visible2095", budget_ms=12000, timeout=20)
     print(tree["sourceCounts"])
@@ -32,7 +32,7 @@ finally:
 
 ## 预置阶段与稳定代码
 
-错误域 `ZXTouchAX`。整次失败消息将 `stage`、`errorCode`、`pid`、`axStatus`、`attribute`、`nodeIndex` 放在开头，后跟完整 JSON 诊断。失败还写 SpringBoard 系统日志；Python / HTTP 的原始错误文本保留这些字段。
+错误域 `IOSSFPAX`。整次失败消息将 `stage`、`errorCode`、`pid`、`axStatus`、`attribute`、`nodeIndex` 放在开头，后跟完整 JSON 诊断。失败还写 SpringBoard 系统日志；Python / HTTP 的原始错误文本保留这些字段。
 
 | 代码 | 阶段 | 处理 |
 | --- | --- | --- |

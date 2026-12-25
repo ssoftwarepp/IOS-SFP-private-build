@@ -8,7 +8,7 @@ class SocketResourceCleanupTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = (ROOT / 'pccontrol/SocketServer.xm').read_text(encoding='utf-8')
-        cls.client = (ROOT / 'zxtouch/zxtouch/Socket.m').read_text(encoding='utf-8')
+        cls.client = (ROOT / 'app/iossfp/Socket.m').read_text(encoding='utf-8')
 
     def test_disconnect_drains_replies_before_closing_socket(self):
         source = self.server

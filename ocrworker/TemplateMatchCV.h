@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
-// Runs inside zxtouch-ocr-worker (arm64) using linked libopencv_core + libopencv_imgproc.
+// Runs inside iossfp-ocr-worker (arm64) using linked libopencv_core + libopencv_imgproc.
 // No UIKit/Vision/ONNX dependency.
 @interface ZXTemplateMatchCV : NSObject
 - (NSDictionary *)matchRequest:(NSDictionary *)request

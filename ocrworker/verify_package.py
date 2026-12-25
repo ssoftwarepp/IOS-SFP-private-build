@@ -9,8 +9,8 @@ import tarfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKER = "usr/libexec/zxtouch/zxtouch-ocr-worker"
-MODELS = "usr/share/zxtouch/paddleocr/"
+WORKER = "usr/libexec/iossfp/iossfp-ocr-worker"
+MODELS = "usr/share/iossfp/paddleocr/"
 
 
 def inspect_deb(package, manifest):

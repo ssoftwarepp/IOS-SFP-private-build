@@ -27,7 +27,7 @@
 @end
 
 static NSError *zxProcessError(NSString *message) {
-    return [NSError errorWithDomain:@"ZXTouchApplication" code:1
+    return [NSError errorWithDomain:@"IOS-SFPApplication" code:1
         userInfo:@{NSLocalizedDescriptionKey: message}];
 }
 
@@ -128,7 +128,7 @@ static BOOL zxRequestTermination(NSString *bundleID, NSError **error) {
             NSString *identifier = bundleID;
             int reason = 1;
             BOOL report = NO;
-            NSString *description = @"Terminated via ZXTouch";
+            NSString *description = @"Terminated via IOS-SFP";
             [invocation setArgument:&identifier atIndex:2];
             [invocation setArgument:&reason atIndex:3];
             [invocation setArgument:&report atIndex:4];
@@ -269,7 +269,7 @@ int bringAppForeground(NSString *appIdentifier)
 {
     CFStringRef appBundleName = CFStringCreateWithFormat(NULL, NULL, CFSTR("%@"), appIdentifier);
     //[NSString stringWithFormat:@"%s", eventData];
-    NSLog(@"### com.zjx.springboard: Switch to application: %@", appBundleName);
+    NSLog(@"### com.iossfp.springboard: Switch to application: %@", appBundleName);
     if (!openApp)
         openApp = (int(*)(CFStringRef, Boolean))dlsym(sbServices,"SBSLaunchApplicationWithIdentifier");
 
@@ -292,10 +292,10 @@ id getFrontMostApplication()
         @try{
             SpringBoard *springboard = (SpringBoard*)[%c(SpringBoard) sharedApplication];
             app = [springboard _accessibilityFrontMostApplication];
-            //NSLog(@"com.zjx.springboard: app: %@, id: %@", app, [app displayIdentifier]);
+            //NSLog(@"com.iossfp.springboard: app: %@, id: %@", app, [app displayIdentifier]);
         }
         @catch (NSException *exception) {
-            NSLog(@"com.zjx.springboard: Debug: %@", exception.reason);
+            NSLog(@"com.iossfp.springboard: Debug: %@", exception.reason);
         }
         };
 

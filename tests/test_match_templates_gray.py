@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "zxtouch" / "python"))
+sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "iossfp" / "python"))
 
 from test_ax_elements import framed_response, make_device  # noqa: E402
 
@@ -19,7 +19,7 @@ class MatchTemplatesGrayTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.matcher = (ROOT / "pccontrol" / "MaskedTemplateMatch.mm").read_text(encoding="utf-8")
-        cls.adv = (ROOT / "zxtouch" / "zxtouch" / "AdvancedTools.inc").read_text(encoding="utf-8")
+        cls.adv = (ROOT / "app" / "iossfp" / "AdvancedTools.inc").read_text(encoding="utf-8")
         cls.api_doc = (ROOT / "API_REFERENCE.md").read_text(encoding="utf-8")
 
     def test_default_omits_gray_and_gray_true_sets_payload(self):
@@ -32,8 +32,8 @@ class MatchTemplatesGrayTests(unittest.TestCase):
         }
         dev_default = make_device([framed_response(reply)])
         buf = io.StringIO()
-        with patch.dict(os.environ, {"ZXTOUCH_TRACE_FLOW": "1"}), contextlib.redirect_stdout(buf):
-            res = dev_default.match_templates(["/var/mobile/Library/ZXTouch/templates/btn.png"])
+        with patch.dict(os.environ, {"IOSSFP_TRACE_FLOW": "1"}), contextlib.redirect_stdout(buf):
+            res = dev_default.match_templates(["/var/mobile/Library/IOS-SFP/templates/btn.png"])
         self.assertEqual(res, reply)
         self.assertIn("templates=1 matches=1 gray=0", buf.getvalue())
         sent = dev_default.s.sent[0].decode("ascii")
@@ -44,9 +44,9 @@ class MatchTemplatesGrayTests(unittest.TestCase):
         gray_reply = dict(reply, gray=True)
         dev_gray = make_device([framed_response(gray_reply)])
         buf_gray = io.StringIO()
-        with patch.dict(os.environ, {"ZXTOUCH_TRACE_FLOW": "1"}), contextlib.redirect_stdout(buf_gray):
+        with patch.dict(os.environ, {"IOSSFP_TRACE_FLOW": "1"}), contextlib.redirect_stdout(buf_gray):
             res_gray = dev_gray.match_templates(
-                ["/var/mobile/Library/ZXTouch/templates/btn.png"],
+                ["/var/mobile/Library/IOS-SFP/templates/btn.png"],
                 region=(0, 0, 400, 400),
                 threshold=0.9,
                 gray=True,
@@ -65,7 +65,7 @@ class MatchTemplatesGrayTests(unittest.TestCase):
         for bad in (1, 0, "true", "false", None, [True]):
             with self.subTest(bad=bad):
                 with self.assertRaisesRegex(ValueError, "gray"):
-                    device.match_templates(["/var/mobile/Library/ZXTouch/templates/btn.png"], gray=bad)
+                    device.match_templates(["/var/mobile/Library/IOS-SFP/templates/btn.png"], gray=bad)
         self.assertEqual(device.s.sent, [])
 
     def test_native_grayscale_and_alpha_mask_contracts(self):

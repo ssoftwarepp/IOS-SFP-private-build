@@ -52,7 +52,7 @@
         if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"]) {
             [[NSDistributedNotificationCenter defaultCenter]
                 addObserver:self selector:@selector(handleKeyboardNotification:)
-                name:@"com.zjx.zxtouch.keyboardcontrol" object:nil];
+                name:@"com.iossfp.keyboardcontrol" object:nil];
         }
 		return %orig;
     }
@@ -61,20 +61,20 @@
         if (![NSBundle.mainBundle.bundleIdentifier isEqualToString:@"com.apple.springboard"]) {
             [[NSDistributedNotificationCenter defaultCenter]
                 addObserver:self selector:@selector(handleKeyboardNotification:)
-                name:@"com.zjx.zxtouch.keyboardcontrol" object:nil];
+                name:@"com.iossfp.keyboardcontrol" object:nil];
         }
 		return %orig;
 	}
 
 	- (void)dealloc {
-        [[NSDistributedNotificationCenter defaultCenter] removeObserver:self name:@"com.zjx.zxtouch.keyboardcontrol" object:nil];
-		//NSLog(@"com.zjx.appdelegate: UIKeyboardImpl instance deallocated");
+        [[NSDistributedNotificationCenter defaultCenter] removeObserver:self name:@"com.iossfp.keyboardcontrol" object:nil];
+		//NSLog(@"com.iossfp.appdelegate: UIKeyboardImpl instance deallocated");
 		return %orig;
 	}
 
     %new
 	- (void)handleKeyboardNotification:(NSNotification *)notification {
-		//NSLog(@"com.zjx.appdelegate: keyboard related notification received. %@", notification);
+		//NSLog(@"com.iossfp.appdelegate: keyboard related notification received. %@", notification);
 		NSDictionary *data = (NSDictionary*)notification.userInfo;
 
         int taskId = [data[@"task_id"] intValue];

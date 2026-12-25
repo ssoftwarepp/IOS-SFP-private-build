@@ -10,36 +10,33 @@ fi
 # sudoers.d is writable on rootless; /etc/sudoers is not
 SUDOERS_D="/var/jb/etc/sudoers.d"
 if [ -d "$SUDOERS_D" ]; then
-    echo "mobile ALL=(root) NOPASSWD:/var/jb/usr/bin/zxtouchb" > "$SUDOERS_D/zxtouch"
-    chmod 440 "$SUDOERS_D/zxtouch"
+    echo "mobile ALL=(root) NOPASSWD:/var/jb/usr/bin/iossfpb" > "$SUDOERS_D/iossfp"
+    chmod 440 "$SUDOERS_D/iossfp"
 fi
 
 # Create required app directories
-mkdir -p /var/mobile/Library/ZXTouch/scripts/recording/
-mkdir -p /var/mobile/Library/ZXTouch/scripts/examples/
-mkdir -p /var/mobile/Library/ZXTouch/config/tweak/
-mkdir -p /var/mobile/Library/ZXTouch/coreutils/ScriptRuntime/
+mkdir -p /var/mobile/Library/IOS-SFP/scripts/recording/
+mkdir -p /var/mobile/Library/IOS-SFP/scripts/examples/
+mkdir -p /var/mobile/Library/IOS-SFP/config/tweak/
+mkdir -p /var/mobile/Library/IOS-SFP/coreutils/ScriptRuntime/
 mkdir -p /var/jb/usr/bin /var/jb/bin
 
 # Existing user scripts are left untouched; new installs start with an empty library.
 
-REGISTRY=/var/mobile/Library/ZXTouch/config/tweak/script_registry.plist
-if [ -f /var/jb/usr/share/zxtouch/script-registry.plist ]; then
-    cp -f /var/jb/usr/share/zxtouch/script-registry.plist "$REGISTRY"
+REGISTRY=/var/mobile/Library/IOS-SFP/config/tweak/script_registry.plist
+if [ -f /var/jb/usr/share/iossfp/script-registry.plist ]; then
+    cp -f /var/jb/usr/share/iossfp/script-registry.plist "$REGISTRY"
 fi
 
-ADD_DATETIME=/var/mobile/Library/ZXTouch/coreutils/ScriptRuntime/add_datetime.sh
-if [ -f /var/jb/usr/share/zxtouch/add_datetime.sh ]; then
-    cp -f /var/jb/usr/share/zxtouch/add_datetime.sh "$ADD_DATETIME"
+ADD_DATETIME=/var/mobile/Library/IOS-SFP/coreutils/ScriptRuntime/add_datetime.sh
+if [ -f /var/jb/usr/share/iossfp/add_datetime.sh ]; then
+    cp -f /var/jb/usr/share/iossfp/add_datetime.sh "$ADD_DATETIME"
     chmod 755 "$ADD_DATETIME"
 fi
 
-chown -R mobile:mobile /var/mobile/Library/ZXTouch
+chown -R mobile:mobile /var/mobile/Library/IOS-SFP
 
-# Point /var/jb/usr/bin/python3 at the newest working Procursus Python we can
-# find. We no longer ship a bundled Python 3.7 runtime — its libpython dylib
-# lives under /usr/lib on stock iOS which doesn't exist on rootless, so it aborts
-# at dyld load. Users must install python3 from Sileo (Procursus).
+# Point /var/jb/usr/bin/python3 at the newest working Procursus Python we can find.
 FOUND_PY=""
 for PYBIN in \
     /var/jb/usr/bin/python3.12 \
@@ -57,24 +54,24 @@ for PYBIN in \
     fi
 done
 if [ -z "$FOUND_PY" ]; then
-    echo "ZXTouch: warning — no working python3 found. Install one from Sileo (Procursus 'python3' package) before running .py scripts." >&2
+    echo "IOS-SFP: warning — no working python3 found. Install one from Sileo (Procursus 'python3' package) before running .py scripts." >&2
 fi
 
-# Install zxtouch Python module into every installed Python's site/dist-packages
-SRC=/var/jb/usr/share/zxtouch/python/zxtouch
+# Install iossfp Python module into every installed Python's site/dist-packages
+SRC=/var/jb/usr/share/iossfp/python/iossfp
 if [ -d "$SRC" ]; then
     for SP in /var/jb/usr/lib/python3*/site-packages /var/jb/usr/lib/python3*/dist-packages /var/jb/usr/lib/python3/dist-packages; do
         if [ -d "$SP" ]; then
-            rm -rf "$SP/zxtouch"
+            rm -rf "$SP/iossfp"
             cp -R "$SRC" "$SP/" 2>/dev/null || true
         fi
     done
 fi
 
 # Strip expired dev provisioning profile and re-sign with ldid
-APP=/var/jb/Applications/zxtouch.app
+APP=/var/jb/Applications/iossfp.app
 rm -f "$APP/embedded.mobileprovision"
-cat > /tmp/zxtouch-ent.plist << 'EOF'
+cat > /tmp/iossfp-ent.plist << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -85,24 +82,24 @@ cat > /tmp/zxtouch-ent.plist << 'EOF'
     <key>com.apple.private.security.no-sandbox</key><true/>
     <key>com.apple.private.security.storage.AppBundles</key><true/>
     <key>com.apple.private.security.storage.AppDataContainers</key><true/>
-    <key>application-identifier</key><string>com.zjx.zxtouch</string>
+    <key>application-identifier</key><string>com.iossfp.app</string>
 </dict>
 </plist>
 EOF
 if [ -x /var/jb/usr/bin/ldid ]; then
-    /var/jb/usr/bin/ldid -S/tmp/zxtouch-ent.plist "$APP/zxtouch"
+    /var/jb/usr/bin/ldid -S/tmp/iossfp-ent.plist "$APP/iossfp"
 fi
 
-# zxtouch-runner. On iOS 18 SpringBoard is not allowed to start processes, so
+# iossfp-runner. On iOS 18 SpringBoard is not allowed to start processes, so
 # scripts are handed to this daemon instead. It runs as mobile, so scripts keep
 # exactly the permissions they had when SpringBoard started them.
-RUNNER=/var/jb/usr/libexec/zxtouch-runner
+RUNNER=/var/jb/usr/libexec/iossfp-runner
 RUNNER_DIR=/var/jb/Library/LaunchDaemons
-RUNNER_PLIST="$RUNNER_DIR/com.zjx.zxtouch.runner.plist"
+RUNNER_PLIST="$RUNNER_DIR/com.iossfp.runner.plist"
 LAUNCHCTL=/var/jb/usr/bin/launchctl
 [ -x "$LAUNCHCTL" ] || LAUNCHCTL=launchctl
 if [ -x "$RUNNER" ]; then
-    cat > /tmp/zxtouch-runner-ent.plist << 'EOF'
+    cat > /tmp/iossfp-runner-ent.plist << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -115,7 +112,7 @@ if [ -x "$RUNNER" ]; then
 </plist>
 EOF
     if [ -x /var/jb/usr/bin/ldid ]; then
-        /var/jb/usr/bin/ldid -S/tmp/zxtouch-runner-ent.plist "$RUNNER" 2>/dev/null || true
+        /var/jb/usr/bin/ldid -S/tmp/iossfp-runner-ent.plist "$RUNNER" 2>/dev/null || true
     fi
     mkdir -p "$RUNNER_DIR"
     cat > "$RUNNER_PLIST" << EOF
@@ -124,7 +121,7 @@ EOF
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.zjx.zxtouch.runner</string>
+    <string>com.iossfp.runner</string>
     <key>ProgramArguments</key>
     <array>
         <string>$RUNNER</string>
@@ -162,7 +159,5 @@ EOF
     "$LAUNCHCTL" load -w "$RUNNER_PLIST" 2>/dev/null || true
 fi
 
-# Never restart SpringBoard from a maintainer script. Package managers run this
-# inside the dpkg transaction, so a restart can kill their helper before dpkg
-# records the package as configured. Sileo can offer a respring after dpkg exits.
+# Never restart SpringBoard from a maintainer script.
 exit 0

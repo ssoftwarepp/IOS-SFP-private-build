@@ -6,7 +6,7 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "zxtouch" / "python"))
+sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "iossfp" / "python"))
 
 from test_ax_elements import make_device  # noqa: E402
 
@@ -46,7 +46,7 @@ class AXGovernanceV12Tests(unittest.TestCase):
         self.assertIn('circleView.isAccessibilityElement = NO;', self.player)
 
     def test_g4_client_preserves_empty_tree_contract_and_exposes_ax_error(self):
-        raw_detail = "ZXTouchAX: 3: AX application pid=77405 returned no child elements (pidSource=frontmost, axEnabled=1, 3015=-25215/0)"
+        raw_detail = "IOSSFPAX: 3: AX application pid=77405 returned no child elements (pidSource=frontmost, axEnabled=1, 3015=-25215/0)"
         device = make_device([("-1;;" + raw_detail + "\r\n").encode("utf-8")])
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):

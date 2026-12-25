@@ -41,9 +41,11 @@
 #define TASK_PRESS_KEY 48
 #define TASK_PADDLE_OCR 49
 #define TASK_CLOUD_SYNC 50
+#define TASK_DEVICE_CONTROL 51
+#define TASK_SHOW_UI 52
 
 
-// Used only by zxtouch-runner on its own connection. See Runner.h.
+// Used only by iossfp-runner on its own connection. See Runner.h.
 #define TASK_RUNNER_REGISTER 40
 #define TASK_RUNNER_EVENT 41
 

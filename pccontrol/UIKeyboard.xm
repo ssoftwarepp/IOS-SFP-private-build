@@ -11,7 +11,7 @@ NSString* inputTextFromRawData(UInt8 *eventData, NSError **error)
 
     if ([data count] < 1)
     {
-        *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Keyboard related event length error. You have to specify the task id.\r\n"}];
+        *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Keyboard related event length error. You have to specify the task id.\r\n"}];
         return nil;
     }
 
@@ -26,7 +26,7 @@ NSString* inputTextFromRawData(UInt8 *eventData, NSError **error)
     {
         if ([data count] < 2)
         {
-            *error = [NSError errorWithDomain:@"com.zjx.zxtouchsp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Keyboard related event error. You have to specify the content you want to paste to clipboard.\r\n"}];
+            *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Keyboard related event error. You have to specify the content you want to paste to clipboard.\r\n"}];
             return nil;
         }
         [UIPasteboard generalPasteboard].string = data[1];
@@ -37,7 +37,7 @@ NSString* inputTextFromRawData(UInt8 *eventData, NSError **error)
     // deliverImmediately:NO (async) — avoids the SpringBoard crash from synchronous delivery.
     NSString *taskContent = ([data count] >= 2) ? data[1] : @"";
     [[NSDistributedNotificationCenter defaultCenter]
-        postNotificationName:@"com.zjx.zxtouch.keyboardcontrol"
+        postNotificationName:@"com.iossfp.keyboardcontrol"
         object:nil
         userInfo:@{@"task_id": data[0], @"task_content": taskContent}
         deliverImmediately:NO];

@@ -12,7 +12,7 @@ class DashboardStatusSnapshotTests(unittest.TestCase):
         cls.header = (ROOT / 'pccontrol/DeviceInfo.h').read_text(encoding='utf-8')
         cls.task = (ROOT / 'pccontrol/Task.xm').read_text(encoding='utf-8')
         cls.server = (ROOT / 'pccontrol/SocketServer.xm').read_text(encoding='utf-8')
-        cls.dashboard = (ROOT / 'zxtouch/zxtouch/RemoteDashboardServer.m').read_text(encoding='utf-8')
+        cls.dashboard = (ROOT / 'app/iossfp/RemoteDashboardServer.m').read_text(encoding='utf-8')
 
     def test_unique_subcommand_preserves_legacy_device_commands(self):
         self.assertIn('#define DEVICE_INFO_TASK_GET_DASHBOARD_SNAPSHOT 33', self.header)

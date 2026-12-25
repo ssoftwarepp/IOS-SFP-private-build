@@ -634,7 +634,7 @@ NSData *zxCopyAccessibilityTreeWithExtras(NSTimeInterval budget, ZXAXAttributeSc
     double startedAt = zxAXQueueMonotonicSeconds();
     double totalMainQueueWait = 0.0;
     if (!isfinite(budget) || budget < 0.1 || budget > 30.0) {
-        if (error) *error = [NSError errorWithDomain:@"ZXTouchAX" code:6
+        if (error) *error = [NSError errorWithDomain:@"IOSSFPAX" code:6
                                             userInfo:@{NSLocalizedDescriptionKey: @"AX budget must be 100 to 30000 milliseconds"}];
         return nil;
     }
@@ -695,7 +695,7 @@ NSData *zxCopyAccessibilityTreeWithExtras(NSTimeInterval budget, ZXAXAttributeSc
     if (clientClosed()) return nil;
     ZXCreateApplication create = zxCreateApplication;
     if (pid <= 0 || !create || !zxCopyAttribute) {
-        if (error) *error = [NSError errorWithDomain:@"ZXTouchAX" code:1
+        if (error) *error = [NSError errorWithDomain:@"IOSSFPAX" code:1
                                             userInfo:@{NSLocalizedDescriptionKey: @"AX runtime or foreground PID unavailable"}];
         return nil;
     }
@@ -791,7 +791,7 @@ NSData *zxCopyAccessibilityTreeWithExtras(NSTimeInterval budget, ZXAXAttributeSc
         if (attempt + 1 < maxAttempts && ![NSThread isMainThread]) usleep(delays[attempt < 3 ? attempt : 2]);
     }
     if (count <= 1 && !filterMatched) {
-        if (error) *error = [NSError errorWithDomain:@"ZXTouchAX"
+        if (error) *error = [NSError errorWithDomain:@"IOSSFPAX"
                                                 code:[failure isEqualToString:@"AX application element unavailable"] ? 2 : 3
                                             userInfo:@{NSLocalizedDescriptionKey: failure ?: @"AX candidates empty"}];
         return nil;
@@ -815,7 +815,7 @@ NSData *zxCopyAccessibilityTreeWithExtras(NSTimeInterval budget, ZXAXAttributeSc
     } @catch (NSException *exception) {
         zxAppendRuntimeLog([NSString stringWithFormat:@"IOS-SFP task=32 jsonSerialize exception=%@ reason=%@",
                             exception.name, exception.reason]);
-        if (error) *error = [NSError errorWithDomain:@"ZXTouchAX" code:4
+        if (error) *error = [NSError errorWithDomain:@"IOSSFPAX" code:4
                                             userInfo:@{NSLocalizedDescriptionKey: exception.reason ?: @"AX JSON serialization exception"}];
         return nil;
     }

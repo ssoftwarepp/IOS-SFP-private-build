@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-EXAMPLE = ROOT / 'layout/usr/share/zxtouch/examples/Settings Form.bdl'
+EXAMPLE = ROOT / 'layout/usr/share/iossfp/examples/Settings Form.bdl'
 
 
 class ScriptSettingsTests(unittest.TestCase):
@@ -33,7 +33,7 @@ class ScriptSettingsTests(unittest.TestCase):
     def test_settings_button_and_socket_task(self):
         task_h = (ROOT / 'pccontrol/Task.h').read_text(encoding='utf-8')
         task = (ROOT / 'pccontrol/Task.xm').read_text(encoding='utf-8')
-        menu = (ROOT / 'zxtouch/zxtouch/ScriptManagement/MoreOptionsPopOverTableViewController.m').read_text(encoding='utf-8')
+        menu = (ROOT / 'app/iossfp/ScriptManagement/MoreOptionsPopOverTableViewController.m').read_text(encoding='utf-8')
         panel = (ROOT / 'pccontrol/Popup.xm').read_text(encoding='utf-8')
         self.assertIn('#define TASK_SHOW_SCRIPT_SETTINGS 36', task_h)
         self.assertIn('taskType == TASK_SHOW_SCRIPT_SETTINGS', task)

@@ -1,0 +1,823 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>IOS-SFP UI</title>
+<style>
+:root {
+  --bg: #f2f2f7; --card: #ffffff; --text: #1c1c1e; --sub: #6e6e73;
+  --sep: rgba(60,60,67,0.16); --tint: #007aff; --danger: #ff3b30; --ok: #34c759;
+  --input-bg: #f5f5f7;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #000000; --card: #1c1c1e; --text: #f2f2f7; --sub: #98989d;
+    --sep: rgba(84,84,88,0.45); --tint: #0a84ff; --danger: #ff453a; --ok: #30d158;
+    --input-bg: #2c2c2e;
+  }
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+body {
+  margin: 0; padding: 12px 14px 48px; background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif;
+  font-size: 15px; line-height: 1.4;
+}
+.header { padding: 4px 4px 10px; }
+.header h1 { margin: 0; font-size: 20px; font-weight: 700; }
+.header .sub { margin-top: 4px; font-size: 13px; color: var(--sub); }
+.group { margin-bottom: 18px; }
+.group-title { font-size: 13px; color: var(--sub); padding: 0 12px 6px; font-weight: 600; }
+.group-footer { font-size: 12px; color: var(--sub); padding: 6px 12px 0; }
+.card { background: var(--card); border-radius: 12px; overflow: hidden; }
+.row { padding: 12px 14px; border-bottom: 0.5px solid var(--sep); }
+.row:last-child { border-bottom: none; }
+.row-inline { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.row-label { font-weight: 500; }
+.row-desc { font-size: 12px; color: var(--sub); margin-top: 3px; }
+.row-val { font-size: 14px; color: var(--sub); text-align: right; word-break: break-all; }
+.err { font-size: 12px; color: var(--danger); margin-top: 4px; display: none; }
+.row.invalid .err { display: block; }
+input[type="text"], input[type="password"], input[type="number"], input[type="date"], input[type="time"], input[type="datetime-local"], select, textarea {
+  width: 100%; margin-top: 6px; padding: 9px 11px; border-radius: 8px;
+  border: 1px solid var(--sep); background: var(--input-bg); color: var(--text);
+  font-size: 15px; font-family: inherit;
+}
+textarea { resize: vertical; min-height: 76px; }
+.switch { position: relative; width: 51px; height: 31px; flex-shrink: 0; }
+.switch input { opacity: 0; width: 0; height: 0; }
+.switch .track {
+  position: absolute; inset: 0; border-radius: 31px; background: rgba(120,120,128,0.32);
+  transition: background 0.18s;
+}
+.switch .track:before {
+  content: ""; position: absolute; width: 27px; height: 27px; left: 2px; top: 2px;
+  border-radius: 50%; background: #fff; box-shadow: 0 2px 4px rgba(0,0,0,0.2);
+  transition: transform 0.18s;
+}
+.switch input:checked + .track { background: var(--ok); }
+.switch input:checked + .track:before { transform: translateX(20px); }
+.seg { display: flex; margin-top: 8px; background: var(--input-bg); padding: 2px; border-radius: 9px; gap: 2px; }
+.seg button {
+  flex: 1; border: none; background: transparent; color: var(--text); padding: 7px 6px;
+  border-radius: 7px; font-size: 14px; font-weight: 500;
+}
+.seg button.active { background: var(--card); color: var(--tint); box-shadow: 0 1px 3px rgba(0,0,0,0.14); }
+.opt-list { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
+.opt-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: 8px; background: var(--input-bg);
+}
+.opt-item label { display: flex; align-items: center; gap: 8px; flex: 1; cursor: pointer; }
+.mini-btns { display: flex; gap: 4px; }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  border: none; border-radius: 9px; padding: 9px 14px; font-size: 14px; font-weight: 600;
+  background: var(--input-bg); color: var(--tint); cursor: pointer;
+}
+.btn-full { width: 100%; }
+.btn-primary { background: var(--tint); color: #fff; }
+.btn-danger { background: rgba(255,59,48,0.14); color: var(--danger); }
+.btn-sm { padding: 5px 9px; font-size: 13px; border-radius: 7px; }
+.stepper { display: inline-flex; align-items: center; gap: 8px; }
+.stepper span { min-width: 48px; text-align: center; font-weight: 600; }
+.slider-wrap { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+.slider-wrap input[type="range"] { flex: 1; }
+.swatch { display: inline-block; width: 18px; height: 18px; border-radius: 4px; border: 1px solid var(--sep); vertical-align: middle; margin-right: 6px; }
+.preview-img { width: 100%; max-height: 260px; object-fit: contain; border-radius: 8px; margin-top: 6px; background: #111; }
+.toast {
+  position: fixed; left: 50%; bottom: 26px; transform: translateX(-50%);
+  background: rgba(28,28,30,0.92); color: #fff; padding: 9px 16px; border-radius: 18px;
+  font-size: 13px; z-index: 9999; opacity: 0; pointer-events: none; transition: opacity 0.2s;
+}
+.toast.show { opacity: 1; }
+.modal {
+  position: fixed; inset: 0; background: var(--bg); z-index: 1000;
+  display: none; flex-direction: column;
+}
+.modal.open { display: flex; }
+.modal-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 10px 14px; background: var(--card); border-bottom: 0.5px solid var(--sep);
+}
+.modal-body { flex: 1; overflow: auto; padding: 12px; }
+.canvas-wrap { position: relative; display: flex; justify-content: center; align-items: flex-start; touch-action: none; }
+.canvas-wrap canvas { max-width: 100%; height: auto; border-radius: 8px; border: 1px solid var(--sep); touch-action: none; }
+.hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<div id="toast" class="toast"></div>
+<div id="modal" class="modal">
+  <div class="modal-bar">
+    <button class="btn btn-sm" id="modal-cancel">取消</button>
+    <strong id="modal-title">选择</strong>
+    <button class="btn btn-sm btn-primary" id="modal-ok">确定</button>
+  </div>
+  <div class="modal-body" id="modal-body"></div>
+</div>
+<script>
+(function () {
+  var schema = null;
+  var values = {};
+  var fieldRefs = {};
+  var groupRefs = [];
+  var itemRefs = [];
+  var toastTimer = null;
+
+  function showToast(msg) {
+    var el = document.getElementById('toast');
+    el.textContent = String(msg || '');
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.classList.remove('show'); }, 2200);
+  }
+
+  function bridgeCall(method, params) {
+    if (window.iosSfpBridge && typeof window.iosSfpBridge.call === 'function') {
+      return window.iosSfpBridge.call(method, params || {});
+    }
+    return Promise.reject(new Error('原生桥接不可用'));
+  }
+
+  function normOptions(opts) {
+    return (opts || []).map(function (o) {
+      if (o && typeof o === 'object') {
+        return { label: o.label != null ? String(o.label) : String(o.value), value: o.value };
+      }
+      return { label: String(o), value: o };
+    });
+  }
+
+  function checkCondition(cond) {
+    if (!cond || typeof cond !== 'object' || !cond.key) return true;
+    var cur = values[cond.key];
+    if ('equals' in cond) return cur === cond.equals;
+    if ('notEquals' in cond) return cur !== cond.notEquals;
+    if (Array.isArray(cond.in)) return cond.in.indexOf(cur) >= 0;
+    return Boolean(cur);
+  }
+
+  function updateVisibility() {
+    groupRefs.forEach(function (g) {
+      g.el.classList.toggle('hidden', !checkCondition(g.showWhen));
+    });
+    itemRefs.forEach(function (it) {
+      it.el.classList.toggle('hidden', !checkCondition(it.showWhen));
+    });
+  }
+
+  function setValue(key, val) {
+    values[key] = val;
+    updateVisibility();
+  }
+
+  function openModal(title, renderFn, onConfirm) {
+    var modal = document.getElementById('modal');
+    var body = document.getElementById('modal-body');
+    var okBtn = document.getElementById('modal-ok');
+    var cancelBtn = document.getElementById('modal-cancel');
+    document.getElementById('modal-title').textContent = title || '选择';
+    body.innerHTML = '';
+    okBtn.style.display = onConfirm ? '' : 'none';
+    modal.classList.add('open');
+    var getResult = renderFn(body, close);
+    function close() { modal.classList.remove('open'); body.innerHTML = ''; }
+    cancelBtn.onclick = close;
+    okBtn.onclick = function () {
+      if (onConfirm) onConfirm(typeof getResult === 'function' ? getResult() : null);
+      close();
+    };
+  }
+
+  function openAppPicker(item, curVal, onPick) {
+    openModal(item.label || '选择应用', function (body, close) {
+      var search = document.createElement('input');
+      search.type = 'text';
+      search.placeholder = '搜索应用名或 Bundle ID...';
+      body.appendChild(search);
+      var listEl = document.createElement('div');
+      listEl.className = 'opt-list';
+      listEl.innerHTML = '<div class="row-desc">正在读取手机已安装应用...</div>';
+      body.appendChild(listEl);
+      var selected = item.multiple
+        ? (Array.isArray(curVal) ? curVal.slice() : [])
+        : (curVal ? [String(curVal)] : []);
+      var allApps = [];
+      function draw() {
+        var q = search.value.trim().toLowerCase();
+        listEl.innerHTML = '';
+        var filtered = allApps.filter(function (a) {
+          var s = ((a.name || '') + ' ' + (a.bundle_id || a.bundleID || '')).toLowerCase();
+          return !q || s.indexOf(q) >= 0;
+        });
+        if (!filtered.length) {
+          listEl.innerHTML = '<div class="row-desc">没有匹配的应用</div>';
+          return;
+        }
+        filtered.forEach(function (a) {
+          var bid = a.bundle_id || a.bundleID || a.id || '';
+          var name = a.name || bid;
+          var row = document.createElement('div');
+          row.className = 'opt-item';
+          var checked = selected.indexOf(bid) >= 0;
+          row.innerHTML = '<label><input type="' + (item.multiple ? 'checkbox' : 'radio') + '" ' +
+            (checked ? 'checked' : '') + '><div><div>' + escapeHtml(name) +
+            '</div><div class="row-desc">' + escapeHtml(bid) + '</div></div></label>';
+          row.querySelector('input').onchange = function (e) {
+            if (item.multiple) {
+              if (e.target.checked) { if (selected.indexOf(bid) < 0) selected.push(bid); }
+              else selected = selected.filter(function (x) { return x !== bid; });
+            } else {
+              selected = [bid];
+              onPick(bid);
+              close();
+            }
+          };
+          listEl.appendChild(row);
+        });
+      }
+      search.oninput = draw;
+      bridgeCall('list_apps', {}).then(function (res) {
+        allApps = (res && Array.isArray(res.apps)) ? res.apps : [];
+        draw();
+      }).catch(function (err) {
+        listEl.innerHTML = '<div class="row-desc" style="color:var(--danger)">读取失败：' + escapeHtml(err.message || err) + '</div>';
+      });
+      return function () { return item.multiple ? selected : (selected[0] || ''); };
+    }, item.multiple ? onPick : null);
+  }
+
+  function openVpnPicker(item, curVal, onPick) {
+    openModal(item.label || '选择系统 VPN', function (body, close) {
+      var listEl = document.createElement('div');
+      listEl.className = 'opt-list';
+      listEl.innerHTML = '<div class="row-desc">正在读取系统 VPN 配置...</div>';
+      body.appendChild(listEl);
+      bridgeCall('list_vpns', {}).then(function (res) {
+        var vpns = (res && Array.isArray(res.vpns)) ? res.vpns : [];
+        listEl.innerHTML = '';
+        if (!vpns.length) {
+          listEl.innerHTML = '<div class="row-desc">未检测到系统 VPN 配置</div>';
+          return;
+        }
+        vpns.forEach(function (v) {
+          var name = v.name || v.service_id || '';
+          var row = document.createElement('div');
+          row.className = 'opt-item';
+          row.innerHTML = '<label><input type="radio" ' + (curVal === name ? 'checked' : '') + '><div><div>' +
+            escapeHtml(name) + (v.connected ? ' (已连接)' : '') + '</div><div class="row-desc">' +
+            escapeHtml(v.service_id || '') + '</div></div></label>';
+          row.querySelector('input').onchange = function () { onPick(name); close(); };
+          listEl.appendChild(row);
+        });
+      }).catch(function (err) {
+        listEl.innerHTML = '<div class="row-desc" style="color:var(--danger)">读取失败：' + escapeHtml(err.message || err) + '</div>';
+      });
+    }, null);
+  }
+
+  function openScreenCanvasPicker(mode, item, curVal, onPick) {
+    var title = mode === 'rect' ? (item.label || '框选区域') : (item.label || '屏幕取点取色');
+    var picked = curVal;
+    openModal(title, function (body) {
+      var info = document.createElement('div');
+      info.className = 'row-desc';
+      info.style.marginBottom = '8px';
+      info.textContent = '正在隐藏弹窗并截取底层屏幕...';
+      body.appendChild(info);
+      var wrap = document.createElement('div');
+      wrap.className = 'canvas-wrap';
+      var canvas = document.createElement('canvas');
+      wrap.appendChild(canvas);
+      body.appendChild(wrap);
+      var img = new Image();
+      var physW = 750, physH = 1334;
+      var dragging = false, sx = 0, sy = 0, ex = 0, ey = 0;
+
+      function toPhys(evt) {
+        var rect = canvas.getBoundingClientRect();
+        var t = (evt.touches && evt.touches[0]) || (evt.changedTouches && evt.changedTouches[0]) || evt;
+        var rx = Math.max(0, Math.min(1, (t.clientX - rect.left) / rect.width));
+        var ry = Math.max(0, Math.min(1, (t.clientY - rect.top) / rect.height));
+        return [Math.round(rx * physW), Math.round(ry * physH)];
+      }
+      function redraw() {
+        var ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        if (mode === 'rect' && Array.isArray(picked) && picked.length === 4) {
+          var scaleX = canvas.width / physW, scaleY = canvas.height / physH;
+          ctx.strokeStyle = '#ff3b30'; ctx.lineWidth = 3;
+          ctx.strokeRect(picked[0] * scaleX, picked[1] * scaleY, (picked[2] - picked[0]) * scaleX, (picked[3] - picked[1]) * scaleY);
+        } else if (mode === 'poscolor' && picked && typeof picked.x === 'number') {
+          var cx = picked.x * canvas.width / physW, cy = picked.y * canvas.height / physH;
+          ctx.strokeStyle = '#ff3b30'; ctx.lineWidth = 3;
+          ctx.beginPath(); ctx.arc(cx, cy, 14, 0, Math.PI * 2); ctx.stroke();
+        }
+      }
+      function sampleColor(px, py) {
+        var ctx = canvas.getContext('2d');
+        var cx = Math.max(0, Math.min(canvas.width - 1, Math.round(px * canvas.width / physW)));
+        var cy = Math.max(0, Math.min(canvas.height - 1, Math.round(py * canvas.height / physH)));
+        var d = ctx.getImageData(cx, cy, 1, 1).data;
+        var hex = '#' + [d[0], d[1], d[2]].map(function (v) { return ('0' + v.toString(16)).slice(-2); }).join('').toUpperCase();
+        return { x: px, y: py, rgb: [d[0], d[1], d[2]], hex: hex };
+      }
+      canvas.addEventListener('pointerdown', function (e) {
+        e.preventDefault();
+        var pt = toPhys(e);
+        if (mode === 'rect') {
+          dragging = true; sx = ex = pt[0]; sy = ey = pt[1];
+          picked = [sx, sy, ex, ey];
+        } else {
+          redraw();
+          picked = sampleColor(pt[0], pt[1]);
+          info.innerHTML = '<span class="swatch" style="background:' + picked.hex + '"></span>物理坐标: (' +
+            picked.x + ', ' + picked.y + ')  颜色: ' + picked.hex + ' RGB(' + picked.rgb.join(',') + ')';
+        }
+        redraw();
+      });
+      canvas.addEventListener('pointermove', function (e) {
+        if (!dragging || mode !== 'rect') return;
+        e.preventDefault();
+        var pt = toPhys(e);
+        ex = pt[0]; ey = pt[1];
+        picked = [Math.min(sx, ex), Math.min(sy, ey), Math.max(sx, ex), Math.max(sy, ey)];
+        info.textContent = '已框选物理区域: [' + picked.join(', ') + ']';
+        redraw();
+      });
+      canvas.addEventListener('pointerup', function () { dragging = false; });
+
+      bridgeCall('screenshot', {}).then(function (res) {
+        if (!res || !res.data) throw new Error((res && res.error) || '截屏失败');
+        physW = res.width || 750; physH = res.height || 1334;
+        img.onload = function () {
+          canvas.width = img.naturalWidth || physW;
+          canvas.height = img.naturalHeight || physH;
+          info.textContent = mode === 'rect'
+            ? ('在下方画面拖出矩形框（物理分辨率 ' + physW + 'x' + physH + '）')
+            : ('点击下方画面取点取色（物理分辨率 ' + physW + 'x' + physH + '）');
+          redraw();
+        };
+        img.src = 'data:' + (res.mime || 'image/jpeg') + ';base64,' + res.data;
+      }).catch(function (err) {
+        info.style.color = 'var(--danger)';
+        info.textContent = '截屏失败：' + (err.message || err);
+      });
+      return function () { return picked; };
+    }, onPick);
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c];
+    });
+  }
+
+  function renderItem(item) {
+    var type = (item.type || 'text').toLowerCase();
+    var key = item.key;
+    if (key && !(key in values) && 'default' in item) {
+      values[key] = JSON.parse(JSON.stringify(item.default));
+    }
+    var row = document.createElement('div');
+    row.className = 'row';
+    if (item.showWhen) itemRefs.push({ el: row, showWhen: item.showWhen });
+
+    function makeErr(msg) {
+      var e = document.createElement('div');
+      e.className = 'err';
+      e.textContent = msg || '请填写有效内容';
+      return e;
+    }
+
+    if (type === 'switch') {
+      row.classList.add('row-inline');
+      var left = document.createElement('div');
+      left.innerHTML = '<div class="row-label">' + escapeHtml(item.label || key) + '</div>' +
+        (item.desc ? '<div class="row-desc">' + escapeHtml(item.desc) + '</div>' : '');
+      var sw = document.createElement('label');
+      sw.className = 'switch';
+      var inp = document.createElement('input');
+      inp.type = 'checkbox';
+      inp.checked = Boolean(values[key]);
+      inp.onchange = function () { setValue(key, inp.checked); };
+      var tr = document.createElement('span'); tr.className = 'track';
+      sw.appendChild(inp); sw.appendChild(tr);
+      row.appendChild(left); row.appendChild(sw);
+      if (key) values[key] = inp.checked;
+      fieldRefs[key] = { row: row, item: item, refresh: function () { inp.checked = Boolean(values[key]); } };
+      return row;
+    }
+
+    if (type === 'static' || type === 'titlevalue') {
+      if (type === 'titlevalue') {
+        row.classList.add('row-inline');
+        row.innerHTML = '<div class="row-label">' + escapeHtml(item.label || '') + '</div>' +
+          '<div class="row-val">' + escapeHtml(item.value != null ? item.value : (item.text || '')) + '</div>';
+      } else {
+        row.innerHTML = (item.label ? '<div class="row-label">' + escapeHtml(item.label) + '</div>' : '') +
+          '<div class="row-desc">' + escapeHtml(item.text || item.value || '') + '</div>';
+      }
+      return row;
+    }
+
+    if (type === 'image') {
+      row.innerHTML = (item.label ? '<div class="row-label">' + escapeHtml(item.label) + '</div>' : '');
+      var img = document.createElement('img');
+      img.className = 'preview-img';
+      if (item.height) img.style.maxHeight = Number(item.height) + 'px';
+      img.src = item.src || (item.base64 ? ('data:' + (item.mime || 'image/png') + ';base64,' + item.base64) : '');
+      row.appendChild(img);
+      return row;
+    }
+
+    if (type === 'button') {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn-full' + (item.style === 'primary' ? ' btn-primary' : (item.style === 'danger' ? ' btn-danger' : ''));
+      btn.textContent = item.label || '执行';
+      btn.onclick = function () {
+        var act = item.action || 'custom';
+        if (act === 'paste_clipboard') {
+          bridgeCall('get_clipboard', {}).then(function (r) {
+            var txt = (r && r.text) || '';
+            if (item.targetKey) {
+              setValue(item.targetKey, txt);
+              if (fieldRefs[item.targetKey] && fieldRefs[item.targetKey].refresh) fieldRefs[item.targetKey].refresh();
+              showToast('已从剪贴板填入');
+            }
+          }).catch(function (e) { showToast(e.message || '读取剪贴板失败'); });
+        } else if (act === 'copy_settings') {
+          bridgeCall('set_clipboard', { text: JSON.stringify(values, null, 2) })
+            .then(function () { showToast('已复制当前配置到剪贴板'); })
+            .catch(function (e) { showToast(e.message || '复制失败'); });
+        } else if (act === 'import_clipboard_json') {
+          bridgeCall('get_clipboard', {}).then(function (r) {
+            var parsed = JSON.parse((r && r.text) || '');
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('剪贴板不是 JSON 对象');
+            Object.keys(parsed).forEach(function (k) { values[k] = parsed[k]; });
+            renderForm();
+            showToast('已从剪贴板导入配置');
+          }).catch(function (e) { showToast('导入失败：' + (e.message || e)); });
+        } else if (act === 'reset_defaults') {
+          bridgeCall('reset_settings', {}).catch(function () {}).finally(function () {
+            values = {};
+            renderForm();
+            showToast('已恢复默认设置');
+          });
+        } else {
+          var out = JSON.parse(JSON.stringify(values));
+          out._action = item.actionId || item.key || item.label || 'button';
+          window.webkit.messageHandlers.iosSfpSettings.postMessage({ action: 'save', data: out });
+        }
+      };
+      row.appendChild(btn);
+      return row;
+    }
+
+    var labelHtml = '<div class="row-label">' + escapeHtml(item.label || key) +
+      (item.required ? ' <span style="color:var(--danger)">*</span>' : '') + '</div>' +
+      (item.desc ? '<div class="row-desc">' + escapeHtml(item.desc) + '</div>' : '');
+
+    if (type === 'text' || type === 'password' || type === 'number' || type === 'date' || type === 'time' || type === 'datetime') {
+      row.innerHTML = labelHtml;
+      var inp = document.createElement('input');
+      inp.type = (type === 'datetime') ? 'datetime-local' : type;
+      if (item.placeholder) inp.placeholder = item.placeholder;
+      if (item.min != null) inp.min = item.min;
+      if (item.max != null) inp.max = item.max;
+      if (item.step != null) inp.step = item.step;
+      inp.value = values[key] != null ? String(values[key]) : '';
+      inp.oninput = function () {
+        row.classList.remove('invalid');
+        if (type === 'number') {
+          setValue(key, inp.value === '' ? null : Number(inp.value));
+        } else {
+          setValue(key, inp.value);
+        }
+      };
+      row.appendChild(inp);
+      var errEl = makeErr(item.errorMessage || '请输入有效内容');
+      row.appendChild(errEl);
+      fieldRefs[key] = {
+        row: row, item: item, errEl: errEl,
+        refresh: function () { inp.value = values[key] != null ? String(values[key]) : ''; },
+        validate: function () {
+          var v = values[key];
+          if (item.required && (v == null || String(v).trim() === '')) return '此项不能为空';
+          if (type === 'number' && v != null) {
+            if (isNaN(v)) return '请输入数字';
+            if (item.min != null && v < item.min) return '不能小于 ' + item.min;
+            if (item.max != null && v > item.max) return '不能大于 ' + item.max;
+          }
+          if (item.pattern && v != null && String(v) !== '') {
+            if (!(new RegExp(item.pattern)).test(String(v))) return item.errorMessage || '格式不符合要求';
+          }
+          return null;
+        }
+      };
+      return row;
+    }
+
+    if (type === 'textarea') {
+      row.innerHTML = labelHtml;
+      var ta = document.createElement('textarea');
+      if (item.rows) ta.rows = item.rows;
+      if (item.placeholder) ta.placeholder = item.placeholder;
+      ta.value = values[key] != null ? String(values[key]) : '';
+      ta.oninput = function () { row.classList.remove('invalid'); setValue(key, ta.value); };
+      row.appendChild(ta);
+      var errEl = makeErr('此项不能为空');
+      row.appendChild(errEl);
+      fieldRefs[key] = {
+        row: row, item: item, errEl: errEl,
+        refresh: function () { ta.value = values[key] != null ? String(values[key]) : ''; },
+        validate: function () { return (item.required && !String(values[key] || '').trim()) ? '此项不能为空' : null; }
+      };
+      return row;
+    }
+
+    if (type === 'segment') {
+      row.innerHTML = labelHtml;
+      var opts = normOptions(item.options);
+      if (!(key in values) && opts.length) values[key] = opts[0].value;
+      var seg = document.createElement('div'); seg.className = 'seg';
+      function drawSeg() {
+        seg.innerHTML = '';
+        opts.forEach(function (o) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = o.label;
+          if (values[key] === o.value) b.classList.add('active');
+          b.onclick = function () { setValue(key, o.value); drawSeg(); };
+          seg.appendChild(b);
+        });
+      }
+      drawSeg();
+      row.appendChild(seg);
+      fieldRefs[key] = { row: row, item: item, refresh: drawSeg };
+      return row;
+    }
+
+    if (type === 'select' || type === 'radio') {
+      row.innerHTML = labelHtml;
+      var opts = normOptions(item.options);
+      if (!(key in values) && opts.length) values[key] = opts[0].value;
+      if (type === 'select') {
+        var sel = document.createElement('select');
+        opts.forEach(function (o, idx) {
+          var op = document.createElement('option');
+          op.value = String(idx);
+          op.textContent = o.label;
+          if (values[key] === o.value) op.selected = true;
+          sel.appendChild(op);
+        });
+        sel.onchange = function () { setValue(key, opts[Number(sel.value)].value); };
+        row.appendChild(sel);
+        fieldRefs[key] = { row: row, item: item, refresh: function () {
+          var i = opts.findIndex(function (o) { return o.value === values[key]; });
+          if (i >= 0) sel.value = String(i);
+        }};
+      } else {
+        var list = document.createElement('div'); list.className = 'opt-list';
+        opts.forEach(function (o) {
+          var it = document.createElement('div'); it.className = 'opt-item';
+          var r = document.createElement('input'); r.type = 'radio'; r.name = 'r_' + key;
+          r.checked = values[key] === o.value;
+          r.onchange = function () { if (r.checked) setValue(key, o.value); };
+          var lb = document.createElement('label'); lb.appendChild(r); lb.appendChild(document.createTextNode(o.label));
+          it.appendChild(lb); list.appendChild(it);
+        });
+        row.appendChild(list);
+      }
+      return row;
+    }
+
+    if (type === 'multiselect' || type === 'checkbox' || type === 'ordered') {
+      row.innerHTML = labelHtml;
+      var opts = normOptions(item.options);
+      if (!Array.isArray(values[key])) values[key] = [];
+      var list = document.createElement('div'); list.className = 'opt-list';
+      function drawMulti() {
+        list.innerHTML = '';
+        var ordered = type === 'ordered'
+          ? values[key].map(function (v) { return opts.find(function (o) { return o.value === v; }); }).filter(Boolean)
+              .concat(opts.filter(function (o) { return values[key].indexOf(o.value) < 0; }))
+          : opts;
+        ordered.forEach(function (o) {
+          var idx = values[key].indexOf(o.value);
+          var checked = idx >= 0;
+          var it = document.createElement('div'); it.className = 'opt-item';
+          var lb = document.createElement('label');
+          var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = checked;
+          cb.onchange = function () {
+            var arr = values[key].slice();
+            if (cb.checked) { if (arr.indexOf(o.value) < 0) arr.push(o.value); }
+            else arr = arr.filter(function (x) { return x !== o.value; });
+            setValue(key, arr);
+            if (type === 'ordered') drawMulti();
+          };
+          lb.appendChild(cb); lb.appendChild(document.createTextNode(o.label));
+          it.appendChild(lb);
+          if (type === 'ordered' && checked) {
+            var btns = document.createElement('div'); btns.className = 'mini-btns';
+            var up = document.createElement('button'); up.type = 'button'; up.className = 'btn btn-sm'; up.textContent = '↑';
+            up.disabled = idx === 0;
+            up.onclick = function () {
+              var arr = values[key].slice(); var tmp = arr[idx - 1]; arr[idx - 1] = arr[idx]; arr[idx] = tmp;
+              setValue(key, arr); drawMulti();
+            };
+            var dn = document.createElement('button'); dn.type = 'button'; dn.className = 'btn btn-sm'; dn.textContent = '↓';
+            dn.disabled = idx === values[key].length - 1;
+            dn.onclick = function () {
+              var arr = values[key].slice(); var tmp = arr[idx + 1]; arr[idx + 1] = arr[idx]; arr[idx] = tmp;
+              setValue(key, arr); drawMulti();
+            };
+            btns.appendChild(up); btns.appendChild(dn); it.appendChild(btns);
+          }
+          list.appendChild(it);
+        });
+      }
+      drawMulti();
+      row.appendChild(list);
+      fieldRefs[key] = { row: row, item: item, refresh: drawMulti };
+      return row;
+    }
+
+    if (type === 'list') {
+      row.innerHTML = labelHtml;
+      if (!Array.isArray(values[key])) values[key] = [];
+      var list = document.createElement('div'); list.className = 'opt-list';
+      var addWrap = document.createElement('div');
+      addWrap.style.cssText = 'display:flex;gap:8px;margin-top:8px;';
+      var addInp = document.createElement('input');
+      addInp.type = 'text'; addInp.style.marginTop = '0';
+      addInp.placeholder = item.placeholder || '输入新条目';
+      var addBtn = document.createElement('button');
+      addBtn.type = 'button'; addBtn.className = 'btn btn-primary btn-sm'; addBtn.textContent = '添加';
+      function drawList() {
+        list.innerHTML = '';
+        values[key].forEach(function (v, idx) {
+          var it = document.createElement('div'); it.className = 'opt-item';
+          var sp = document.createElement('span'); sp.textContent = String(v); sp.style.flex = '1';
+          var del = document.createElement('button'); del.type = 'button'; del.className = 'btn btn-danger btn-sm'; del.textContent = '删除';
+          del.onclick = function () {
+            var arr = values[key].slice(); arr.splice(idx, 1); setValue(key, arr); drawList();
+          };
+          it.appendChild(sp); it.appendChild(del); list.appendChild(it);
+        });
+      }
+      addBtn.onclick = function () {
+        var t = addInp.value.trim();
+        if (!t) return;
+        var arr = values[key].slice(); arr.push(t); setValue(key, arr); addInp.value = ''; drawList();
+      };
+      drawList();
+      addWrap.appendChild(addInp); addWrap.appendChild(addBtn);
+      row.appendChild(list); row.appendChild(addWrap);
+      fieldRefs[key] = { row: row, item: item, refresh: drawList };
+      return row;
+    }
+
+    if (type === 'slider' || type === 'stepper') {
+      var min = item.min != null ? Number(item.min) : 0;
+      var max = item.max != null ? Number(item.max) : 100;
+      var step = item.step != null ? Number(item.step) : 1;
+      var unit = item.unit || '';
+      if (values[key] == null) values[key] = min;
+      if (type === 'stepper') {
+        row.classList.add('row-inline');
+        var left = document.createElement('div'); left.innerHTML = labelHtml;
+        var st = document.createElement('div'); st.className = 'stepper';
+        var minus = document.createElement('button'); minus.type = 'button'; minus.className = 'btn btn-sm'; minus.textContent = '−';
+        var valSp = document.createElement('span');
+        var plus = document.createElement('button'); plus.type = 'button'; plus.className = 'btn btn-sm'; plus.textContent = '+';
+        function syncSt() { valSp.textContent = String(values[key]) + unit; }
+        minus.onclick = function () { setValue(key, Math.max(min, Number((Number(values[key]) - step).toFixed(4)))); syncSt(); };
+        plus.onclick = function () { setValue(key, Math.min(max, Number((Number(values[key]) + step).toFixed(4)))); syncSt(); };
+        syncSt();
+        st.appendChild(minus); st.appendChild(valSp); st.appendChild(plus);
+        row.appendChild(left); row.appendChild(st);
+        fieldRefs[key] = { row: row, item: item, refresh: syncSt };
+      } else {
+        row.innerHTML = labelHtml;
+        var sw = document.createElement('div'); sw.className = 'slider-wrap';
+        var rg = document.createElement('input'); rg.type = 'range'; rg.min = min; rg.max = max; rg.step = step; rg.value = values[key];
+        var valSp = document.createElement('span'); valSp.textContent = String(values[key]) + unit;
+        rg.oninput = function () { setValue(key, Number(rg.value)); valSp.textContent = String(values[key]) + unit; };
+        sw.appendChild(rg); sw.appendChild(valSp); row.appendChild(sw);
+        fieldRefs[key] = { row: row, item: item, refresh: function () { rg.value = values[key]; valSp.textContent = String(values[key]) + unit; } };
+      }
+      return row;
+    }
+
+    if (type === 'app_picker' || type === 'vpn_picker' || type === 'rect_picker' || type === 'poscolor_picker') {
+      row.classList.add('row-inline');
+      var left = document.createElement('div'); left.style.flex = '1';
+      left.innerHTML = labelHtml;
+      var valDiv = document.createElement('div'); valDiv.className = 'row-desc';
+      left.appendChild(valDiv);
+      function renderVal() {
+        var v = values[key];
+        if (type === 'poscolor_picker' && v && typeof v === 'object' && typeof v.x === 'number') {
+          valDiv.innerHTML = '<span class="swatch" style="background:' + escapeHtml(v.hex || '#000') + '"></span>' +
+            '(' + v.x + ',' + v.y + ') ' + escapeHtml(v.hex || '');
+        } else if (Array.isArray(v)) {
+          valDiv.textContent = v.length ? JSON.stringify(v) : '未选择';
+        } else {
+          valDiv.textContent = v ? String(v) : '未选择';
+        }
+      }
+      renderVal();
+      var pickBtn = document.createElement('button');
+      pickBtn.type = 'button'; pickBtn.className = 'btn btn-sm';
+      pickBtn.textContent = type === 'rect_picker' ? '框选' : (type === 'poscolor_picker' ? '取点' : '选择');
+      pickBtn.onclick = function () {
+        var onPick = function (v) { setValue(key, v); renderVal(); };
+        if (type === 'app_picker') openAppPicker(item, values[key], onPick);
+        else if (type === 'vpn_picker') openVpnPicker(item, values[key], onPick);
+        else if (type === 'rect_picker') openScreenCanvasPicker('rect', item, values[key], onPick);
+        else openScreenCanvasPicker('poscolor', item, values[key], onPick);
+      };
+      row.appendChild(left); row.appendChild(pickBtn);
+      fieldRefs[key] = { row: row, item: item, refresh: renderVal };
+      return row;
+    }
+
+    return row;
+  }
+
+  function renderForm() {
+    var root = document.getElementById('root');
+    root.innerHTML = '';
+    fieldRefs = {};
+    groupRefs = [];
+    itemRefs = [];
+    if (!schema || typeof schema !== 'object') {
+      root.innerHTML = '<div class="row-desc">未提供有效的 UI Schema</div>';
+      return;
+    }
+    if (schema.title || schema.subtitle) {
+      var hd = document.createElement('div'); hd.className = 'header';
+      hd.innerHTML = (schema.title ? '<h1>' + escapeHtml(schema.title) + '</h1>' : '') +
+        (schema.subtitle ? '<div class="sub">' + escapeHtml(schema.subtitle) + '</div>' : '');
+      root.appendChild(hd);
+    }
+    var groups = Array.isArray(schema.groups)
+      ? schema.groups
+      : [{ title: '', items: Array.isArray(schema.items) ? schema.items : [] }];
+    groups.forEach(function (g) {
+      var wrap = document.createElement('div'); wrap.className = 'group';
+      if (g.showWhen) groupRefs.push({ el: wrap, showWhen: g.showWhen });
+      if (g.title) {
+        var gt = document.createElement('div'); gt.className = 'group-title'; gt.textContent = g.title;
+        wrap.appendChild(gt);
+      }
+      var card = document.createElement('div'); card.className = 'card';
+      (g.items || []).forEach(function (item) { card.appendChild(renderItem(item)); });
+      wrap.appendChild(card);
+      if (g.footer) {
+        var gf = document.createElement('div'); gf.className = 'group-footer'; gf.textContent = g.footer;
+        wrap.appendChild(gf);
+      }
+      root.appendChild(wrap);
+    });
+    updateVisibility();
+  }
+
+  window.iosSfpSettingsSubmit = function () {
+    var firstInvalid = null;
+    Object.keys(fieldRefs).forEach(function (k) {
+      var ref = fieldRefs[k];
+      if (!ref.validate || ref.row.classList.contains('hidden')) return;
+      var msg = ref.validate();
+      if (msg) {
+        ref.row.classList.add('invalid');
+        if (ref.errEl) ref.errEl.textContent = msg;
+        if (!firstInvalid) firstInvalid = ref.row;
+      } else {
+        ref.row.classList.remove('invalid');
+      }
+    });
+    if (firstInvalid) {
+      firstInvalid.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      showToast('请先修正标红字段');
+      return false;
+    }
+    window.webkit.messageHandlers.iosSfpSettings.postMessage({ action: 'save', data: values });
+    return true;
+  };
+
+  window.addEventListener('ios-sfp-xui-init', function (e) {
+    var detail = (e && e.detail) || {};
+    schema = detail.schema || {};
+    values = (detail.values && typeof detail.values === 'object') ? JSON.parse(JSON.stringify(detail.values)) : {};
+    renderForm();
+  });
+})();
+</script>
+</body>
+</html>

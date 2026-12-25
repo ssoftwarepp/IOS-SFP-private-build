@@ -8,12 +8,12 @@ import unittest
 
 
 PYTHON_CLIENT_ROOT = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "layout", "usr", "share", "zxtouch", "python")
+    os.path.join(os.path.dirname(__file__), "..", "layout", "usr", "share", "iossfp", "python")
 )
 sys.path.insert(0, PYTHON_CLIENT_ROOT)
 
-from zxtouch import datahandler, tasktypes  # noqa: E402
-from zxtouch.client import zxtouch  # noqa: E402
+from iossfp import datahandler, tasktypes  # noqa: E402
+from iossfp.client import iossfp  # noqa: E402
 
 
 class ChunkedSocket:
@@ -52,7 +52,7 @@ class ChunkedSocket:
 
 
 def make_device(chunks):
-    device = zxtouch.__new__(zxtouch)
+    device = iossfp.__new__(iossfp)
     device.s = ChunkedSocket(chunks)
     device._recv_buffer = bytearray()
     return device
@@ -280,7 +280,7 @@ class AXProtocolTests(unittest.TestCase):
         self.assertNotIn('@synchronized (visibleLock)', visible)
         self.assertIn('zxVisibleWithinBudget(capture)', visible)
         self.assertIn('AX 2095 capture failed: stage=%@ errorCode=%ld pid=%d', visible)
-        detail = ('ZXTouchAX: 121: AX 2095 capture failed: stage=node-frame-copy errorCode=121 '
+        detail = ('IOSSFPAX: 121: AX 2095 capture failed: stage=node-frame-copy errorCode=121 '
                   'pid=33256 axStatus=-25204 attribute=2003 nodeIndex=4 diagnostics={"schemaVersion":2,"stage":"node-frame-copy"}')
         device = make_device([b'-1;;' + detail.encode('utf-8') + b'\r\n'])
         with self.assertRaisesRegex(RuntimeError, 'stage=node-frame-copy errorCode=121.*nodeIndex=4'):
@@ -362,7 +362,7 @@ class AXProtocolTests(unittest.TestCase):
 
     def test_ax_deadline_covers_fragmented_response(self):
         device = make_device([framed_response({"root": {"role": "AXApplication"}})[:5]])
-        with patch("zxtouch.client.time.monotonic", side_effect=[10, 10, 10, 12]):
+        with patch("iossfp.client.time.monotonic", side_effect=[10, 10, 10, 12]):
             with self.assertRaisesRegex(TimeoutError, "reconnect"):
                 device.get_element_tree(timeout=1)
         self.assertTrue(device.s.closed)
@@ -386,19 +386,19 @@ class AXProtocolTests(unittest.TestCase):
         source = (Path(__file__).resolve().parent.parent / "pccontrol" /
                   "Task.xm").read_text(encoding="utf-8")
         self.assertIn("error.domain, (long)error.code, error.localizedDescription", source)
-        device = make_device([b"-1;;ZXTouchAX: 3: AX application pid=12887 returned no child elements (3015=-25215/0)\r\n"])
+        device = make_device([b"-1;;IOSSFPAX: 3: AX application pid=12887 returned no child elements (3015=-25215/0)\r\n"])
         tree = device.get_element_tree()
         self.assertEqual(tree["count"], 0)
         self.assertEqual(tree["root"]["children"], [])
         self.assertEqual(device.find_tree_elements(label="missing", tree=tree), [])
 
     def test_hierarchy_other_errors_still_raise(self):
-        for message in (b"ZXTouchAX: 2: AX application element unavailable",
-                        b"ZXTouchAX: 3: AX candidates empty",
-                        b"ZXTouchAX: 1: AX runtime unavailable"):
+        for message in (b"IOSSFPAX: 2: AX application element unavailable",
+                        b"IOSSFPAX: 3: AX candidates empty",
+                        b"IOSSFPAX: 1: AX runtime unavailable"):
             with self.subTest(message=message):
                 device = make_device([b"-1;;" + message + b"\r\n"])
-                with self.assertRaisesRegex(RuntimeError, "ZXTouch AX hierarchy failed"):
+                with self.assertRaisesRegex(RuntimeError, "IOS-SFP AX hierarchy failed"):
                     device.get_element_tree()
 
     def test_hierarchy_refreshes_foreground_pid_per_attempt(self):

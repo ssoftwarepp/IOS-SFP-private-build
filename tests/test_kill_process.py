@@ -5,10 +5,10 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "zxtouch" / "python"))
+sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "iossfp" / "python"))
 
-from zxtouch import datahandler, tasktypes  # noqa: E402
-from zxtouch.client import zxtouch  # noqa: E402
+from iossfp import datahandler, tasktypes  # noqa: E402
+from iossfp.client import iossfp  # noqa: E402
 
 
 class FakeSocket:
@@ -25,7 +25,7 @@ class FakeSocket:
 
 
 def make_client(reply):
-    client = zxtouch.__new__(zxtouch)
+    client = iossfp.__new__(iossfp)
     client.s = FakeSocket(reply)
     client._recv_buffer = bytearray()
     return client

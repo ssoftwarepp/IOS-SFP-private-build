@@ -26,7 +26,7 @@ class RunnerLifecycleTests(unittest.TestCase):
         self.assertIn('zxCloseSocketClient(read, YES);', socket)
 
     def test_runner_spawn_and_disconnect_are_linearized(self):
-        source = (ROOT / 'zxtouch-runner' / 'main.m').read_text(encoding='utf-8')
+        source = (ROOT / 'iossfp-runner' / 'main.m').read_text(encoding='utf-8')
         spawn = source.split('static void runJob(', 1)[1].split('static void handleLine(', 1)[0]
         locked = spawn.split('pthread_mutex_lock(&gLock);', 1)[1].split('pthread_mutex_unlock(&gLock);', 1)[0]
         self.assertIn('generation == gGeneration && gSock >= 0', locked)
@@ -56,9 +56,9 @@ class RunnerLifecycleTests(unittest.TestCase):
             self.assertIn('<key>JetsamPriority</key>', plist, rel)
             self.assertIn('<key>ActiveSoftMemoryLimit</key>', plist, rel)
             self.assertIn('<key>com.apple.private.memorystatus</key>', plist, rel)
-            self.assertIn('zxtouch-runner-ent.plist', plist, rel)
+            self.assertIn('iossfp-runner-ent.plist', plist, rel)
 
-        runner_main = (ROOT / 'zxtouch-runner' / 'main.m').read_text(encoding='utf-8')
+        runner_main = (ROOT / 'iossfp-runner' / 'main.m').read_text(encoding='utf-8')
         self.assertIn('active_script.json', runner_main)
         self.assertIn('terminatePersistedOrphanScript(@"startup_recovery")', runner_main)
         self.assertIn('[parts[0] isEqualToString:@"KILL_ACTIVE"]', runner_main)
@@ -67,7 +67,7 @@ class RunnerLifecycleTests(unittest.TestCase):
 
         script_player = (ROOT / 'pccontrol' / 'ScriptPlayer.xm').read_text(encoding='utf-8')
         self.assertIn('consecutiveRunnerDrops', script_player)
-        self.assertIn('zxtouch-runner reconnected; seamlessly resuming', script_player)
+        self.assertIn('iossfp-runner reconnected; seamlessly resuming', script_player)
 
         runner_xm = RUNNER.read_text(encoding='utf-8')
         self.assertIn('BOOL zxRunnerKillActive(void)', runner_xm)

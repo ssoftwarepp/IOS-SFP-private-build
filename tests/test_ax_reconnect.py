@@ -7,10 +7,10 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(
-    os.path.dirname(__file__), "..", "layout", "usr", "share", "zxtouch", "python")))
+    os.path.dirname(__file__), "..", "layout", "usr", "share", "iossfp", "python")))
 
-from zxtouch import datahandler, tasktypes  # noqa: E402
-from zxtouch.client import zxtouch  # noqa: E402
+from iossfp import datahandler, tasktypes  # noqa: E402
+from iossfp.client import iossfp  # noqa: E402
 
 
 def framed(value):
@@ -57,13 +57,13 @@ class ScriptedSocket:
 class AXReconnectTests(unittest.TestCase):
     def make_client(self, *streams):
         sockets = [ScriptedSocket(stream) for stream in streams]
-        factory = patch("zxtouch.client.socket.socket", side_effect=sockets)
-        sleep = patch("zxtouch.client.time.sleep")
+        factory = patch("iossfp.client.socket.socket", side_effect=sockets)
+        sleep = patch("iossfp.client.time.sleep")
         factory.start()
         sleep.start()
         self.addCleanup(factory.stop)
         self.addCleanup(sleep.stop)
-        return zxtouch("127.0.0.1"), sockets
+        return iossfp("127.0.0.1"), sockets
 
     def test_tree_timeout_retries_once_with_fresh_stream_and_buffer(self):
         tree = {"root": {"role": "AXApplication", "children": []}}

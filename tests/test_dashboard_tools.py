@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class DashboardToolsTests(unittest.TestCase):
     def test_all_routes_keep_token_check(self):
-        server = (ROOT / "zxtouch/zxtouch/DashboardTools.inc").read_text(encoding="utf-8")
+        server = (ROOT / "app/iossfp/DashboardTools.inc").read_text(encoding="utf-8")
         routes = re.findall(r'path:@"(/api/[^\"]+)"', server)
         self.assertEqual(routes, [
             "/api/screenshot", "/api/ax/tree", "/api/ax/tap",
@@ -18,7 +18,7 @@ class DashboardToolsTests(unittest.TestCase):
         self.assertIn('request.query[@"budgetMs"]', server)
         self.assertIn('request.query[@"mode"]', server)
         self.assertIn('framedSocketCommand:command mime:@"application/json"', server)
-        advanced = (ROOT / "zxtouch/zxtouch/AdvancedTools.inc").read_text(encoding="utf-8")
+        advanced = (ROOT / "app/iossfp/AdvancedTools.inc").read_text(encoding="utf-8")
         advanced_routes = re.findall(r'path:@"(/api/[^\"]+)"', advanced)
         self.assertEqual(advanced_routes, ["/api/ax/point", "/api/image/templates",
                                            "/api/image/matches", "/api/ocr", "/api/image/crop"])
@@ -26,8 +26,8 @@ class DashboardToolsTests(unittest.TestCase):
         self.assertIn('framedSocketCommand:command mime:mime', server)
 
     def test_framing_and_path_checks(self):
-        source = (ROOT / "zxtouch/zxtouch/RemoteDashboardServer.m").read_text(encoding="utf-8")
-        tools = (ROOT / "zxtouch/zxtouch/DashboardTools.inc").read_text(encoding="utf-8")
+        source = (ROOT / "app/iossfp/RemoteDashboardServer.m").read_text(encoding="utf-8")
+        tools = (ROOT / "app/iossfp/DashboardTools.inc").read_text(encoding="utf-8")
         self.assertIn('stringByResolvingSymlinksInPath', source)
         self.assertIn('while (offset < (NSUInteger)size)', source)
         self.assertIn('size > 16 * 1024 * 1024', source)
@@ -46,7 +46,7 @@ class DashboardToolsTests(unittest.TestCase):
         self.assertIn('[files removeItemAtPath:bundle error:nil]', tools)
 
     def test_dashboard_tools_connected(self):
-        html = (ROOT / "zxtouch/zxtouch/http/index.html").read_text(encoding="utf-8")
+        html = (ROOT / "app/iossfp/http/index.html").read_text(encoding="utf-8")
         for name in ('editor', 'vision', 'ax'):
             self.assertIn('data-view="{}"'.format(name), html)
             self.assertIn('id="view-{}"'.format(name), html)
@@ -104,7 +104,7 @@ class DashboardToolsTests(unittest.TestCase):
         self.assertIn("elements.axInsetPx.addEventListener('input'", html)
         self.assertNotIn('inset_pixels=2', html)
         self.assertNotIn('Number(f.width) * .2', html)
-        advanced = (ROOT / "zxtouch/zxtouch/AdvancedTools.inc").read_text(encoding="utf-8")
+        advanced = (ROOT / "app/iossfp/AdvancedTools.inc").read_text(encoding="utf-8")
         self.assertIn('recognizePNG:png region:region', advanced)
         self.assertIn('framedSocketCommand:@"30" mime:@"image/png"', advanced)
         self.assertIn('parameters[@"screenshot"] = path;', advanced)
@@ -126,7 +126,7 @@ class DashboardToolsTests(unittest.TestCase):
         self.assertIn('OCR 识别选区', html)
         self.assertIn('Math.random()', html)
         self.assertIn('candidateAttribute', html)
-        server = (ROOT / "zxtouch/zxtouch/DashboardTools.inc").read_text(encoding="utf-8")
+        server = (ROOT / "app/iossfp/DashboardTools.inc").read_text(encoding="utf-8")
         self.assertIn('sendTapAtPhysicalX', server)
 
 

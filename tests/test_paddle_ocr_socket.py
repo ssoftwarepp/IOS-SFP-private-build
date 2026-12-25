@@ -9,10 +9,10 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "zxtouch" / "python"))
+sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "iossfp" / "python"))
 
 from test_ax_elements import framed_response, make_device  # noqa: E402
-from zxtouch import datahandler, tasktypes  # noqa: E402
+from iossfp import datahandler, tasktypes  # noqa: E402
 
 
 class _TimeoutSocket:
@@ -44,7 +44,7 @@ class PaddleOCRSocketTests(unittest.TestCase):
         cls.task_xm = (ROOT / "pccontrol" / "Task.xm").read_text(encoding="utf-8")
         cls.bridge_h = (ROOT / "pccontrol" / "PaddleOCRBridge.h").read_text(encoding="utf-8")
         cls.bridge_m = (ROOT / "pccontrol" / "PaddleOCRBridge.m").read_text(encoding="utf-8")
-        cls.adv = (ROOT / "zxtouch" / "zxtouch" / "AdvancedTools.inc").read_text(encoding="utf-8")
+        cls.adv = (ROOT / "app" / "iossfp" / "AdvancedTools.inc").read_text(encoding="utf-8")
         cls.readme = (ROOT / "readme.md").read_text(encoding="utf-8")
         cls.api_doc = (ROOT / "API_REFERENCE.md").read_text(encoding="utf-8")
         cls.v13_doc = (ROOT / "AX_PARAMS_AND_STABILITY_20261202.md").read_text(encoding="utf-8")
@@ -76,7 +76,7 @@ class PaddleOCRSocketTests(unittest.TestCase):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             result = device.paddle_ocr((10, 20, 300, 400), min_confidence=0.55,
-                                       screenshot="/var/mobile/Library/ZXTouch/templates/frame.png", timeout=20)
+                                       screenshot="/var/mobile/Library/IOS-SFP/templates/frame.png", timeout=20)
         self.assertEqual(result, reply_obj)
         self.assertIn("[hy_flow] paddle_ocr elapsedMs=", buf.getvalue())
         self.assertIn("texts=1 workerPid=4321", buf.getvalue())
@@ -89,7 +89,7 @@ class PaddleOCRSocketTests(unittest.TestCase):
         self.assertEqual(payload, {
             "region": [10, 20, 300, 400],
             "minConfidence": 0.55,
-            "screenshot": "/var/mobile/Library/ZXTouch/templates/frame.png",
+            "screenshot": "/var/mobile/Library/IOS-SFP/templates/frame.png",
         })
         # Verify stream remains aligned for following command.
         self.assertEqual(device._recv_response(), (True, ["pong"]))

@@ -4,8 +4,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-PAGE = ROOT / "zxtouch/zxtouch/http/index.html"
-SERVER = ROOT / "zxtouch/zxtouch/RemoteDashboardServer.m"
+PAGE = ROOT / "app/iossfp/http/index.html"
+SERVER = ROOT / "app/iossfp/RemoteDashboardServer.m"
 
 
 class VisibleText(HTMLParser):
@@ -39,7 +39,7 @@ class DashboardChineseTests(unittest.TestCase):
         parser.feed(html)
         visible = parser.text + parser.labels
         english = [label for label in visible if re.fullmatch(r"[A-Za-z][A-Za-z ]{2,}", label)
-                   and label not in ("ZXTouch", "Python")]
+                   and label not in ("IOS-SFP", "Python")]
         self.assertEqual(english, [])
 
     def test_dynamic_and_server_messages_are_translated(self):

@@ -1,10 +1,10 @@
 #!/bin/sh
-# Stop zxtouch-runner before dpkg removes its binary.
+# Stop iossfp-runner before dpkg removes its binary.
 if command -v jbroot >/dev/null 2>&1; then
-    RUNNER_PLIST=$(jbroot /Library/LaunchDaemons/com.zjx.zxtouch.runner.plist)
+    RUNNER_PLIST=$(jbroot /Library/LaunchDaemons/com.iossfp.runner.plist)
     LAUNCHCTL=$(jbroot /usr/bin/launchctl)
 else
-    RUNNER_PLIST=/var/jb/Library/LaunchDaemons/com.zjx.zxtouch.runner.plist
+    RUNNER_PLIST=/var/jb/Library/LaunchDaemons/com.iossfp.runner.plist
     LAUNCHCTL=/var/jb/usr/bin/launchctl
 fi
 [ -x "$LAUNCHCTL" ] || LAUNCHCTL=launchctl

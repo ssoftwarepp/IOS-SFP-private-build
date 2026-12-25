@@ -14,7 +14,7 @@ import sfb_crypto as sfb  # noqa: E402
 
 
 def extract_bootstrap_python():
-    src = (ROOT / 'zxtouch-runner' / 'SFBExecutor.m').read_text(encoding='utf-8')
+    src = (ROOT / 'iossfp-runner' / 'SFBExecutor.m').read_text(encoding='utf-8')
     m = re.search(r'static const char \*kSFBBootstrapPython\s*=\s*(.*?);\r?\n', src, re.S)
     if not m:
         raise AssertionError('kSFBBootstrapPython not found in SFBExecutor.m')
@@ -56,7 +56,7 @@ class SFBIntegrationAndSecurityTests(unittest.TestCase):
             env = dict(os.environ)
             env['ZX_BUNDLE_DIR'] = str(bundle)
             env['ZX_ENTRY'] = 'main.py'
-            env['ZX_PYTHON_MODULE_PATH'] = str(ROOT / 'layout' / 'usr' / 'share' / 'zxtouch' / 'python')
+            env['ZX_PYTHON_MODULE_PATH'] = str(ROOT / 'layout' / 'usr' / 'share' / 'iossfp' / 'python')
 
             proc = subprocess.run(
                 [sys.executable, '-I', '-B', '-u', '-c', test_code],
@@ -88,7 +88,7 @@ class SFBIntegrationAndSecurityTests(unittest.TestCase):
     def test_security_hardening_and_task_id_hygiene(self):
         # 1. get-task-allow removed from all three entitlement files
         for rel in (
-            'zxtouch/app-entitlements.plist',
+            'app/app-entitlements.plist',
             'layout/DEBIAN/postinst',
             'layout/DEBIAN/postinst-roothide',
         ):
@@ -96,9 +96,9 @@ class SFBIntegrationAndSecurityTests(unittest.TestCase):
             self.assertNotIn('get-task-allow', text, f'{rel} still contains get-task-allow')
 
         # 2. Protected bundles blocked in App list & RemoteDashboardServer
-        dash = (ROOT / 'zxtouch/zxtouch/RemoteDashboardServer.m').read_text(encoding='utf-8')
+        dash = (ROOT / 'app/iossfp/RemoteDashboardServer.m').read_text(encoding='utf-8')
         self.assertGreaterEqual(dash.count('ZXBundleIsProtected(bundlePath)'), 2)
-        list_vc = (ROOT / 'zxtouch/zxtouch/ScriptListViewController.m').read_text(encoding='utf-8')
+        list_vc = (ROOT / 'app/iossfp/ScriptListViewController.m').read_text(encoding='utf-8')
         self.assertIn('ZXBundleIsProtected(path)', list_vc)
 
         # 3. Port 6000 rejects non-loopback unless allow_remote_socket is enabled
@@ -112,21 +112,21 @@ class SFBIntegrationAndSecurityTests(unittest.TestCase):
         self.assertIn('#define TASK_CLOUD_SYNC 50', task_h)
 
         # 5. SFBCrypto.m uses only public Apple APIs (no CCCryptorGCM private SPI)
-        crypto_m = (ROOT / 'zxtouch-runner/SFBCrypto.m').read_text(encoding='utf-8')
+        crypto_m = (ROOT / 'iossfp-runner/SFBCrypto.m').read_text(encoding='utf-8')
         self.assertNotIn('CCCryptorGCM', crypto_m)
         self.assertIn('kSecKeyAlgorithmECDSASignatureMessageX962SHA256', crypto_m)
         self.assertIn('memset_s', crypto_m)
 
         # 6. Runner Makefile links Security and z, passes ZX_PLATFORM_VERSION
-        runner_mk = (ROOT / 'zxtouch-runner/Makefile').read_text(encoding='utf-8')
+        runner_mk = (ROOT / 'iossfp-runner/Makefile').read_text(encoding='utf-8')
         self.assertIn('SFBCrypto.m', runner_mk)
         self.assertIn('SFBExecutor.m', runner_mk)
         self.assertIn('CloudUpdater.m', runner_mk)
         self.assertIn('Security', runner_mk)
-        self.assertIn('zxtouch-runner_LIBRARIES = z', runner_mk)
+        self.assertIn('iossfp-runner_LIBRARIES = z', runner_mk)
 
         # 7. Open-platform TOFU, offline key cache, 24h daemon reload, respring auto-resume, log rotation
-        updater_m = (ROOT / 'zxtouch-runner/CloudUpdater.m').read_text(encoding='utf-8')
+        updater_m = (ROOT / 'iossfp-runner/CloudUpdater.m').read_text(encoding='utf-8')
         self.assertIn('/api/updates/pubkey', updater_m)
         self.assertIn('.key.enc', updater_m)
         self.assertIn('kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly', updater_m)
@@ -139,7 +139,7 @@ class SFBIntegrationAndSecurityTests(unittest.TestCase):
         self.assertIn('"probe_cert"', updater_m)
         self.assertIn('"trust_cert"', updater_m)
 
-        exec_m = (ROOT / 'zxtouch-runner/SFBExecutor.m').read_text(encoding='utf-8')
+        exec_m = (ROOT / 'iossfp-runner/SFBExecutor.m').read_text(encoding='utf-8')
         self.assertIn('SFBIsDaemonModeEnabledForBundle', exec_m)
         self.assertIn('kSFBExitCodeGracefulReload', exec_m)
         self.assertIn('SFBPruneOldLogsLocked', exec_m)
@@ -149,7 +149,7 @@ class SFBIntegrationAndSecurityTests(unittest.TestCase):
         self.assertIn('auto_resume_daemon', play_xm)
         self.assertIn('zxMaybeAutoResumeDaemonScript', play_xm)
 
-        settings_m = (ROOT / 'zxtouch/zxtouch/Settings/SettingsPageViewController.m').read_text(encoding='utf-8')
+        settings_m = (ROOT / 'app/iossfp/Settings/SettingsPageViewController.m').read_text(encoding='utf-8')
         self.assertIn('auto_resume_daemon', settings_m)
         self.assertIn('bind_pubkey', settings_m)
         self.assertIn('reset_pubkey', settings_m)

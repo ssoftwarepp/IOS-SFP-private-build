@@ -5,9 +5,9 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "zxtouch" / "python"))
+sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "iossfp" / "python"))
 
-from zxtouch.client import zxtouch  # noqa: E402
+from iossfp.client import iossfp  # noqa: E402
 
 
 class ShmZeroCopyMatchTests(unittest.TestCase):
@@ -70,7 +70,7 @@ class ShmZeroCopyMatchTests(unittest.TestCase):
         self.assertIn("isBGRA ? cv::COLOR_BGRA2BGR : cv::COLOR_RGBA2BGR", self.cv_mm)
 
     def test_client_match_templates_default_timeout_aligned(self):
-        sig = inspect.signature(zxtouch.match_templates)
+        sig = inspect.signature(iossfp.match_templates)
         self.assertEqual(sig.parameters["timeout"].default, 25)
 
 

@@ -8,7 +8,7 @@ import sys
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "zxtouch" / "python"))
+sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "iossfp" / "python"))
 
 from test_ax_elements import framed_response, make_device  # noqa: E402
 
@@ -21,7 +21,7 @@ class OpenCVTemplateMatchTests(unittest.TestCase):
         cls.worker_mk = (ROOT / "ocrworker" / "Makefile").read_text(encoding="utf-8")
         cls.bridge = (ROOT / "pccontrol" / "PaddleOCRBridge.m").read_text(encoding="utf-8")
         cls.matcher = (ROOT / "pccontrol" / "MaskedTemplateMatch.mm").read_text(encoding="utf-8")
-        cls.adv = (ROOT / "zxtouch" / "zxtouch" / "AdvancedTools.inc").read_text(encoding="utf-8")
+        cls.adv = (ROOT / "app" / "iossfp" / "AdvancedTools.inc").read_text(encoding="utf-8")
 
     def test_client_frame_id_capture_slot_engine_and_invalidation(self):
         reply1 = {
@@ -38,11 +38,11 @@ class OpenCVTemplateMatchTests(unittest.TestCase):
         from unittest.mock import patch
         dev = make_device([framed_response(reply1), framed_response(reply2)])
         buf = io.StringIO()
-        with patch.dict(os.environ, {"ZXTOUCH_TRACE_FLOW": "1"}), contextlib.redirect_stdout(buf):
-            res1 = dev.match_templates(["/var/mobile/Library/ZXTouch/templates/a.png"], capture_slot="cur")
+        with patch.dict(os.environ, {"IOSSFP_TRACE_FLOW": "1"}), contextlib.redirect_stdout(buf):
+            res1 = dev.match_templates(["/var/mobile/Library/IOS-SFP/templates/a.png"], capture_slot="cur")
             self.assertEqual(dev._last_frame_id, 1024)
             res2 = dev.match_templates(
-                ["/var/mobile/Library/ZXTouch/templates/b.png"],
+                ["/var/mobile/Library/IOS-SFP/templates/b.png"],
                 frame_id=res1["frameId"],
                 engine="opencv",
             )

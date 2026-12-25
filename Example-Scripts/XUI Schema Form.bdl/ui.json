@@ -1,0 +1,36 @@
+{
+  "title": "XUI 声明式设置示例",
+  "subtitle": "无需编写 HTML/JS，20 行 JSON 即可自动渲染 iOS 原生风格设置页与原生选择器",
+  "groups": [
+    {
+      "title": "基础配置",
+      "items": [
+        { "type": "text", "key": "machine", "label": "设备名称", "placeholder": "例如 iPhone-116", "required": true },
+        { "type": "app_picker", "key": "targetApp", "label": "目标应用", "default": "com.yy.kiwi" },
+        { "type": "vpn_picker", "key": "vpnName", "label": "系统 VPN（可选）" },
+        { "type": "switch", "key": "blackout", "label": "24h 息屏挂机", "default": false }
+      ]
+    },
+    {
+      "title": "任务与区域",
+      "items": [
+        {
+          "type": "ordered",
+          "key": "tasks",
+          "label": "启用任务（可调整顺序）",
+          "options": ["签到", "468广告", "小游戏", "看视频"],
+          "default": ["签到", "468广告", "小游戏"]
+        },
+        { "type": "rect_picker", "key": "scanArea", "label": "找图区域", "default": [0, 0, 750, 1334] },
+        { "type": "stepper", "key": "loops", "label": "循环次数", "min": 1, "max": 50, "default": 5 }
+      ]
+    },
+    {
+      "title": "快捷操作",
+      "items": [
+        { "type": "button", "label": "复制当前配置到剪贴板", "action": "copy_settings" },
+        { "type": "button", "label": "恢复默认设置", "action": "reset_defaults", "style": "danger" }
+      ]
+    }
+  ]
+}

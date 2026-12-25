@@ -84,11 +84,11 @@ class PaddlePackageLayoutTests(unittest.TestCase):
         root_make = (ROOT / "Makefile").read_text(encoding="utf-8")
         worker_make = (ROOT / "ocrworker/Makefile").read_text(encoding="utf-8")
         self.assertIn("SUBPROJECTS += ocrworker", root_make)
-        self.assertIn('$(THEOS_STAGING_DIR)/usr/share/zxtouch/paddleocr', root_make)
+        self.assertIn('$(THEOS_STAGING_DIR)/usr/share/iossfp/paddleocr', root_make)
         for name in ("det.onnx", "rec.onnx", "dictionary.json", "sha256.json"):
             self.assertIn("third_party/paddleocr/models/" + name, root_make)
         self.assertIn("../third_party/paddleocr/clipper/clipper.cpp", worker_make)
-        self.assertIn("zxtouch-ocr-worker_INSTALL_PATH = /usr/libexec/zxtouch", worker_make)
+        self.assertIn("iossfp-ocr-worker_INSTALL_PATH = /usr/libexec/iossfp", worker_make)
         self.assertTrue((ROOT / "third_party/paddleocr/clipper/clipper.cpp").is_file())
         for library in re.findall(r"\$\(PADDLE_DEPS\)(/[^\s]+\.a)", worker_make):
             self.assertTrue((ROOT / "third_party/paddleocr/runtime/ios" / library.lstrip("/")).is_file())

@@ -154,7 +154,7 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
 - (BOOL)ensureSharedFrameBuffer {
     if (_shmFd >= 0 && _shmBase && _shmSize >= ZXShmTotalBytes) return YES;
     [self releaseSharedFrameBuffer];
-    char tmpl[] = "/tmp/zxtouch-match-shm-XXXXXX";
+    char tmpl[] = "/tmp/iossfp-match-shm-XXXXXX";
     int fd = mkstemp(tmpl);
     if (fd < 0) return NO;
     unlink(tmpl);
@@ -279,8 +279,8 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
         if (![_lock tryLock]) return;
         @try {
             if (_socket >= 0 && _pid > 0) return;
-            NSString *worker = ZXOCRInstalledPath(@"/usr/libexec/zxtouch/zxtouch-ocr-worker");
-            NSString *resources = ZXOCRInstalledPath(@"/usr/share/zxtouch/paddleocr");
+            NSString *worker = ZXOCRInstalledPath(@"/usr/libexec/iossfp/iossfp-ocr-worker");
+            NSString *resources = ZXOCRInstalledPath(@"/usr/share/iossfp/paddleocr");
             if (!zxPathLooksExecutable(worker.fileSystemRepresentation)) return;
             NSString *ignored = nil;
             [self startWorker:worker resources:resources error:&ignored];
@@ -299,8 +299,8 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
     }
     if (![_lock tryLock]) { if (error) *error = @"OCR_BUSY: worker request in progress"; return nil; }
     @try {
-        NSString *worker = ZXOCRInstalledPath(@"/usr/libexec/zxtouch/zxtouch-ocr-worker");
-        NSString *resources = ZXOCRInstalledPath(@"/usr/share/zxtouch/paddleocr");
+        NSString *worker = ZXOCRInstalledPath(@"/usr/libexec/iossfp/iossfp-ocr-worker");
+        NSString *resources = ZXOCRInstalledPath(@"/usr/share/iossfp/paddleocr");
         if (!zxPathLooksExecutable(worker.fileSystemRepresentation)) {
             if (error) *error = @"OCR_WORKER_MISSING: executable not installed";
             return nil;
@@ -431,10 +431,10 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
     [_lock lock];
     @try {
         double t0 = ZXOCRMonotonicSeconds();
-        NSString *worker = ZXOCRInstalledPath(@"/usr/libexec/zxtouch/zxtouch-ocr-worker");
-        NSString *resources = ZXOCRInstalledPath(@"/usr/share/zxtouch/paddleocr");
+        NSString *worker = ZXOCRInstalledPath(@"/usr/libexec/iossfp/iossfp-ocr-worker");
+        NSString *resources = ZXOCRInstalledPath(@"/usr/share/iossfp/paddleocr");
         if (!zxPathLooksExecutable(worker.fileSystemRepresentation)) {
-            if (error) *error = @"MATCH_WORKER_MISSING: zxtouch-ocr-worker not installed";
+            if (error) *error = @"MATCH_WORKER_MISSING: iossfp-ocr-worker not installed";
             return nil;
         }
         NSData *meta = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];
@@ -572,10 +572,10 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
     }
     [_lock lock];
     @try {
-        NSString *worker = ZXOCRInstalledPath(@"/usr/libexec/zxtouch/zxtouch-ocr-worker");
-        NSString *resources = ZXOCRInstalledPath(@"/usr/share/zxtouch/paddleocr");
+        NSString *worker = ZXOCRInstalledPath(@"/usr/libexec/iossfp/iossfp-ocr-worker");
+        NSString *resources = ZXOCRInstalledPath(@"/usr/share/iossfp/paddleocr");
         if (!zxPathLooksExecutable(worker.fileSystemRepresentation)) {
-            if (error) *error = @"MATCH_WORKER_MISSING: zxtouch-ocr-worker not installed";
+            if (error) *error = @"MATCH_WORKER_MISSING: iossfp-ocr-worker not installed";
             return nil;
         }
         NSData *meta = [NSJSONSerialization dataWithJSONObject:request options:0 error:nil];

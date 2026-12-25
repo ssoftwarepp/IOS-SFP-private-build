@@ -7,10 +7,10 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "zxtouch" / "python"))
+sys.path.insert(0, str(ROOT / "layout" / "usr" / "share" / "iossfp" / "python"))
 
 from test_ax_elements import framed_response, make_device  # noqa: E402
-from zxtouch import datahandler, tasktypes  # noqa: E402
+from iossfp import datahandler, tasktypes  # noqa: E402
 
 
 class BatchABContractTests(unittest.TestCase):
