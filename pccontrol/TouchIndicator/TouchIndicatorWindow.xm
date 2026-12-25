@@ -74,10 +74,10 @@ static UIInterfaceOrientation firstOrientationInMask(UIInterfaceOrientationMask 
     return UIInterfaceOrientationPortrait;
 }
 
-@interface IOS-SFPIndicatorRootViewController : UIViewController
+@interface IOSSFPIndicatorRootViewController : UIViewController
 @end
 
-@implementation IOS-SFPIndicatorRootViewController
+@implementation IOSSFPIndicatorRootViewController
 
 - (BOOL)shouldAutorotate {
     NSUInteger mask = indicatorOrientationMask;
@@ -611,7 +611,7 @@ static void IOHIDEventCallbackForTouchIndicator(void* target, void* refcon, IOHI
         _window = [[UIWindow alloc] initWithFrame:CGRectMake(0, 0, screenBoundsWidth, screenBoundsHeight)];
     }
     _window.windowLevel = UIWindowLevelAlert + 2;
-    _window.rootViewController = [[IOS-SFPIndicatorRootViewController alloc] init];
+    _window.rootViewController = [[IOSSFPIndicatorRootViewController alloc] init];
     _window.backgroundColor = [UIColor clearColor];
     _window.userInteractionEnabled = NO;
     _window.hidden = YES;
