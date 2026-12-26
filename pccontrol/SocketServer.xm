@@ -258,6 +258,11 @@ static void readStream(CFReadStreamRef stream, CFStreamEventType eventype, void 
     zxProcessPendingCommands(stream);
 }
 
+static void zxReadAvailableFromStream(CFReadStreamRef stream)
+{
+    readStream(stream, kCFStreamEventHasBytesAvailable, NULL);
+}
+
 static void zxProcessPendingCommands(CFReadStreamRef readStream)
 {
     NSNumber *clientKey = @((long)readStream);
@@ -367,7 +372,7 @@ static void zxProcessPendingCommands(CFReadStreamRef readStream)
                         while (!state.paused && !state.eof && !state.closed &&
                                [socketClientStates objectForKey:key] == state &&
                                CFReadStreamHasBytesAvailable(readStream)) {
-                            readStream(readStream, kCFStreamEventHasBytesAvailable, NULL);
+                            zxReadAvailableFromStream(readStream);
                         }
                     }
                 }
