@@ -616,11 +616,16 @@ class IOSSFP:
         """Query lock/screen/dim/brightness/blackout status from SpringBoard."""
         return self._device_control("get_screen_state")
 
-    def set_blackout(self, enabled):
-        """Enable or disable display blackout mode (screen off without locking, scripts keep running)."""
+    def set_blackout(self, enabled, wake_on_touch=True):
+        """Enable or disable display blackout mode (0uA hardware panel off without locking, scripts keep running)."""
         if not isinstance(enabled, bool):
             raise TypeError("enabled must be bool")
-        return self._device_control("set_blackout", enabled=enabled)
+        if not isinstance(wake_on_touch, bool):
+            raise TypeError("wake_on_touch must be bool")
+        params = {"enabled": enabled}
+        if not wake_on_touch:
+            params["wake_on_touch"] = False
+        return self._device_control("set_blackout", **params)
 
     def unlock_screen(self):
         """Directly unlock a passwordless lock screen (rejects passcode-locked devices)."""

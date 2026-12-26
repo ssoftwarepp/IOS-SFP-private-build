@@ -233,6 +233,7 @@ BOOL zxDispatchUnicodeHIDText(NSString *text) {
     NSArray<NSString *> *chunks = zxChunkUnicodeText(text, 64);
     if (chunks.count == 0) return NO;
 
+    zxBlackoutBeginInput();
     __block BOOL ok = YES;
     dispatch_sync(rt->queue, ^{
         for (NSString *chunk in chunks) {
@@ -260,6 +261,7 @@ BOOL zxDispatchUnicodeHIDText(NSString *text) {
             if (chunks.count > 1) usleep(15000);
         }
     });
+    zxBlackoutEndInput();
     return ok;
 }
 
@@ -295,10 +297,32 @@ static BOOL zxDispatchConsumerButton(uint16_t usage, NSUInteger durationMs) {
 // 2. Display Brightness, Blackout Mode & Screen Lock / Wake State
 // ---------------------------------------------------------------------------
 
-static BOOL sZXBlackoutActive = NO;
+static volatile BOOL sZXBlackoutActive = NO;
+static volatile BOOL sZXBlackoutWakeOnTouch = YES;
+static volatile BOOL sZXPanelPoweredOff = NO;
+static volatile int sZXBlackoutMethodCode = 0; // 0=none, 1=iomfb_panel_off, 2=brightness_floor
 static BOOL sZXIdleSleepPrevented = NO;
 static float sZXSavedBrightness = -1.0f;
+static NSNumber *sZXSavedAutoBrightness = nil;
 static dispatch_source_t sZXBlackoutTimer = nil;
+static dispatch_source_t sZXInputCloseTimer = nil;
+static CFAbsoluteTime sZXInputWindowEnds = 0;
+
+static NSString *zxBlackoutMethodName(void) {
+    int code = sZXBlackoutMethodCode;
+    if (code == 1) return @"iomfb_panel_off";
+    if (code == 2) return @"brightness_floor";
+    return @"none";
+}
+
+static dispatch_queue_t zxBlackoutQueue(void) {
+    static dispatch_queue_t q = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("com.iossfp.blackout", DISPATCH_QUEUE_SERIAL);
+    });
+    return q;
+}
 
 static NSNumber *zxReadBacklightMicroAmps(void) {
     typedef CFMutableDictionaryRef (*MatchingFn)(const char *);
@@ -402,6 +426,29 @@ static BOOL zxSetBrightnessFactorMain(NSNumber *factor) {
         // Must pass a plain NSNumber to DisplayBrightnessFactor (passing an NSDictionary
         // to CoreBrightness fade properties crashes backboardd CBColorModuleiOS on iOS 15).
         return ((BOOL (*)(id, SEL, id, id))objc_msgSend)(client, setPropSel, factor, @"DisplayBrightnessFactor");
+    } @catch (__unused NSException *exc) {
+    }
+    return NO;
+}
+
+static NSNumber *zxGetBrightnessAutoMain(void) {
+    id client = zxBrightnessClientMain();
+    SEL copyPropSel = @selector(copyPropertyForKey:);
+    if (!client || ![client respondsToSelector:copyPropSel]) return nil;
+    @try {
+        id val = [(id<ZXPrivateSelectors>)client copyPropertyForKey:@"DisplayBrightnessAuto"];
+        if ([val isKindOfClass:[NSNumber class]]) return (NSNumber *)val;
+    } @catch (__unused NSException *exc) {
+    }
+    return nil;
+}
+
+static BOOL zxSetBrightnessAutoMain(BOOL enabled) {
+    id client = zxBrightnessClientMain();
+    SEL setPropSel = @selector(setProperty:forKey:);
+    if (!client || ![client respondsToSelector:setPropSel]) return NO;
+    @try {
+        return ((BOOL (*)(id, SEL, id, id))objc_msgSend)(client, setPropSel, @(enabled ? 1 : 0), @"DisplayBrightnessAuto");
     } @catch (__unused NSException *exc) {
     }
     return NO;
@@ -513,9 +560,14 @@ static NSDictionary *zxScreenStateMain(void) {
         @"screen_on": @(screenOn),
         @"dimmed": @(dimmed),
         @"brightness": @(brightness),
-        @"blackout": @(sZXBlackoutActive),
+        @"blackout": @((BOOL)sZXBlackoutActive),
+        @"blackout_method": zxBlackoutMethodName(),
+        @"wake_on_touch": @((BOOL)sZXBlackoutWakeOnTouch),
     } mutableCopy];
-    if (microAmps) state[@"backlight_microamps"] = microAmps;
+    if (microAmps) {
+        state[@"backlight_microamps"] = microAmps;
+        state[@"panel_lit"] = @(microAmps.integerValue > 0);
+    }
     return state;
 }
 
@@ -582,70 +634,189 @@ static BOOL zxIsShowingHomeScreenMain(void) {
     return NO;
 }
 
-static void zxStopBlackoutGuardTimerMain(void) {
+static void zxCancelBlackoutTimersLocked(void) {
     if (sZXBlackoutTimer) {
         dispatch_source_cancel(sZXBlackoutTimer);
         sZXBlackoutTimer = nil;
     }
-}
-
-static void zxEnforceBlackoutStepMain(void) {
-    if (!sZXBlackoutActive) return;
-    NSNumber *uA = zxReadBacklightMicroAmps();
-    if (uA && uA.integerValue == 0) return;
-    BOOL factorOk = zxSetBrightnessFactorMain(@0);
-    if (!factorOk) {
-        zxSetBrightnessMain(0.0f);
+    if (sZXInputCloseTimer) {
+        dispatch_source_cancel(sZXInputCloseTimer);
+        sZXInputCloseTimer = nil;
     }
 }
 
-static void zxStartBlackoutGuardTimerMain(void) {
-    zxStopBlackoutGuardTimerMain();
-    sZXBlackoutTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+static void zxScheduleBlackoutInputCloseLocked(NSTimeInterval delaySec) {
+    if (sZXInputCloseTimer) {
+        dispatch_source_cancel(sZXInputCloseTimer);
+        sZXInputCloseTimer = nil;
+    }
+    sZXInputCloseTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, zxBlackoutQueue());
+    dispatch_source_set_timer(sZXInputCloseTimer,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delaySec * NSEC_PER_SEC)),
+                              DISPATCH_TIME_FOREVER,
+                              (uint64_t)(20 * NSEC_PER_MSEC));
+    dispatch_source_set_event_handler(sZXInputCloseTimer, ^{
+        if (sZXInputCloseTimer) {
+            dispatch_source_cancel(sZXInputCloseTimer);
+            sZXInputCloseTimer = nil;
+        }
+        if (!sZXBlackoutActive || !sZXPanelPoweredOff) return;
+        if (CFAbsoluteTimeGetCurrent() < sZXInputWindowEnds) return;
+        sZXInputWindowEnds = 0;
+        zxRunnerDeviceHealth(@{@"action": @"set_panel_power", @"on": @NO}, 3.0);
+    });
+    dispatch_resume(sZXInputCloseTimer);
+}
+
+static void zxApplyBlackoutMainEnter(BOOL wakeOnTouch) {
+    if (!sZXBlackoutActive) {
+        float cur = zxGetBrightnessMain();
+        if (cur > 0.05f) sZXSavedBrightness = cur;
+        NSNumber *autoVal = zxGetBrightnessAutoMain();
+        if (autoVal) sZXSavedAutoBrightness = autoVal;
+    }
+    zxSetBrightnessAutoMain(NO);
+    zxSetBrightnessFactorMain(@0);
+    zxSetBrightnessMain(0.0f);
+    zxSetIdleSleepPreventedMain(YES);
+    sZXBlackoutWakeOnTouch = wakeOnTouch;
+    sZXBlackoutActive = YES;
+}
+
+static void zxApplyBlackoutMainExit(void) {
+    sZXBlackoutActive = NO;
+    sZXBlackoutMethodCode = 0;
+    zxSetBrightnessFactorMain(@1);
+    if (sZXSavedAutoBrightness) {
+        zxSetBrightnessAutoMain([sZXSavedAutoBrightness boolValue]);
+        sZXSavedAutoBrightness = nil;
+    }
+    zxSetIdleSleepPreventedMain(NO);
+    zxWakeDisplayMain();
+    float restore = (sZXSavedBrightness > 0.05f) ? sZXSavedBrightness : 0.35f;
+    zxSetBrightnessMain(restore);
+}
+
+static void zxEnforceBlackoutStepLocked(void) {
+    if (!sZXBlackoutActive) return;
+    if (CFAbsoluteTimeGetCurrent() < sZXInputWindowEnds) return;
+    NSNumber *uA = zxReadBacklightMicroAmps();
+    if (uA && uA.integerValue == 0) return;
+
+    zxRunOnMainThread(^{
+        if (!sZXBlackoutActive) return;
+        zxSetBrightnessAutoMain(NO);
+        zxSetBrightnessFactorMain(@0);
+        zxSetBrightnessMain(0.0f);
+    });
+    if (sZXPanelPoweredOff) {
+        zxRunnerDeviceHealth(@{@"action": @"set_panel_power", @"on": @NO, @"cycle": @YES}, 5.0);
+    }
+}
+
+static void zxStartBlackoutGuardTimerLocked(void) {
+    if (sZXBlackoutTimer) {
+        dispatch_source_cancel(sZXBlackoutTimer);
+        sZXBlackoutTimer = nil;
+    }
+    sZXBlackoutTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, zxBlackoutQueue());
     dispatch_source_set_timer(sZXBlackoutTimer,
-                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
-                              (uint64_t)(2 * NSEC_PER_SEC),
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                              (uint64_t)(3 * NSEC_PER_SEC),
                               (uint64_t)(250 * NSEC_PER_MSEC));
     dispatch_source_set_event_handler(sZXBlackoutTimer, ^{
-        zxEnforceBlackoutStepMain();
+        zxEnforceBlackoutStepLocked();
     });
     dispatch_resume(sZXBlackoutTimer);
 }
 
-static BOOL zxSetBlackoutMain(BOOL enabled) {
-    if (enabled) {
-        if (!sZXBlackoutActive) {
-            float cur = zxGetBrightnessMain();
-            if (cur > 0.05f) sZXSavedBrightness = cur;
+static BOOL zxApplyBlackout(BOOL enabled, BOOL wakeOnTouch) {
+    dispatch_sync(zxBlackoutQueue(), ^{
+        if (enabled) {
+            if (sZXInputCloseTimer) {
+                dispatch_source_cancel(sZXInputCloseTimer);
+                sZXInputCloseTimer = nil;
+            }
+            sZXInputWindowEnds = 0;
+
+            zxRunOnMainThread(^{
+                zxApplyBlackoutMainEnter(wakeOnTouch);
+            });
+
+            NSDictionary *panelRes = zxRunnerDeviceHealth(@{@"action": @"set_panel_power", @"on": @NO}, 5.0);
+            BOOL panelOk = [panelRes[@"ok"] boolValue];
+            usleep(80000);
+            NSNumber *uA = zxReadBacklightMicroAmps();
+            if (panelOk && uA && uA.integerValue > 0) {
+                panelRes = zxRunnerDeviceHealth(@{@"action": @"set_panel_power", @"on": @NO, @"cycle": @YES}, 5.0);
+                panelOk = [panelRes[@"ok"] boolValue];
+                usleep(80000);
+                uA = zxReadBacklightMicroAmps();
+            }
+            sZXPanelPoweredOff = panelOk || (uA != nil && uA.integerValue == 0);
+            if ((uA && uA.integerValue == 0) || panelOk) {
+                sZXBlackoutMethodCode = 1;
+            } else {
+                sZXBlackoutMethodCode = 2;
+            }
+            zxStartBlackoutGuardTimerLocked();
+        } else {
+            sZXBlackoutActive = NO;
+            sZXInputWindowEnds = 0;
+            zxCancelBlackoutTimersLocked();
+            if (sZXPanelPoweredOff) {
+                zxRunnerDeviceHealth(@{@"action": @"set_panel_power", @"on": @YES}, 5.0);
+                sZXPanelPoweredOff = NO;
+            }
+            zxRunOnMainThread(^{
+                zxApplyBlackoutMainExit();
+            });
         }
-        BOOL factorOk = zxSetBrightnessFactorMain(@0);
-        if (!factorOk) {
-            zxSetBrightnessMain(0.0f);
+    });
+    return YES;
+}
+
+void zxBlackoutBeginInput(void) {
+    if (!sZXBlackoutActive || !sZXBlackoutWakeOnTouch || !sZXPanelPoweredOff) return;
+    if ([NSThread isMainThread]) return;
+    dispatch_sync(zxBlackoutQueue(), ^{
+        if (!sZXBlackoutActive || !sZXBlackoutWakeOnTouch || !sZXPanelPoweredOff) return;
+        CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+        BOOL alreadyPowered = (sZXInputWindowEnds > now);
+        sZXInputWindowEnds = now + 2.0;
+        if (!alreadyPowered) {
+            zxRunnerDeviceHealth(@{@"action": @"set_panel_power", @"on": @YES}, 3.0);
+            usleep(250000);
         }
-        zxSetIdleSleepPreventedMain(YES);
-        sZXBlackoutActive = YES;
-        zxStartBlackoutGuardTimerMain();
-        return YES;
-    } else {
-        sZXBlackoutActive = NO;
-        zxStopBlackoutGuardTimerMain();
-        BOOL factorOk = zxSetBrightnessFactorMain(@1);
-        zxSetIdleSleepPreventedMain(NO);
-        zxWakeDisplayMain();
-        if (!factorOk || sZXSavedBrightness > 0.05f) {
-            float restore = (sZXSavedBrightness > 0.05f) ? sZXSavedBrightness : 0.35f;
-            zxSetBrightnessMain(restore);
-        }
-        return YES;
-    }
+        zxScheduleBlackoutInputCloseLocked(2.1);
+    });
+}
+
+void zxBlackoutEndInput(void) {
+    if (!sZXBlackoutActive || !sZXBlackoutWakeOnTouch || !sZXPanelPoweredOff) return;
+    if ([NSThread isMainThread]) return;
+    dispatch_sync(zxBlackoutQueue(), ^{
+        if (!sZXBlackoutActive || !sZXBlackoutWakeOnTouch || !sZXPanelPoweredOff) return;
+        if (sZXInputWindowEnds <= 0) return;
+        sZXInputWindowEnds = CFAbsoluteTimeGetCurrent() + 0.40;
+        zxScheduleBlackoutInputCloseLocked(0.45);
+    });
 }
 
 BOOL zxExitBlackoutMode(void) {
-    __block BOOL ok = NO;
-    zxRunOnMainThread(^{
-        ok = zxSetBlackoutMain(NO);
-    });
-    return ok;
+    if ([NSThread isMainThread]) {
+        zxApplyBlackoutMainExit();
+        dispatch_async(zxBlackoutQueue(), ^{
+            sZXInputWindowEnds = 0;
+            zxCancelBlackoutTimersLocked();
+            if (sZXPanelPoweredOff) {
+                zxRunnerDeviceHealth(@{@"action": @"set_panel_power", @"on": @YES}, 5.0);
+                sZXPanelPoweredOff = NO;
+            }
+        });
+        return YES;
+    }
+    return zxApplyBlackout(NO, YES);
 }
 
 void zxRegisterBlackoutSafetyButton(long usage) {
@@ -668,8 +839,8 @@ void zxRegisterBlackoutSafetyButton(long usage) {
         BOOL matched = (a == 64 && b == 64 && c == 64) || (a == 233 && b == 234 && c == 233);
         if (matched) {
             [recent removeAllObjects];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                zxSetBlackoutMain(NO);
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                zxApplyBlackout(NO, YES);
             });
         }
     }
@@ -1455,9 +1626,10 @@ NSDictionary *zxHandleDeviceControlRequest(NSDictionary *request) {
             return @{@"ok": @NO, @"error": @"enabled must be boolean"};
         }
         BOOL enabled = [enabledObj boolValue];
+        BOOL wakeOnTouch = ![request[@"wake_on_touch"] isKindOfClass:[NSNumber class]] || [request[@"wake_on_touch"] boolValue];
+        zxApplyBlackout(enabled, wakeOnTouch);
         __block NSDictionary *res = nil;
         zxRunOnMainThread(^{
-            zxSetBlackoutMain(enabled);
             res = zxScreenStateMain();
         });
         return res;
@@ -1468,7 +1640,9 @@ NSDictionary *zxHandleDeviceControlRequest(NSDictionary *request) {
         __block BOOL passcodeLocked = NO;
         zxRunOnMainThread(^{
             before = zxScreenStateMain();
-            if (sZXBlackoutActive) zxSetBlackoutMain(NO);
+        });
+        if (sZXBlackoutActive) zxApplyBlackout(NO, YES);
+        zxRunOnMainThread(^{
             passcodeLocked = zxPasscodeLockedMain();
         });
         if (passcodeLocked) {
@@ -1515,11 +1689,15 @@ NSDictionary *zxHandleDeviceControlRequest(NSDictionary *request) {
         __block BOOL passcodeLocked = NO;
         zxRunOnMainThread(^{
             before = zxScreenStateMain();
-            if (sZXBlackoutActive) {
-                zxSetBlackoutMain(NO);
-            } else {
+        });
+        if (sZXBlackoutActive) {
+            zxApplyBlackout(NO, YES);
+        } else {
+            zxRunOnMainThread(^{
                 zxWakeDisplayMain();
-            }
+            });
+        }
+        zxRunOnMainThread(^{
             passcodeLocked = zxPasscodeLockedMain();
         });
         if (wantUnlock && !passcodeLocked) {
@@ -1577,10 +1755,10 @@ NSDictionary *zxHandleDeviceControlRequest(NSDictionary *request) {
         float val = (float)[lvl doubleValue];
         if (val < 0.0f) val = 0.0f;
         if (val > 1.0f) val = 1.0f;
+        if (sZXBlackoutActive && val > 0.0f) {
+            zxApplyBlackout(NO, YES);
+        }
         zxRunOnMainThread(^{
-            if (sZXBlackoutActive && val > 0.0f) {
-                zxSetBlackoutMain(NO);
-            }
             zxSetBrightnessMain(val);
         });
         return @{@"ok": @YES, @"brightness": @(val)};

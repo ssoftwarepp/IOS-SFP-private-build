@@ -1,6 +1,6 @@
 # IOS-SFP 接口参考
 
-适用源码：本仓库当前 HTTP、Socket、Python 实现（对应 `1.0.2-sfp37-blackout20261226`）。本文按实际代码说明参数、返回值、异常与注意事项，不把浏览器调试页面当作脚本运行的前置条件。
+适用源码：本仓库当前 HTTP、Socket、Python 实现（对应 `1.0.2-sfp38-blackout20261226`）。本文按实际代码说明参数、返回值、异常与注意事项，不把浏览器调试页面当作脚本运行的前置条件。
 
 - **覆盖范围**：项目公开的 **25 个**控制台 HTTP 路由、TCP 6000 全部核心任务（含 Task 30–36、42–52）、`iossfp.client.IOSSFP`（别名 `iossfp`）的 **81 个**公开方法（含 `disconnect`/`reconnect`/`crop_image`，不含 `__init__` 与私有方法），以及 `iossfp.automation` / `iossfp.batch_scan` 进程内辅助函数。
 - **相关专题文档**：脚本设置页与声明式 XUI（`ui.json` / `show_ui` / `window.iosSfpBridge`）见 [SCRIPT_SETTINGS.md](SCRIPT_SETTINGS.md)；加密脚本与云更新见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。
@@ -345,7 +345,7 @@ finally:
 | 方法签名 | 参数与返回值 | 说明与注意事项 |
 | --- | --- | --- |
 | `get_screen_state()` | 无参数。<br>成功：`(True, {"ok": True, "locked": bool, "passcode_locked": bool, "lock_screen_visible": bool, "screen_on": bool, "dimmed": bool, "brightness": float, "blackout": bool})` | 聚合查询 `SBLockScreenManager`、`SBLockStateAggregator`（`lockState & 2` 判定 `passcode_locked`）、`SBBacklightController`、`BKSDisplayBrightness` 与当前 Blackout 状态。 |
-| `set_blackout(enabled)` | `enabled` 必填 `bool`。<br>成功：返回最新屏幕状态字典（同 `get_screen_state()`，含 `"blackout": bool`）。 | **24 小时省电防烧屏挂机模式**：`enabled=True` 时记住当前亮度，将 `DisplayBrightnessFactor` 置 `0`（回退背光 0.0）并调用 `preventIdleSleep` 阻止息屏锁屏；期间截屏、OpenCV 找图、PaddleOCR、AX 树与触摸**全速正常运行**。`enabled=False` 自动恢复原亮度与正常休眠。<br>**物理紧急恢复**：即使脚本异常退出停留在黑屏，手机端随时按 **`音量+ → 音量- → 音量+`**（1.5 秒内）或 **连按 3 次 `Home`** 即可硬件级强制退出 Blackout 并亮屏！ |
+| `set_blackout(enabled, wake_on_touch=True)` | `enabled` 必填 `bool`；`wake_on_touch` 可选 `bool`（默认 `True`）。<br>成功：返回最新屏幕状态字典（同 `get_screen_state()`，含 `"blackout"`、`"backlight_microamps"`、`"panel_lit"`、`"blackout_method"`、`"wake_on_touch"`）。 | **24 小时硬件级 0 μA 省电防烧屏挂机模式**：`enabled=True` 时先保存当前亮度与 `DisplayBrightnessAuto` 状态，关闭自动亮度、将 `DisplayBrightnessFactor=0` 且背光置 `0.0`，并通过 `iossfp-runner` / `iossfpb` 调用 `IOMobileFramebufferRequestPowerChange(fb, 0)` 直接断电关闭面板背光（实测 `backlight_microamps = 0`）并调用 `preventIdleSleep` 阻止息屏锁屏；挂机期间截屏、OpenCV 找图、PaddleOCR、AX 树全速保持 `0 μA` 纯黑运行。`wake_on_touch=True` 时，注入触摸/文字前短暂唤醒面板 250ms（保持最低背光不刺眼）并在抬手 0.45s 后自动重新断电回 `0 μA`，确保触控 100% 命中。`enabled=False` 或守护进程退出/用户态重启均自动恢复面板供电、原自动亮度开关与亮度。<br>**物理紧急恢复**：手机端随时按 **`音量+ → 音量- → 音量+`**（1.5 秒内）或 **连按 3 次 `Home`** 即可硬件级强制退出 Blackout 并亮屏！ |
 | `unlock_screen()` | 无参数。<br>成功：`(True, {"ok": True, "unlocked": True, "passcode_locked": False, "before_state": dict, "after_state": dict})`<br>密码锁设备：`(False, "Device is passcode locked; passwordless unlock cannot bypass passcode")` | **无密码锁屏直接解锁**：退出 Blackout 并亮屏，调用 `SBLockScreenManager unlockUIFromSource:0 withOptions:` + `SBCoverSheetPresentationManager setCoverSheetPresented:NO`（最多重试 3 次，第 2 次补发 Home 键）。检测到设置了锁屏密码时立即返回失败，不会盲试误触锁定。 |
 | `wake_screen(go_home=False, unlock=True)` | `go_home` 可选 `bool`（默认 `False`）；`unlock` 可选 `bool`（默认 `True`）。<br>成功：`(True, {"ok": True, "unlocked": bool, "passcode_locked": bool, "before_state": dict, "after_state": dict})` | 唤醒背光（若处于 Blackout 则同步退出）。当 `unlock=True` 且无锁屏密码时自动执行无密码直解；当 `go_home=True` 且当前不在主屏时先发 HID Home 键，失败或仍未切回主屏时自动回退 `UIApplication _simulateHomeButtonPressWithCompletion:`。 |
 

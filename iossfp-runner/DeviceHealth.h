@@ -14,6 +14,7 @@ void ZXHealthReleasePower(void);
 ///   - configure_device_health (chargeLimit, chargeMode, thermal, alerts)
 ///   - get_process_memory  (process?, limit?)
 ///   - get_system_metrics  (duration_ms?, interval_ms?, process?)
+///   - set_panel_power     (on: bool, cycle?: bool)
 ///   - safe_reboot         (mode: sbreload | userspace)
 NSDictionary *ZXHandleSystemHealthRequest(NSDictionary *request);
 

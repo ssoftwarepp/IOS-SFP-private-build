@@ -89,7 +89,8 @@ class DeviceControlTests(unittest.TestCase):
     def test_screen_state_blackout_and_wake(self):
         client = phone([
             json_reply({"ok": True, "locked": False, "screen_on": True, "blackout": False, "brightness": 0.5}),
-            json_reply({"ok": True, "locked": False, "screen_on": True, "blackout": True, "brightness": 0.0}),
+            json_reply({"ok": True, "locked": False, "screen_on": True, "blackout": True, "brightness": 0.0, "backlight_microamps": 0, "panel_lit": False, "blackout_method": "iomfb_panel_off"}),
+            json_reply({"ok": True, "locked": False, "screen_on": True, "blackout": True, "brightness": 0.0, "wake_on_touch": False}),
             json_reply({"ok": True, "before_state": {"blackout": True}, "after_state": {"blackout": False}}),
         ])
         ok, state = client.get_screen_state()
@@ -99,6 +100,12 @@ class DeviceControlTests(unittest.TestCase):
         ok, bstate = client.set_blackout(True)
         self.assertTrue(ok)
         self.assertTrue(bstate["blackout"])
+        self.assertEqual(bstate["backlight_microamps"], 0)
+        self.assertFalse(bstate["panel_lit"])
+
+        ok, bstate2 = client.set_blackout(True, wake_on_touch=False)
+        self.assertTrue(ok)
+        self.assertFalse(bstate2["wake_on_touch"])
 
         ok, wstate = client.wake_screen(go_home=True)
         self.assertTrue(ok)
@@ -106,10 +113,13 @@ class DeviceControlTests(unittest.TestCase):
 
         self.assertEqual(sent_device_control_payload(client.s.sent[0]), {"action": "get_screen_state"})
         self.assertEqual(sent_device_control_payload(client.s.sent[1]), {"action": "set_blackout", "enabled": True})
-        self.assertEqual(sent_device_control_payload(client.s.sent[2]), {"action": "wake_screen", "go_home": True})
+        self.assertEqual(sent_device_control_payload(client.s.sent[2]), {"action": "set_blackout", "enabled": True, "wake_on_touch": False})
+        self.assertEqual(sent_device_control_payload(client.s.sent[3]), {"action": "wake_screen", "go_home": True})
 
         with self.assertRaises(TypeError):
             client.set_blackout(1)
+        with self.assertRaises(TypeError):
+            client.set_blackout(True, wake_on_touch=0)
         with self.assertRaises(TypeError):
             client.wake_screen("yes")
 
@@ -284,9 +294,30 @@ class DeviceControlTests(unittest.TestCase):
         self.assertIn("kZXUnicodeEncodingUTF16LE = 1", dev_ctrl)
         self.assertIn("DisplayBrightnessFactor", dev_ctrl)
         self.assertNotIn("DisplayBrightnessFactorWithFade", dev_ctrl)
+        self.assertIn("DisplayBrightnessAuto", dev_ctrl)
         self.assertIn("BrightnessSystemClient", dev_ctrl)
         self.assertIn("AppleARMBacklight", dev_ctrl)
+        self.assertIn("set_panel_power", dev_ctrl)
+        self.assertIn("zxBlackoutBeginInput", dev_ctrl)
         self.assertIn("preventIdleSleep", dev_ctrl)
+
+        touch_xm = (ROOT / "pccontrol/Touch.xm").read_text(encoding="utf-8")
+        self.assertIn("zxBlackoutBeginInput()", touch_xm)
+        self.assertIn("zxBlackoutEndInput()", touch_xm)
+
+        runner_health = (ROOT / "iossfp-runner/DeviceHealth.m").read_text(encoding="utf-8")
+        runner_mk = (ROOT / "iossfp-runner/Makefile").read_text(encoding="utf-8")
+        runner_ent = (ROOT / "iossfp-runner/entitlements.plist").read_text(encoding="utf-8")
+        cli_main = (ROOT / "iossfp-binary/main.mm").read_text(encoding="utf-8")
+        cli_ent = (ROOT / "iossfp-binary/entitlements.plist").read_text(encoding="utf-8")
+        self.assertIn("IOMobileFramebufferRequestPowerChange", runner_health)
+        self.assertIn("set_panel_power", runner_health)
+        self.assertIn("iossfp-runner_CODESIGN_FLAGS = -Sentitlements.plist", runner_mk)
+        self.assertIn("com.apple.private.iomfb.set-block", runner_ent)
+        self.assertIn("IOMobileFramebufferUserClient", runner_ent)
+        self.assertIn("--panel-power", cli_main)
+        self.assertIn("IOMobileFramebufferRequestPowerChange", cli_main)
+        self.assertIn("com.apple.private.iomfb.set-block", cli_ent)
         self.assertIn("SBAirplaneModeController", dev_ctrl)
         self.assertIn("SBWiFiManager", dev_ctrl)
         self.assertIn("CTCellularDataPlanSetIsEnabled", dev_ctrl)

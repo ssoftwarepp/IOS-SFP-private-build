@@ -16,6 +16,8 @@
 	<true/>
 	<key>com.apple.private.iokit.batterydata</key>
 	<true/>
+	<key>com.apple.private.iomfb.set-block</key>
+	<true/>
 	<key>com.apple.security.iokit-user-client-class</key>
 	<array>
 		<string>IOUserClient</string>

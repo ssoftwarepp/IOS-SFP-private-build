@@ -7,7 +7,7 @@ IOS-SFP 是面向 iOS 15–18 越狱环境（Rootless / Roothide）的原生自�
 - 云更新与脚本加密（`.sfb` / 双 TOFU / 24h 守护）技术文档：[CLOUD_UPDATE.md](CLOUD_UPDATE.md)
 - AX 参数化与稳定性 / `visible2095` 诊断文档：[AX_PARAMS_AND_STABILITY_20261202.md](AX_PARAMS_AND_STABILITY_20261202.md)、[AX_VISIBLE2095_DIAGNOSTICS.md](AX_VISIBLE2095_DIAGNOSTICS.md)
 
-当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp37-blackout20261226`（Rootless & Roothide 双包公开编译，零内置密钥）。
+当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp38-blackout20261226`（Rootless & Roothide 双包公开编译，零内置密钥）。
 
 ---
 
@@ -74,7 +74,7 @@ iPhone 越狱设备（IOS-SFP .deb / com.iossfp.platform）
   - **免注入原生 HID Unicode 输入（Task 47 `input_text`）**：优先走 `IOHIDEventCreateUnicodeEvent`（UTF-16LE）直达前台进程，支持中文/英文/Emoji/符号/换行，**无需向目标 App 注入 Dylib**（Choicy 屏蔽 App、WebView、游戏及系统弹窗均可输入），运行时不可用时自动回退 `appdelegate` 通知。
   - **硬件级 HID 按键（Task 48 `press_key` / `press_*`）**：支持 `enter/return/tab/delete/backspace/space/up/down/left/right` 以及 Consumer 物理键 `home`（HID 失败自动回退 `UIApplication _simulateHomeButtonPressWithCompletion:`）、`power`、`volume_up`、`volume_down`、`mute`（可配按住时长 `1..5000ms`）。
 - **SpringBoard 设备控制中枢（Task 51 `DeviceControl.mm` + `iossfp-runner/DeviceHealth.m`）**：
-  - **24h 息屏挂机（`set_blackout`）**：通过 `BKSDisplayBrightness` / `DisplayBrightnessFactor=0` 熄灭背光并阻止休眠锁屏，挂机期间截图/OpenCV/OCR/AX/触控全速照跑；手机端随时可通过物理紧急组合 **`音量+ → 音量- → 音量+`** 或 **连按 3 次 `Home`** 立即亮屏恢复。
+  - **24h 硬件级 0 μA 息屏挂机（`set_blackout`）**：通过 `DisplayBrightnessAuto=0` + `DisplayBrightnessFactor=0` + `IOMobileFramebufferRequestPowerChange(fb, 0)` 直接断电熄灭面板背光（`backlight_microamps = 0`）并阻止休眠锁屏，挂机期间截图/OpenCV/OCR/AX 全速纯黑照跑，触控/输入前自动短暂唤醒面板并在 0.45s 后回黑；手机端随时可通过物理紧急组合 **`音量+ → 音量- → 音量+`** 或 **连按 3 次 `Home`** 立即亮屏恢复。
   - **无密码锁屏直解、屏幕、亮度与音量控制**：`get_screen_state`（含 `passcode_locked` 密码锁检测）、`unlock_screen()`（无密码锁屏直接调用 `SBLockScreenManager` + `SBCoverSheetPresentationManager` 稳定解锁，有密码时立即报错不盲试）、`wake_screen(go_home=..., unlock=...)`、`get/set_brightness`、`get/set_volume`、`set_mute`、`open_url`。
   - **电池防鼓包保护（SMC `CHTE`）+ 温控守护**：默认关闭，可在 App「设置 → 电池防鼓包保护（50%–80%）」一键开启，或通过 `set_charge_limit(True, low=50, high=80)` / `configure_device_health(...)` 精细配置；支持滞回限充与 `40°C` 停充 / `43°C` 轻度限频 / `45°C` 自动息屏 / `37°C` 恢复；在守护停止、用户空间重启及包卸载（`prerm`）时均自动释放 `CHTE=0` / `CHIE=0`，绝不锁死充电。
   - **设备健康遥测与性能采样**：`get_device_health(action="status|history|alerts")` 采集电池温度/健康度/循环/功率、内核内存压力与可用水位、`/private/var` 剩余空间、`JetsamEvent`/`panic` 崩溃及异常重启历史；`get_process_memory()` 统计进程物理内存占用排行；`get_system_metrics()` 采样多周期 CPU/GPU/网络/能耗与单进程指标。
@@ -146,6 +146,12 @@ python3 ocrworker/verify_package.py packages/*.deb
 ---
 
 ## 七、版本演进记录
+
+### v30.3 真机实测修复：24h 硬件级 0 μA 纯黑面板断电 + 触控瞬时唤醒窗 + 编译期 Runner 签名（2026-12-26，版本 `1.0.2-sfp38-blackout20261226`）
+
+- **真 0 μA 硬件面板断电（`IOMobileFramebufferRequestPowerChange`）**：iOS 15.8.8（iPhone 7）实测发现单独设置 `DisplayBrightnessFactor=0` 仍保持 `~99 μA` 微亮，且开启自动亮度（`DisplayBrightnessAuto=1`）会在 2 秒内将 `BKSDisplayBrightnessSet(0)` 自动拉回。新版在进入 `set_blackout(True)` 时先保存并关闭 `DisplayBrightnessAuto=0`、将 `DisplayBrightnessFactor=0` 且亮度置 `0.0`，再通过 `iossfp-runner`（`set_panel_power` 独立串口队列，优先直调并回退免密 `sudo -n iossfpb --panel-power 0|1|cycle`）调用 `IOMobileFramebufferRequestPowerChange(fb, 0)` 直接将物理背光归零至 `0 μA`，并在 3 秒守护定时器中持续监测 `AppleARMBacklight.BrightnessMicroAmps` 防回弹。
+- **黑屏触控防丢点窗口（`zxBlackoutBeginInput` / `zxBlackoutEndInput`）**：在 `Touch.xm`（首次触下唤醒、多帧滑动零开销、全指抬起 0.45s 后重新断电）与 HID 文字输入外包裹瞬时面板唤醒窗（+250ms 唤醒数字化仪，期间保持最低背光不刺眼），同时支持 `set_blackout(True, wake_on_touch=False)` 按需控制；`iossfp-runner` 退出（`SIGTERM`/`SIGINT`）与用户态重启前均自动恢复面板供电。
+- **编译期内置 `iossfp-runner/entitlements.plist`**：为 `iossfp-runner/Makefile` 新增 `iossfp-runner_CODESIGN_FLAGS = -Sentitlements.plist`（含 `com.apple.private.iomfb.set-block` 与 `IOMobileFramebufferUserClient`），彻底解决手机端未安装 `ldid` 时守护进程缺失 IOKit/IOMFB 权限的问题。
 
 ### v30.2 真机实测修复：24h 息屏纯黑背光归零（CoreBrightness `DisplayBrightnessFactor=0`，2026-12-26，版本 `1.0.2-sfp37-blackout20261226`）
 

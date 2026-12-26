@@ -1,5 +1,6 @@
 #include "Touch.h"
 #include "Common.h"
+#include "DeviceControl.h"
 #include "Screen.h"
 #include "AlertBox.h"
 #include "Task.h"
@@ -211,8 +212,23 @@ void performTouchFromRawData(UInt8 *eventData)
     IOHIDEventSetIntegerValue(parent, 0xb0008, 0x1);
     IOHIDEventSetIntegerValue(parent, 0xb0009, 0x1);
 
+    zxBlackoutBeginInput();
     postIOHIDEvent(parent);
     CFRelease(parent);
+
+    bool anyFingerActive = false;
+    for (int i = 0; i < MAX_FINGER_INDEX; i++)
+    {
+        if (eventsToAppend[i][EVENT_VALID_INDEX] != NOT_VALID)
+        {
+            anyFingerActive = true;
+            break;
+        }
+    }
+    if (!anyFingerActive)
+    {
+        zxBlackoutEndInput();
+    }
 }
 
 /**

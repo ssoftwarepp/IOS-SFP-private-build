@@ -115,6 +115,55 @@ static int handleSMCCharge(const char *arg) {
     return ok ? 0 : 1;
 }
 
+typedef int (*ZXIOMFBGetMainDisplayFn)(void **);
+typedef int (*ZXIOMFBRequestPowerChangeFn)(void *, int);
+
+static BOOL zxIOMFBSetPanelPower(BOOL on, int *outRC) {
+    static ZXIOMFBGetMainDisplayFn getMainDisplay = NULL;
+    static ZXIOMFBRequestPowerChangeFn requestPower = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *handle = dlopen("/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer", RTLD_NOW);
+        if (!handle) return;
+        getMainDisplay = (ZXIOMFBGetMainDisplayFn)dlsym(handle, "IOMobileFramebufferGetMainDisplay");
+        requestPower = (ZXIOMFBRequestPowerChangeFn)dlsym(handle, "IOMobileFramebufferRequestPowerChange");
+    });
+    if (!getMainDisplay || !requestPower) {
+        if (outRC) *outRC = -1;
+        return NO;
+    }
+    void *fb = NULL;
+    int rc = getMainDisplay(&fb);
+    if (rc != 0 || !fb) {
+        if (outRC) *outRC = rc ? rc : -2;
+        return NO;
+    }
+    rc = requestPower(fb, on ? 1 : 0);
+    if (outRC) *outRC = rc;
+    return rc == 0;
+}
+
+static int handlePanelPower(const char *arg) {
+    if (!arg || !arg[0]) arg = "1";
+    int rc = 0;
+    BOOL ok = NO;
+    BOOL on = YES;
+    if (equal(arg, "cycle")) {
+        on = NO;
+        zxIOMFBSetPanelPower(YES, NULL);
+        usleep(200000);
+        ok = zxIOMFBSetPanelPower(NO, &rc);
+    } else if (equal(arg, "0") || equal(arg, "off") || equal(arg, "false")) {
+        on = NO;
+        ok = zxIOMFBSetPanelPower(NO, &rc);
+    } else {
+        on = YES;
+        ok = zxIOMFBSetPanelPower(YES, &rc);
+    }
+    printf("{\"ok\":%s,\"on\":%s,\"rc\":%d}\n", ok ? "true" : "false", on ? "true" : "false", rc);
+    return ok ? 0 : 1;
+}
+
 static int spawnAndWait(const char *path, char *const argv[]) {
     if (!path || access(path, X_OK) != 0) return -1;
     pid_t pid = 0;
@@ -136,11 +185,12 @@ static int handleSBReload(void) {
 }
 
 static int handleUserspaceReboot(void) {
-    // Release SMC charge inhibit before userspace reboot so charging is never stuck.
+    // Release SMC charge inhibit and restore display panel power before userspace reboot.
     uint32_t chte = 0;
     uint8_t chie = 0;
     zxSMCWriteKey("CHTE", &chte, sizeof(chte));
     zxSMCWriteKey("CHIE", &chie, sizeof(chie));
+    zxIOMFBSetPanelPower(YES, NULL);
 
     NSString *launchctl = [jbroot(@"/usr/bin/launchctl") copy];
     char *argv[] = {(char *)"launchctl", (char *)"reboot", (char *)"userspace", NULL};
@@ -191,13 +241,16 @@ int getSpringboardSocket() {
 int main(int argc, char *argv[], char *envp[]) {
     @autoreleasepool {
         if (argc < 2) {
-            NSLog(@"com.iossfp.cli: usage: iossfpb [-e <cmd> | -pr <raw> | --smc-charge <0|1> | --sbreload | --userspace-reboot]");
-            printf("com.iossfp.cli: usage: iossfpb [-e <cmd> | -pr <raw> | --smc-charge <0|1> | --sbreload | --userspace-reboot]\n");
+            NSLog(@"com.iossfp.cli: usage: iossfpb [-e <cmd> | -pr <raw> | --smc-charge <0|1> | --panel-power <0|1|cycle> | --sbreload | --userspace-reboot]");
+            printf("com.iossfp.cli: usage: iossfpb [-e <cmd> | -pr <raw> | --smc-charge <0|1> | --panel-power <0|1|cycle> | --sbreload | --userspace-reboot]\n");
             return 0;
         }
 
         if (equal(argv[1], "--smc-charge")) {
             return handleSMCCharge(argc >= 3 ? argv[2] : "0");
+        }
+        if (equal(argv[1], "--panel-power")) {
+            return handlePanelPower(argc >= 3 ? argv[2] : "1");
         }
         if (equal(argv[1], "--sbreload")) {
             return handleSBReload();

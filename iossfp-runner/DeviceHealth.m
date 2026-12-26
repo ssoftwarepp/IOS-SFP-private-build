@@ -220,6 +220,116 @@ static BOOL zxSetSMCChargeInhibit(BOOL inhibited) {
     return zxRunHelperSync(@[@"--smc-charge", inhibited ? @"1" : @"0"], YES) == 0;
 }
 
+typedef int (*ZXIOMFBMainDisplayFn)(void **);
+typedef int (*ZXIOMFBPowerChangeFn)(void *, int);
+
+static BOOL sPanelPoweredOffByRunner = NO;
+
+static dispatch_queue_t zxPanelQueue(void) {
+    static dispatch_queue_t q = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        q = dispatch_queue_create("com.iossfp.panel", DISPATCH_QUEUE_SERIAL);
+    });
+    return q;
+}
+
+static NSNumber *zxReadBacklightMicroAmpsRunner(void) {
+    NSDictionary *props = zxIORegistryProps("AppleARMBacklight");
+    NSDictionary *params = [props[@"IODisplayParameters"] isKindOfClass:[NSDictionary class]] ? props[@"IODisplayParameters"] : nil;
+    NSDictionary *bma = [params[@"BrightnessMicroAmps"] isKindOfClass:[NSDictionary class]] ? params[@"BrightnessMicroAmps"] : nil;
+    id val = bma[@"value"];
+    return [val isKindOfClass:[NSNumber class]] ? (NSNumber *)val : nil;
+}
+
+static BOOL zxIOMFBSetPanelPowerDirect(BOOL on, int *outRC) {
+    static ZXIOMFBMainDisplayFn mainDisplay = NULL;
+    static ZXIOMFBPowerChangeFn requestPower = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *handle = dlopen("/System/Library/PrivateFrameworks/IOMobileFramebuffer.framework/IOMobileFramebuffer", RTLD_NOW);
+        if (!handle) return;
+        mainDisplay = (ZXIOMFBMainDisplayFn)dlsym(handle, "IOMobileFramebufferGetMainDisplay");
+        requestPower = (ZXIOMFBPowerChangeFn)dlsym(handle, "IOMobileFramebufferRequestPowerChange");
+    });
+    if (!mainDisplay || !requestPower) {
+        if (outRC) *outRC = -1;
+        return NO;
+    }
+    void *fb = NULL;
+    int rc = mainDisplay(&fb);
+    if (rc != 0 || !fb) {
+        if (outRC) *outRC = rc ? rc : -2;
+        return NO;
+    }
+    rc = requestPower(fb, on ? 1 : 0);
+    if (outRC) *outRC = rc;
+    return rc == 0;
+}
+
+static BOOL zxSetPanelPowerLocked(BOOL on, BOOL cycle, NSString **outMethod, int *outRC) {
+    int directRC = 0;
+    BOOL ok = NO;
+    NSString *method = @"unavailable";
+
+    if (cycle && !on) {
+        if (zxIOMFBSetPanelPowerDirect(YES, &directRC)) {
+            usleep(200000);
+            ok = zxIOMFBSetPanelPowerDirect(NO, &directRC);
+            if (ok) method = @"iomfb_direct";
+        }
+        if (!ok) {
+            if (zxRunHelperSync(@[@"--panel-power", @"cycle"], YES) == 0) {
+                ok = YES;
+                method = @"iomfb_sudo_helper";
+            }
+        }
+    } else {
+        if (zxIOMFBSetPanelPowerDirect(on, &directRC)) {
+            ok = YES;
+            method = @"iomfb_direct";
+        } else if (zxRunHelperSync(@[@"--panel-power", on ? @"1" : @"0"], YES) == 0) {
+            ok = YES;
+            method = @"iomfb_sudo_helper";
+        }
+    }
+
+    if (ok) {
+        sPanelPoweredOffByRunner = !on;
+    } else if (on) {
+        sPanelPoweredOffByRunner = NO;
+    }
+    if (outMethod) *outMethod = method;
+    if (outRC) *outRC = directRC;
+    return ok;
+}
+
+static NSDictionary *zxHandleSetPanelPower(NSDictionary *params) {
+    BOOL on = ![params[@"on"] isKindOfClass:[NSNumber class]] || [params[@"on"] boolValue];
+    BOOL cycle = [params[@"cycle"] isKindOfClass:[NSNumber class]] && [params[@"cycle"] boolValue];
+    __block BOOL ok = NO;
+    __block NSString *method = @"unavailable";
+    __block int directRC = 0;
+    dispatch_sync(zxPanelQueue(), ^{
+        ok = zxSetPanelPowerLocked(on, cycle, &method, &directRC);
+    });
+    NSMutableDictionary *out = [@{
+        @"ok": @(ok),
+        @"on": @(on),
+        @"method": method ?: @"unavailable",
+        @"direct_rc": @(directRC),
+    } mutableCopy];
+    NSNumber *uA = zxReadBacklightMicroAmpsRunner();
+    if (uA) {
+        out[@"backlight_microamps"] = uA;
+        out[@"panel_lit"] = @(uA.integerValue > 0);
+    }
+    if (!ok) {
+        out[@"error"] = @"IOMobileFramebufferRequestPowerChange unavailable";
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // 2. Config, Persistence & Snapshot Helpers
 // ---------------------------------------------------------------------------
@@ -640,6 +750,11 @@ static void zxReleasePowerControlsInternal(void) {
     if (![zxThermalSimMode() isEqualToString:@"off"]) {
         zxSetThermalSimMode(@"off");
     }
+    dispatch_sync(zxPanelQueue(), ^{
+        if (sPanelPoweredOffByRunner) {
+            zxSetPanelPowerLocked(YES, NO, NULL, NULL);
+        }
+    });
     if (sHistory) {
         zxPersistHealthState();
     }
@@ -1053,6 +1168,10 @@ NSDictionary *ZXHandleSystemHealthRequest(NSDictionary *request) {
 
     if ([action isEqualToString:@"get_system_metrics"]) {
         return zxSystemMetricsSample(request);
+    }
+
+    if ([action isEqualToString:@"set_panel_power"]) {
+        return zxHandleSetPanelPower(request);
     }
 
     if ([action isEqualToString:@"safe_reboot"]) {
