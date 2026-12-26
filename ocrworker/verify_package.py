@@ -56,7 +56,7 @@ def inspect_deb(package, manifest):
             offset += size
         if offset != command_bytes or not ios_platform:
             raise ValueError("OCR worker is not built for iOS")
-        for name in ("det.onnx", "rec.onnx", "dictionary.json", "sha256.json"):
+        for name in ("det.ncnn.param", "det.ncnn.bin", "rec.ncnn.param", "rec.ncnn.bin", "dictionary.json", "sha256.json"):
             entry = members.get(prefix + MODELS + name)
             if not entry or not entry.isfile():
                 raise ValueError("missing package resource: " + name)
@@ -75,7 +75,7 @@ def main():
     args = parser.parse_args()
     manifest = json.loads((ROOT / "third_party/paddleocr/models/sha256.json").read_text())
     inspect_deb(args.deb, manifest)
-    print("PASS", args.deb, "worker and four model resources")
+    print("PASS", args.deb, "worker and six model resources")
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ IOS-SFP 是面向 iOS 15–18 越狱环境（Rootless / Roothide）的原生自�
 - 云更新与脚本加密（`.sfb` / 双 TOFU / 24h 守护）技术文档：[CLOUD_UPDATE.md](CLOUD_UPDATE.md)
 - AX 参数化与稳定性 / `visible2095` 诊断文档：[AX_PARAMS_AND_STABILITY_20261202.md](AX_PARAMS_AND_STABILITY_20261202.md)、[AX_VISIBLE2095_DIAGNOSTICS.md](AX_VISIBLE2095_DIAGNOSTICS.md)
 
-当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp33-health20261225`（Rootless & Roothide 双包公开编译，零内置密钥）。
+当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp34-ncnn20261226`（Rootless & Roothide 双包公开编译，零内置密钥）。
 
 ---
 
@@ -29,7 +29,7 @@ iPhone 越狱设备（IOS-SFP .deb / com.iossfp.platform）
   ├─ iossfp.app           -> 设置页云更新配置、云脚本导入、按脚本开启 [24h] 守护、电池防鼓包开关与设备健康状态、脚本设置（index.html / ui.json）、日志查看
   ├─ pccontrol.dylib      -> SpringBoard 侧 Socket 6000 服务、8080 控制台、DeviceControl 设备控制（含无密码直解与 Home 回退）、XUI 设置页/运行时弹窗、AX 与守护恢复
   ├─ iossfp-runner        -> LaunchDaemon（com.iossfp.runner）：SFBCrypto 验签/解密、内存管道执行、离线密钥缓存、后台预下载热重载、电池防鼓包（SMC CHTE）/温控/健康遥测与安全自愈重启
-  └─ iossfp-ocr-worker    -> arm64 独立推理进程（OpenCV 模板匹配 + PaddleOCR ONNX）
+  └─ iossfp-ocr-worker    -> arm64 独立推理进程（OpenCV 模板匹配 + PaddleOCR ncnn CPU FP16）
 ```
 
 ---
@@ -85,7 +85,7 @@ iPhone 越狱设备（IOS-SFP .deb / com.iossfp.platform）
   - `.bdl` 脚本包支持零前端代码放置 `ui.json`（自动由内置 iOS 风格渲染器 `/usr/share/iossfp/ui/xui_renderer.html` 渲染，保留 `index.html` + `settings.js` 100% 兼容）：内置 16 类控件、`showWhen` 条件显隐、`app_picker` / `vpn_picker`、穿透隐藏截取真实底层屏幕的 `rect_picker` 拖框与 `poscolor_picker` 取点取色，以及快捷动作按钮。
   - 所有设置页（含自定义 `index.html`）自动注入 `window.iosSfpBridge.call(method, params)`（`list_apps`、`list_vpns`、`screenshot`、`get/set_clipboard`、`get_device_info`、`reset_settings`、`cancel`）。
   - **运行时阻塞交互弹窗（Task 52 `device.show_ui`）**：脚本运行中途可随时弹出表单/截图验证码页并阻塞等待用户提交或取消，直接返回结果字典且不污染包内 `settings.json`。详见 [SCRIPT_SETTINGS.md](SCRIPT_SETTINGS.md)。
-- **屏幕、图像与离线 OCR（Task 30 / 33 / 49）**：全屏与区域裁剪 PNG/JPEG 截图；Task 33 原生多图默认经常驻 `arm64` 进程 `iossfp-ocr-worker` + `mmap` 共享内存零拷贝走 OpenCV 引擎（保留 `legacy_ssd` 回退），支持多模板、批查 `items`、ROI、多尺度、透明/外置掩模、灰度、`frameId` 双槽复用、物理 IOSurface 直读旋转、延迟 ROI 转换及帧间差分；Task 49 `TASK_PADDLE_OCR` 与 `device.paddle_ocr()` 直接复用同进程 PP-OCRv5 ONNX 识别。
+- **屏幕、图像与离线 OCR（Task 30 / 33 / 49）**：全屏与区域裁剪 PNG/JPEG 截图；Task 33 原生多图默认经常驻 `arm64` 进程 `iossfp-ocr-worker` + `mmap` 共享内存零拷贝走 OpenCV 引擎（保留 `legacy_ssd` 回退），支持多模板、批查 `items`、ROI、多尺度、透明/外置掩模、灰度、`frameId` 双槽复用、物理 IOSurface 直读旋转、延迟 ROI 转换及帧间差分；Task 49 `TASK_PADDLE_OCR` 与 `device.paddle_ocr()` 直接复用同进程 PP-OCRv5 Mobile（18,385 字）**ncnn CPU FP16** 离线识别（ARMv8.2 NEON 加速，纯 CPU 零 Metal/CoreML/libomp 依赖）。
 - **无障碍元素（Task 32 / 34）**：前台应用/SpringBoard AX 候选元素树抓取（支持 `compactAttrs`、`filter` 流式过滤、`attrScope` 与 `visible2095`）及指定逻辑/物理坐标命中元素。
 - **中文远程控制台（8080）**：提供脚本编辑、截图、图色、元素树、AX 框叠加点击、定位代码/标注图导出，以及 `POST /api/ocr`（`vision` / `paddleocr`）。源码见 [DashboardTools.inc](app/iossfp/DashboardTools.inc)、[AdvancedTools.inc](app/iossfp/AdvancedTools.inc)。
 - **加密脚本（`.sfb`）、离线缓存与 24h 云更新（Task 50）**：`AES-256-CBC + HMAC-SHA256`（Encrypt-then-MAC）+ `ECDSA P-256` 签名校验、内存管道 `fd=3` 加载 Python（明文 `.py` 不落盘）、Keychain/本机根密钥密封离线缓存、两阶段暂存热更新（全面支持 `ui.json` 打包与 `.prev/` 回滚）、单日 20 MiB 截断 + 48 小时日志自动清理。详见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。
@@ -104,7 +104,7 @@ IOS-SFP/
   pccontrol/                # SpringBoard Tweak（SocketServer / Task / DeviceControl / ScriptSettings / Play / Runner / AX / Screen）
   iossfp-runner/            # LaunchDaemon（com.iossfp.runner：SFBCrypto / SFBExecutor / CloudUpdater / DeviceHealth）
   iossfp-binary/            # 命令行与提权辅助工具（iossfpb：含 --smc-charge / --sbreload / --userspace-reboot）
-  ocrworker/                # arm64 独立视觉进程（iossfp-ocr-worker：PaddleOCR ONNX + OpenCV 模板匹配 + verify_package.py）
+  ocrworker/                # arm64 独立视觉进程（iossfp-ocr-worker：PaddleOCR ncnn FP16 + OpenCV 模板匹配 + verify_package.py）
   appdelegate/              # 应用侧键盘回退辅助 Tweak
   layout/                   # .deb 打包布局（DEBIAN/postinst*、Python iossfp SDK、内置 xui_renderer.html、Settings Form 示例）
   Example-Scripts/          # 开发参考示例（含 XUI Schema Form.bdl 声明式 ui.json 完整样例）
@@ -115,7 +115,7 @@ IOS-SFP/
     release_ui.py           # PC 本地网页发版工作台（默认 127.0.0.1:18765，自动端口避让）
   start_release_ui.bat      # Windows 双击启动 PC 发版台
   tests/                    # 240+ 项 Python 单测 + tests/native/ 跨端原生测试
-  third_party/paddleocr/    # ONNX Runtime 1.20.1 + OpenCV 4.10.0 iOS 静态库与 PP-OCRv5 模型
+  third_party/paddleocr/    # ncnn 20261020 (CPU FP16 + SimpleOMP) + OpenCV 4.10.0 iOS 静态库与 PP-OCRv5 FP16 模型
   .github/workflows/build.yml # macOS 自动化测试、App 构建与 Rootless/Roothide 双 .deb 打包
 ```
 
@@ -141,11 +141,25 @@ python3 ocrworker/verify_package.py packages/*.deb
 ## 六、目前验证边界
 
 - **已完成自动化与本机合约验证**：248 项 Python 单元/集成测试（含 `tests/test_device_control.py`、`tests/test_device_health.py`、`tests/test_xui_runtime.py`、`xui_renderer.html` Node.js 语法检查与全新品牌/标识清零校验）、macOS 原生 `SFBCrypto` 与 Task 34 向量测试、GitHub Actions Xcode `arm64/arm64e` App 编译与 Rootless/Roothide 双 `.deb` 打包。
-- **待真机实测确认项**：`com.iossfp.platform`（`1.0.2-sfp33-health20261225`）新版 `.deb` 安装到越狱 iPhone 后的真机全链路验证（HID Unicode 免注入输入、Blackout 息屏与物理键紧急恢复、无密码锁屏直解、SMC `CHTE` 电池限充与温控守护、设备健康遥测、安全自愈重启、网络/VPN 切换、声明式 `ui.json` 及运行时 `show_ui`）。
+- **待真机实测确认项**：`com.iossfp.platform`（`1.0.2-sfp34-ncnn20261226`）新版 `.deb` 安装到越狱 iPhone 后的真机全链路验证（ncnn PP-OCRv5 FP16 连续识别准确率/耗时/RSS、OpenCV 找图共存、HID Unicode 免注入输入、Blackout 息屏与物理键紧急恢复、无密码锁屏直解、SMC `CHTE` 电池限充与温控守护、设备健康遥测、安全自愈重启、网络/VPN 切换、声明式 `ui.json` 及运行时 `show_ui`）。
 
 ---
 
 ## 七、版本演进记录
+
+### v30 离线 OCR 引擎升级：ONNX Runtime (FP32) → Tencent/ncnn 20261020 (CPU FP16)（2026-12-26，版本 `1.0.2-sfp34-ncnn20261226`）
+
+- **PP-OCRv5 Mobile 模型无损迁移至 ncnn FP16**：
+  - 使用 PNNX 20261020 将原有 PP-OCRv5 Mobile（18,385 字字典）`det.onnx` + `rec.onnx`（共 21.36 MB）转换为动态宽高 FP16 模型 `det.ncnn.{param,bin}`（2.38 MB）+ `rec.ncnn.{param,bin}`（8.26 MB），总模型体积缩减至 **10.64 MB**，保留动态 Det/Rec 分辨率及内置末尾 `Softmax`。
+  - 实测 6 张真实 iPhone 截图（211 行中英数字文本）对照原 ORT FP32 黄金基线：核心中文/数字/任务项识别保持高度一致，零 NaN/Inf、零乱码、零坐标错位；同步验证 `128×128` 至 `1024×512`（Det）及 `48×320` 至 `48×2048`（Rec）动态维度全部通过。
+- **纯 CPU thin `arm64` `libncnn.a`（零 Metal/CoreML/Vision/libomp）**：
+  - 基于 Tencent/ncnn `20261020` 源码在 macOS iOS SDK 编译纯 CPU 静态库（`NCNN_VULKAN=OFF`、`NCNN_OPENMP=ON`、`NCNN_SIMPLEOMP=ON`、`DEPLOYMENT_TARGET=13.0`、`ARCHS=arm64`），删除旧 24.35 MB `libonnxruntime.a` 及 ORT 头文件，保留 `libopencv_core.a` / `libopencv_imgproc.a` 零改动。
+- **`ocrworker/PaddleOCR.mm` 零契约破坏替换**：
+  - 配置 `num_threads=2`、`use_vulkan_compute=false`、`use_fp16_packed/storage/arithmetic=true`、`lightmode=true`（充分利用 Apple A 系列 ARMv8.2+ FP16 NEON 并及时释放中间 blob 降低 Jetsam 风险）。
+  - 保留原有 BGR 归一化均值/方差、Rec 归一化后右侧 `0.0f` 精确填充、`ClipperOffset(1.5)` 与退化框保护、每请求 5 资源 SHA-256 校验；`provider` 升级为 `"ncnn-cpu-fp16"`、`runtime` 为 `"ncnn-20261020"`。
+  - 上层 `pccontrol/PaddleOCRBridge.m`、`ocrworker/main.mm`、`ocrworker/TemplateMatchCV.mm`、TCP 6000 协议与 Python SDK 均保持零改动。
+- **构建与 CI 审计强化**：
+  - 同步更新顶层 `Makefile`、`ocrworker/Makefile`、`ocrworker/verify_package.py`（6 资源校验）、`ocrworker/check_paddle_binaries.py`（纳入 CI Rootless & Roothide 双包自动化 Mach-O/符号审计）、`dependencies.lock.json` 与 `tests/test_paddle_package_layout.py`。
 
 ### v29 电池防鼓包保护（SMC `CHTE`）+ 温控/健康遥测 + 无密码锁屏直解 + 安全自愈重启（2026-12-25，版本 `1.0.2-sfp33-health20261225`）
 
@@ -283,18 +297,19 @@ python3 ocrworker/verify_package.py packages/*.deb
 
 ## IOS-SFP 中的运行时文件
 
-已将**同一次运行**的 `runtime/ios/` 安装树逐文件复制到 `third_party/paddleocr/runtime/ios/`，覆盖先前运行生成的三个 `.a`，使头文件和库版本匹配；205 个文件在复制后与提取的安装树逐一核对。构建链接由 [ocrworker/Makefile](ocrworker/Makefile) 指向这里。
+`third_party/paddleocr/runtime/ios/` 存放纯 CPU thin `arm64` 的 `libncnn.a`（`Tencent/ncnn 20261020`，`NCNN_VULKAN=OFF`、`NCNN_OPENMP=ON`、`NCNN_SIMPLEOMP=ON`、`minos=13.0`、零外部 `libomp`/Metal/CoreML）与 OpenCV 4.10.0（`core` / `imgproc`）静态库，构建链接由 [ocrworker/Makefile](ocrworker/Makefile) 指向这里。
 
 | 文件（相对仓库根目录） | 字节 | SHA256 |
 | --- | ---: | --- |
-| [`third_party/paddleocr/runtime/ios/lib/libonnxruntime.a`](third_party/paddleocr/runtime/ios/lib/libonnxruntime.a) | 24,350,216 | `6d208c91a87c32d88f00b3b0b24598e3e3593f21b5ef6764f1550ef3f310b5bb` |
+| [`third_party/paddleocr/runtime/ios/lib/libncnn.a`](third_party/paddleocr/runtime/ios/lib/libncnn.a) | 6,564,272 | `db12a0854193a685590bbd56ea578053ecd0158d4cea9cb755c03d6c475770f2` |
 | [`third_party/paddleocr/runtime/ios/opencv/lib/libopencv_core.a`](third_party/paddleocr/runtime/ios/opencv/lib/libopencv_core.a) | 3,728,136 | `23cf0b4fa662f341f9300df1d88c9da2dc20f786d442fa5607ed071dde4ae095` |
 | [`third_party/paddleocr/runtime/ios/opencv/lib/libopencv_imgproc.a`](third_party/paddleocr/runtime/ios/opencv/lib/libopencv_imgproc.a) | 4,165,624 | `c79b666f813ad3fee10ebcae98b7016079098814645304881c450fb942bebf54` |
 
-ONNX Runtime 头文件位于 `third_party/paddleocr/runtime/ios/include/`（含 `onnxruntime_cxx_api.h`）；OpenCV 的完整安装头文件树位于 `third_party/paddleocr/runtime/ios/opencv/include/opencv4/opencv2/`（含 `core.hpp` 和 `imgproc.hpp`）。顶层 [Makefile](Makefile) 以 `onnxruntime_cxx_api.h` 是否存在决定是否将 `ocrworker` 纳入构建；现在这个条件已满足。
+ncnn 头文件位于 `third_party/paddleocr/runtime/ios/include/ncnn/`（含 `net.h`）；OpenCV 的完整安装头文件树位于 `third_party/paddleocr/runtime/ios/opencv/include/opencv4/opencv2/`（含 `core.hpp` 和 `imgproc.hpp`）。顶层 [Makefile](Makefile) 以 `include/ncnn/net.h` 是否存在决定是否将 `ocrworker` 纳入构建；现在这个条件已满足。
 
 ## 模型资源与验证状态
 
-`third_party/paddleocr/models/det.onnx`（4,826,518 字节，SHA256 `a431985659dc921974177a95adcfbb90fd9e51989a5e04d70d0b75f597b6e61d`）和 `rec.onnx`（16,534,782 字节，SHA256 `da72dc72ca4dc220df0dfde68c1dedc31c58d3e76a25871122e5056227d50092`）已按 [ios-mcp 依赖锁](https://github.com/ssoftwarepp/ios-mcp/blob/7f3611da20edacbbe7c71bcac7f692a5ba6a0ed7/third_party/paddleocr/dependencies.lock.json) 直接下载并核对。`det.yml`、`rec.yml`、`dictionary.json` 已有，恢复为源文件 LF 换行后，模型目录的五个资源全部匹配 `sha256.json`；`ocrworker/models/` 中对应三个配置文件也已恢复 LF。原始静态库 ZIP 仍保留在 ios-mcp 的 `artifacts/` 目录，本仓库使用的是最新运行的整套 runtime，不再使用旧 ZIP 中的三份 `.a`。
-
-**尚未验证 IOS-SFP 本仓库 worker 的实际编译、安装及真机 OCR**；参考项目的 worker 编译与单测通过并不等于 IOS-SFP 构建通过。没有为 IOS-SFP 提交或推送上述资源。
+`third_party/paddleocr/models/` 存放由 PNNX 20261020 转换的 PP-OCRv5 Mobile FP16 动态模型（保留 18,385 字 `dictionary.json`，总模型体积 **10.64 MB**，全部通过 `sha256.json` 校验）：
+- `det.ncnn.param`（23,386 B，`cc0cd8ca6fe80e008f73e7657052584db25c193cd78c031ccca041a42f70db71`）与 `det.ncnn.bin`（2,357,216 B，`6ac1844ccec3a93922bf7aa5126e940cfa9ea11e53e38b2ad169166e3ebf50bc`）
+- `rec.ncnn.param`（19,336 B，`b9b7fad88fc6aaa381beeb121e1afdb9646ca25b8abfb873f07a0e38c3cf3e54`）与 `rec.ncnn.bin`（8,242,276 B，`00f47fd50354e882005a56e8ae5307fbcde76ccd2fcfc3bd45eba53cfd40bce4`）
+- `dictionary.json`（129,173 B，`43308a883b3ec2c074b97515e392ad1c4c18b227abfffbd0030fc163dcdd4477`）

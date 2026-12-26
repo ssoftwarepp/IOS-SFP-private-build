@@ -44,7 +44,7 @@ keeps its existing partial-result convention: an OCR failure is in `ocr_error`,
 while accessibility data remains available. It does not try another engine.
 
 `recognition.engine` identifies the selected engine. Paddle results also report
-`provider=CPUExecutionProvider`, runtime/model versions and worker PID. The fixed
+`provider=ncnn-cpu-fp16`, runtime (`ncnn-20261020`) / model (`PP-OCRv5_mobile`) versions and worker PID. The fixed
 mobile model does not have Vision's fast/accurate switch; `fast` is accepted for
 compatibility and this is disclosed in `recognition.adjustments`. The bilingual
 model's alphabet is not restricted by a language hint. Unsupported hints fail.
@@ -65,12 +65,11 @@ Exact URLs, source revisions and SHA256 values are in
 
 | Component | Pinned version | Use / license |
 |---|---|---|
-| ONNX Runtime | 1.20.1, built from source | CPU EP only, MIT |
-| PP-OCRv5_mobile_det | PaddlePaddle official ONNX export, pinned HF revision | float32, IR 6, opset 11; Apache-2.0 |
-| PP-OCRv5_mobile_rec | PaddlePaddle official ONNX export, pinned HF revision | float32, IR 3, opset 7; Apache-2.0 |
-| OpenCV | 4.10.0, core/imgproc only | native preprocessing/postprocessing; Apache-2.0 |
+| Tencent/ncnn | 20261020, built from source | CPU FP16 + SimpleOMP (zero Vulkan/Metal/CoreML/libomp), BSD-3-Clause |
+| PP-OCRv5_mobile_det | PNNX 20261020 FP16 from PaddlePaddle pinned HF revision | float16 weights, dynamic W/H (`det.ncnn.param`/`det.ncnn.bin`); Apache-2.0 |
+| PP-OCRv5_mobile_rec | PNNX 20261020 FP16 from PaddlePaddle pinned HF revision | float16 weights, dynamic W, 18,385 CTC classes (`rec.ncnn.param`/`rec.ncnn.bin`); Apache-2.0 |
+| OpenCV | 4.10.0, core/imgproc only | native preprocessing/postprocessing & TemplateMatchCV; Apache-2.0 |
 | Clipper | 6.4.2 from PaddleOCR v3.0.3 | DB polygon unclip; Boost 1.0 |
-| Eigen | e7248b26a1ed53fa030c5c459f7ea095dfd276ac | ORT CPU dependency; MPL-2.0 |
 
 ORT 1.20.1's own [iOS build configuration](https://github.com/microsoft/onnxruntime/blob/v1.20.1/tools/ci_build/github/apple/default_full_ios_framework_build_settings.json)
 targets iOS 13 for iPhone. We build our own CPU-only runtime: unlike the default

@@ -2,13 +2,14 @@
 #import <ImageIO/ImageIO.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CommonCrypto/CommonDigest.h>
-#include <onnxruntime_cxx_api.h>
+#include <ncnn/net.h>
 #include <opencv2/core.hpp>
 #include <opencv2/imgproc.hpp>
 #include "../third_party/paddleocr/clipper/clipper.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 #include <unistd.h>
@@ -60,55 +61,38 @@ Quad corners(const cv::RotatedRect &rect) {
     q[1] = p[p[2].y < p[3].y ? 2 : 3]; q[2] = p[p[2].y < p[3].y ? 3 : 2];
     return q;
 }
-std::vector<float> normalize(const cv::Mat &bgr, int paddedWidth, bool detection) {
-    size_t plane = (size_t)bgr.rows * paddedWidth;
-    std::vector<float> tensor(plane * 3, 0.f); // Rec right padding is zero AFTER normalization.
-    const float means[] = {.485f, .456f, .406f}, stds[] = {.229f, .224f, .225f};
-    for (int y = 0; y < bgr.rows; y++) {
-        const cv::Vec3b *row = bgr.ptr<cv::Vec3b>(y);
-        for (int x = 0; x < bgr.cols; x++) for (int c = 0; c < 3; c++) {
-            float value = row[x][c] / 255.f;
-            tensor[c * plane + y * paddedWidth + x] = detection ? (value - means[c]) / stds[c] : value * 2.f - 1.f;
-        }
-    }
-    return tensor;
-}
 struct Runtime {
-    Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "ios-mcp-paddleocr"};
-    std::unique_ptr<Ort::Session> det, rec;
+    ncnn::Net det, rec;
     Runtime(NSString *directory) {
         cv::setNumThreads(1);
-        auto providers = Ort::GetAvailableProviders();
-        require(providers.size() == 1 && providers[0] == "CPUExecutionProvider", "runtime must contain CPUExecutionProvider ONLY");
-        Ort::SessionOptions options;
-        options.SetIntraOpNumThreads(2);
-        options.SetInterOpNumThreads(1);
-        options.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
-        options.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-        options.DisableCpuMemArena(); // Prevent retained arenas from growing with dynamic input sizes.
-        options.DisableMemPattern();
-        options.AddConfigEntry("session.intra_op.allow_spinning", "0");
-        options.AddConfigEntry("session.inter_op.allow_spinning", "0");
-        // CPU EP is registered by ORT by default. Do not append ANY accelerator provider.
-        det = std::make_unique<Ort::Session>(env, [directory stringByAppendingPathComponent:@"det.onnx"].fileSystemRepresentation, options);
-        rec = std::make_unique<Ort::Session>(env, [directory stringByAppendingPathComponent:@"rec.onnx"].fileSystemRepresentation, options);
-        for (auto *session : {det.get(), rec.get()}) {
-            require(session->GetInputCount() == 1 && session->GetOutputCount() == 1, "unexpected model inputs/outputs");
-            require(session->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-                    "model input must be float32");
-        }
-        fprintf(stderr, "[PaddleOCR] initialized ORT=%s provider=CPUExecutionProvider pid=%d\n", OrtGetApiBase()->GetVersionString(), getpid());
+        auto configure = [](ncnn::Option &opt) {
+            opt.num_threads = 2;              // Match prior 2-thread budget; avoid Jetsam spikes.
+            opt.use_vulkan_compute = false;   // Strict CPU-only inference.
+            opt.use_fp16_packed = true;
+            opt.use_fp16_storage = true;
+            opt.use_fp16_arithmetic = true;   // ARMv8.2+ FP16 NEON acceleration.
+            opt.lightmode = true;             // Release intermediate blobs promptly.
+        };
+        configure(det.opt);
+        configure(rec.opt);
+        require(det.load_param([directory stringByAppendingPathComponent:@"det.ncnn.param"].fileSystemRepresentation) == 0,
+                "failed to load det.ncnn.param");
+        require(det.load_model([directory stringByAppendingPathComponent:@"det.ncnn.bin"].fileSystemRepresentation) == 0,
+                "failed to load det.ncnn.bin");
+        require(rec.load_param([directory stringByAppendingPathComponent:@"rec.ncnn.param"].fileSystemRepresentation) == 0,
+                "failed to load rec.ncnn.param");
+        require(rec.load_model([directory stringByAppendingPathComponent:@"rec.ncnn.bin"].fileSystemRepresentation) == 0,
+                "failed to load rec.ncnn.bin");
+        fprintf(stderr, "[PaddleOCR] initialized runtime=ncnn-20261020 provider=ncnn-cpu-fp16 threads=%d pid=%d\n",
+                det.opt.num_threads, getpid());
     }
-    Ort::Value run(Ort::Session &session, std::vector<float> &input, int h, int w) {
-        std::array<int64_t, 4> shape{1, 3, h, w};
-        auto info = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-        auto tensor = Ort::Value::CreateTensor<float>(info, input.data(), input.size(), shape.data(), shape.size());
-        const char *inputs[] = {"x"}, *outputs[] = {"fetch_name_0"};
-        auto result = session.Run(Ort::RunOptions{nullptr}, inputs, &tensor, 1, outputs, 1);
-        require(result[0].IsTensor(), "model output is not a tensor");
-        require(result[0].GetTensorTypeAndShapeInfo().GetElementType() == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT,
-                "model output must be float32");
-        return std::move(result[0]);
+    ncnn::Mat run(const ncnn::Net &net, const ncnn::Mat &input) {
+        ncnn::Extractor ex = net.create_extractor();
+        require(ex.input("in0", input) == 0, "ncnn extractor input failed");
+        ncnn::Mat output;
+        require(ex.extract("out0", output) == 0, "ncnn extractor extract failed");
+        require(!output.empty() && output.elemsize == sizeof(float), "model output must be float32");
+        return output;
     }
 };
 std::vector<Quad> detect(Runtime &runtime, const cv::Mat &image) {
@@ -117,12 +101,14 @@ std::vector<Quad> detect(Runtime &runtime, const cv::Mat &image) {
     int w = std::max(128, (((int)(image.cols * ratio) + 127) / 128) * 128);
     int h = std::max(128, (((int)(image.rows * ratio) + 127) / 128) * 128);
     cv::Mat resized; cv::resize(image, resized, cv::Size(w, h), 0, 0, cv::INTER_LINEAR);
-    auto input = normalize(resized, w, true);
-    auto output = runtime.run(*runtime.det, input, h, w);
-    auto shape = output.GetTensorTypeAndShapeInfo().GetShape();
-    require(shape.size() == 4 && shape[0] == 1 && shape[1] == 1 && shape[2] == h && shape[3] == w,
-            "unexpected detector output shape");
-    cv::Mat probabilities(h, w, CV_32F, output.GetTensorMutableData<float>()), bitmap;
+    if (!resized.isContinuous()) resized = resized.clone();
+    ncnn::Mat input = ncnn::Mat::from_pixels(resized.data, ncnn::Mat::PIXEL_BGR, w, h);
+    const float detMeans[3] = {0.485f * 255.f, 0.456f * 255.f, 0.406f * 255.f};
+    const float detNorms[3] = {1.f / (0.229f * 255.f), 1.f / (0.224f * 255.f), 1.f / (0.225f * 255.f)};
+    input.substract_mean_normalize(detMeans, detNorms);
+    ncnn::Mat output = runtime.run(runtime.det, input);
+    require(output.c == 1 && output.h == h && output.w == w, "unexpected detector output shape");
+    cv::Mat probabilities(h, w, CV_32F, output.channel(0)), bitmap;
     cv::compare(probabilities, .3, bitmap, cv::CMP_GT);
     std::vector<std::vector<cv::Point>> contours;
     cv::findContours(bitmap, contours, cv::RETR_LIST, cv::CHAIN_APPROX_SIMPLE);
@@ -213,7 +199,7 @@ cv::Mat crop(const cv::Mat &image, const Quad &q) {
 }
 - (void)checkResources {
     // Verify on EVERY request, including warm sessions: removal/corruption must never be hidden.
-    for (NSString *name in @[@"det.onnx", @"rec.onnx", @"dictionary.json"]) {
+    for (NSString *name in @[@"det.ncnn.param", @"det.ncnn.bin", @"rec.ncnn.param", @"rec.ncnn.bin", @"dictionary.json"]) {
         NSData *data = [NSData dataWithContentsOfFile:[_directory stringByAppendingPathComponent:name]
                                              options:NSDataReadingMappedIfSafe error:nil];
         require(data != nil && data.length <= 32 * 1024 * 1024, "model/dictionary missing or oversized");
@@ -250,6 +236,8 @@ cv::Mat crop(const cv::Mat &image, const Quad &q) {
         auto boxes = detect(*_runtime, region);
         double minConfidence = [request[@"min_confidence"] doubleValue];
         require(std::isfinite(minConfidence) && minConfidence >= 0 && minConfidence <= 1, "invalid confidence threshold");
+        const float recMeans[3] = {127.5f, 127.5f, 127.5f};
+        const float recNorms[3] = {1.f / 127.5f, 1.f / 127.5f, 1.f / 127.5f};
         for (const auto &box : boxes) {
             cv::Mat line = crop(region, box), resized;
             if (line.empty()) continue;
@@ -257,17 +245,31 @@ cv::Mat crop(const cv::Mat &image, const Quad &q) {
             require(contentW <= 2048, "text line too wide (2048 normalized pixels); use a smaller region");
             int inputW = std::max(320, contentW);
             cv::resize(line, resized, cv::Size(contentW, 48), 0, 0, cv::INTER_LINEAR);
-            auto input = normalize(resized, inputW, false);
-            auto output = _runtime->run(*_runtime->rec, input, 48, inputW);
-            auto shape = output.GetTensorTypeAndShapeInfo().GetShape();
-            require(shape.size() == 3 && shape[0] == 1 && shape[2] == (int64_t)_dictionary.count && shape[1] <= 2048,
+            if (!resized.isContinuous()) resized = resized.clone();
+            ncnn::Mat content = ncnn::Mat::from_pixels(resized.data, ncnn::Mat::PIXEL_BGR, contentW, 48);
+            content.substract_mean_normalize(recMeans, recNorms);
+            ncnn::Mat input;
+            if (inputW == contentW) {
+                input = content;
+            } else {
+                input.create(inputW, 48, 3);
+                input.fill(0.f); // Rec right padding is exact zero AFTER normalization.
+                for (int c = 0; c < 3; c++) {
+                    const ncnn::Mat srcC = content.channel(c);
+                    ncnn::Mat dstC = input.channel(c);
+                    for (int rowY = 0; rowY < 48; rowY++) {
+                        std::memcpy(dstC.row(rowY), srcC.row(rowY), (size_t)contentW * sizeof(float));
+                    }
+                }
+            }
+            ncnn::Mat output = _runtime->run(_runtime->rec, input);
+            require(output.dims == 2 && output.c == 1 && output.w == (int)_dictionary.count && output.h > 0 && output.h <= 2048,
                     "recognizer output/dictionary mismatch");
-            const float *data = output.GetTensorData<float>();
             NSMutableString *text = [NSMutableString string];
             double confidence = 0; int count = 0; int previous = -1;
-            for (int t = 0; t < shape[1]; t++) {
-                const float *row = data + t * shape[2];
-                int index = (int)(std::max_element(row, row + shape[2]) - row);
+            for (int t = 0; t < output.h; t++) {
+                const float *row = output.row(t);
+                int index = (int)(std::max_element(row, row + output.w) - row);
                 float probability = row[index];
                 require(std::isfinite(probability) && probability >= 0 && probability <= 1.001, "invalid CTC probabilities");
                 if (index && index != previous) {
@@ -282,7 +284,7 @@ cv::Mat crop(const cv::Mat &image, const Quad &q) {
                 @"box": @[@(left / fullW), @(top / fullH), @((r - left) / fullW), @((b - top) / fullH)]}];
         }
     }
-    return @{@"texts": texts, @"provider": @"CPUExecutionProvider", @"runtime": @"onnxruntime-1.20.1",
+    return @{@"texts": texts, @"provider": @"ncnn-cpu-fp16", @"runtime": @"ncnn-20261020",
              @"model": @"PP-OCRv5_mobile", @"worker_pid": @(getpid())};
 }
 @end

@@ -1,6 +1,6 @@
 # IOS-SFP 接口参考
 
-适用源码：本仓库当前 HTTP、Socket、Python 实现（对应 `1.0.2-sfp33-health20261225`）。本文按实际代码说明参数、返回值、异常与注意事项，不把浏览器调试页面当作脚本运行的前置条件。
+适用源码：本仓库当前 HTTP、Socket、Python 实现（对应 `1.0.2-sfp34-ncnn20261226`）。本文按实际代码说明参数、返回值、异常与注意事项，不把浏览器调试页面当作脚本运行的前置条件。
 
 - **覆盖范围**：项目公开的 **25 个**控制台 HTTP 路由、TCP 6000 全部核心任务（含 Task 30–36、42–52）、`iossfp.client.IOSSFP`（别名 `iossfp`）的 **81 个**公开方法（含 `disconnect`/`reconnect`/`crop_image`，不含 `__init__` 与私有方法），以及 `iossfp.automation` / `iossfp.batch_scan` 进程内辅助函数。
 - **相关专题文档**：脚本设置页与声明式 XUI（`ui.json` / `show_ui` / `window.iosSfpBridge`）见 [SCRIPT_SETTINGS.md](SCRIPT_SETTINGS.md)；加密脚本与云更新见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。
@@ -163,7 +163,7 @@ curl -X POST "http://$DEVICE_IP:8080/api/ocr?token=$PAIR_TOKEN" -H 'Content-Type
 | 46 设置剪切板 | Base64 编码的 UTF-8 文本 | `0\r\n`；失败 `-1;;原因\r\n`。 |
 | 47 免注入文本输入 | `TASK_INPUT_TEXT`：Base64 编码的 UTF-8 文本（支持中英文/Emoji/符号/换行）；优先走 `IOHIDEventCreateUnicodeEvent`（UTF-16LE）直达前台，不可用时回退 `appdelegate` 分布式通知 | `0\r\n`；非法 Base64 返回 `-1;;Invalid input text\r\n`。 |
 | 48 硬件按键 | `TASK_PRESS_KEY`：`<key>[;;<durationMs>]`；支持键盘键 `enter/return/tab/delete/del/backspace/space/up/down/left/right`（HID Page `0x07`）与物理键 `home/power/volume_up/volume_down/mute`（Consumer Page `0x0C`）；`durationMs` 1..5000（默认 50/100） | `0\r\n`；非法键名或分发失败 `-1;;原因\r\n`。 |
-| 49 PaddleOCR | 可选 Base64(UTF-8 JSON `{"region":[x,y,w,h],"minConfidence":0.3,"screenshot":"/abs/path.png"}`)；省略 `region` 默认全屏 `[0,0,0,0]`，省略 `minConfidence` 默认 `0.3`，省略 `screenshot` 实时截屏 | `0;;application/json;;N\r\n` + JSON `{texts:[{text,x,y,width,height,confidence}],engine:"paddleocr",provider,worker_pid}`；失败 `-1;;原因\r\n`。 |
+| 49 PaddleOCR | 可选 Base64(UTF-8 JSON `{"region":[x,y,w,h],"minConfidence":0.3,"screenshot":"/abs/path.png"}`)；省略 `region` 默认全屏 `[0,0,0,0]`，省略 `minConfidence` 默认 `0.3`，省略 `screenshot` 实时截屏 | `0;;application/json;;N\r\n` + JSON `{texts:[{text,x,y,width,height,confidence}],engine:"paddleocr",provider:"ncnn-cpu-fp16",worker_pid}`；失败 `-1;;原因\r\n`。 |
 | 50 云同步指令 | `TASK_CLOUD_SYNC`（仅限本机 loopback `127.0.0.1`）：Base64(UTF-8 JSON `{action,...}`)；供 `iossfp.app` 与 `iossfp-runner` 间执行 `probe_cert` / `trust_cert` / `sync_catalog` / `install` 等云更新操作 | `0;;application/json;;N\r\n` + JSON 结果；非本机来源或非法请求返回 `-1;;原因\r\n`。 |
 | 51 设备控制中枢 | `TASK_DEVICE_CONTROL`：Base64(UTF-8 JSON `{"action":"<名称>", ...}`)；支持 21 个 action：`open_url`、`get_screen_state`、`set_blackout`、`unlock_screen`、`wake_screen`、`get_brightness`、`set_brightness`、`get_volume`、`set_volume`、`set_mute`、`get_network_state`、`set_network`、`get_vpn_state`、`set_vpn`、`get_system_alert`、`dismiss_system_alert`、`get_device_health`、`configure_device_health`、`get_process_memory`、`get_system_metrics`、`safe_reboot` | `0;;application/json;;N\r\n` + 定长 JSON（含 `ok:true/false` 及各 action 字段，详见第 5.6 节）。 |
 | 52 运行时交互 UI | `TASK_SHOW_UI`：Base64(UTF-8 JSON `{"schema"?:{...},"values"?:{...},"html"?:str,"title"?:str,"timeout"?:300}`)；在 SpringBoard 顶层弹出表单并阻塞等待用户提交、取消或超时（5..1800 秒） | `0;;application/json;;N\r\n` + 定长 JSON `{ok,submitted,cancelled,timeout?,data,error?}`（详见第 5.7 节）。 |

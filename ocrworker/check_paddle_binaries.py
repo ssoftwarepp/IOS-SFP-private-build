@@ -17,7 +17,7 @@ def main():
     parser.add_argument('--worker', default='ocrworker/.theos/obj/iossfp-ocr-worker')
     parser.add_argument('--out', default='.codex-session-data/paddle-build/binary-audit.json')
     args = parser.parse_args()
-    paths = [ROOT / args.worker, ROOT / 'third_party/paddleocr/runtime/ios/lib/libonnxruntime.a']
+    paths = [ROOT / args.worker, ROOT / 'third_party/paddleocr/runtime/ios/lib/libncnn.a']
     paths += sorted((ROOT / 'third_party/paddleocr/runtime/ios/opencv/lib').glob('*.a'))
     assert len(paths) == 4, paths
     report = []
@@ -32,10 +32,11 @@ def main():
         platforms = set(re.findall(r'\bplatform\s+(\S+)', commands))
         assert platforms <= {'2', 'IOS'}, platforms
         links = output('otool', '-L', str(path)) if path.suffix != '.a' else ''
-        assert 'onnxruntime' not in '\n'.join(links.splitlines()[1:]), 'ORT must be statically linked into the worker: ' + links
-        assert not re.search(r'CoreML|Metal|Vision|Neural|onnxruntime_providers', links), links
+        assert 'ncnn' not in '\n'.join(links.splitlines()[1:]), 'ncnn must be statically linked into the worker: ' + links
+        assert not re.search(r'CoreML|Metal|Vision|Neural|libomp|openmp', links), links
         imports = output('nm', '-u', str(path))
-        assert not re.search(r'VNRecognize|MLModel|MTLCreate|_ANE', imports), 'accelerator/Vision symbols'
+        forbidden = r'VNRecognize|MLModel|MTLCreate|_ANE' if path.suffix == '.a' else r'VNRecognize|MLModel|MTLCreate|_ANE|__kmpc_fork_call'
+        assert not re.search(forbidden, imports), 'accelerator/Vision/libomp symbols'
         report.append({'path': str(path.relative_to(ROOT)), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
                        'arch': architectures, 'minimum_versions': sorted(set(minimums)), 'links': links,
                        'undefined_symbols': imports})
