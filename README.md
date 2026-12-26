@@ -7,7 +7,7 @@ IOS-SFP 是面向 iOS 15–18 越狱环境（Rootless / Roothide）的原生自�
 - 云更新与脚本加密（`.sfb` / 双 TOFU / 24h 守护）技术文档：[CLOUD_UPDATE.md](CLOUD_UPDATE.md)
 - AX 参数化与稳定性 / `visible2095` 诊断文档：[AX_PARAMS_AND_STABILITY_20261202.md](AX_PARAMS_AND_STABILITY_20261202.md)、[AX_VISIBLE2095_DIAGNOSTICS.md](AX_VISIBLE2095_DIAGNOSTICS.md)
 
-当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp38-blackout20261226`（Rootless & Roothide 双包公开编译，零内置密钥）。
+当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp39-blackout20261226`（Rootless & Roothide 双包公开编译，零内置密钥）。
 
 ---
 
@@ -147,10 +147,11 @@ python3 ocrworker/verify_package.py packages/*.deb
 
 ## 七、版本演进记录
 
-### v30.3 真机实测修复：24h 硬件级 0 μA 纯黑面板断电 + 触控瞬时唤醒窗 + 编译期 Runner 签名（2026-12-26，版本 `1.0.2-sfp38-blackout20261226`）
+### v30.3 真机实测修复：24h 硬件级 0 μA 纯黑面板断电 + 触控瞬时唤醒窗 + Socket 背压修复（2026-12-26，版本 `1.0.2-sfp39-blackout20261226`）
 
 - **真 0 μA 硬件面板断电（`IOMobileFramebufferRequestPowerChange`）**：iOS 15.8.8（iPhone 7）实测发现单独设置 `DisplayBrightnessFactor=0` 仍保持 `~99 μA` 微亮，且开启自动亮度（`DisplayBrightnessAuto=1`）会在 2 秒内将 `BKSDisplayBrightnessSet(0)` 自动拉回。新版在进入 `set_blackout(True)` 时先保存并关闭 `DisplayBrightnessAuto=0`、将 `DisplayBrightnessFactor=0` 且亮度置 `0.0`，再通过 `iossfp-runner`（`set_panel_power` 独立串口队列，优先直调并回退免密 `sudo -n iossfpb --panel-power 0|1|cycle`）调用 `IOMobileFramebufferRequestPowerChange(fb, 0)` 直接将物理背光归零至 `0 μA`，并在 3 秒守护定时器中持续监测 `AppleARMBacklight.BrightnessMicroAmps` 防回弹。
-- **黑屏触控防丢点窗口（`zxBlackoutBeginInput` / `zxBlackoutEndInput`）**：在 `Touch.xm`（首次触下唤醒、多帧滑动零开销、全指抬起 0.45s 后重新断电）与 HID 文字输入外包裹瞬时面板唤醒窗（+250ms 唤醒数字化仪，期间保持最低背光不刺眼），同时支持 `set_blackout(True, wake_on_touch=False)` 按需控制；`iossfp-runner` 退出（`SIGTERM`/`SIGINT`）与用户态重启前均自动恢复面板供电。
+- **黑屏触控防丢点窗口（`zxBlackoutBeginInput` / `zxBlackoutEndInput`）**：真机实测确认纯 `0 μA` 断电时单次点击会被 `backboardd` 丢弃；在 `Touch.xm`（首次触下唤醒、多帧滑动零开销、全指抬起 0.45s 后重新断电并立即核验归零）与 HID 文字输入外包裹瞬时面板唤醒窗（+250ms 唤醒数字化仪，期间保持 `~51 μA` 最低背光不刺眼），同时支持 `set_blackout(True, wake_on_touch=False)` 按需控制；`iossfp-runner` 退出（`SIGTERM`/`SIGINT`）与用户态重启前均自动恢复面板供电。
+- **修复 `SocketServer.xm` 高并发背压解除卡死**：原 `zxMaxQueuedCommands=8` 触发 `state.paused=YES` 后，恢复 `kCFStreamEventHasBytesAvailable` 未主动排空内核缓冲区已到达字节（`CFReadStreamHasBytesAvailable`），导致黑屏快速多帧滑动（>8 帧）偶发挂起；现将队列上限提升至 `32`（恢复阈值 `16`）并在解除暂停时立即排空可读字节，彻底消除高并发帧卡死。
 - **编译期内置 `iossfp-runner/entitlements.plist`**：为 `iossfp-runner/Makefile` 新增 `iossfp-runner_CODESIGN_FLAGS = -Sentitlements.plist`（含 `com.apple.private.iomfb.set-block` 与 `IOMobileFramebufferUserClient`），彻底解决手机端未安装 `ldid` 时守护进程缺失 IOKit/IOMFB 权限的问题。
 
 ### v30.2 真机实测修复：24h 息屏纯黑背光归零（CoreBrightness `DisplayBrightnessFactor=0`，2026-12-26，版本 `1.0.2-sfp37-blackout20261226`）

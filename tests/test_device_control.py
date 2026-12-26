@@ -305,6 +305,9 @@ class DeviceControlTests(unittest.TestCase):
         self.assertIn("zxBlackoutBeginInput()", touch_xm)
         self.assertIn("zxBlackoutEndInput()", touch_xm)
 
+        sock_xm = (ROOT / "pccontrol/SocketServer.xm").read_text(encoding="utf-8")
+        self.assertIn("CFReadStreamHasBytesAvailable(readStream)", sock_xm)
+
         runner_health = (ROOT / "iossfp-runner/DeviceHealth.m").read_text(encoding="utf-8")
         runner_mk = (ROOT / "iossfp-runner/Makefile").read_text(encoding="utf-8")
         runner_ent = (ROOT / "iossfp-runner/entitlements.plist").read_text(encoding="utf-8")

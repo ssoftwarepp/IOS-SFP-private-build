@@ -664,6 +664,13 @@ static void zxScheduleBlackoutInputCloseLocked(NSTimeInterval delaySec) {
         if (CFAbsoluteTimeGetCurrent() < sZXInputWindowEnds) return;
         sZXInputWindowEnds = 0;
         zxRunnerDeviceHealth(@{@"action": @"set_panel_power", @"on": @NO}, 3.0);
+        usleep(50000);
+        if (sZXBlackoutActive && CFAbsoluteTimeGetCurrent() >= sZXInputWindowEnds) {
+            NSNumber *uA = zxReadBacklightMicroAmps();
+            if (uA && uA.integerValue > 0) {
+                zxRunnerDeviceHealth(@{@"action": @"set_panel_power", @"on": @NO, @"cycle": @YES}, 3.0);
+            }
+        }
     });
     dispatch_resume(sZXInputCloseTimer);
 }

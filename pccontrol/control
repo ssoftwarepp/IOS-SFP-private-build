@@ -1,7 +1,7 @@
 Package: com.iossfp.pccontrol
 Name: IOS-SFP
 Depends: mobilesubstrate | ellekit, firmware (>= 15.0), python3
-Version: 1.0.2-sfp38-blackout20261226
+Version: 1.0.2-sfp39-blackout20261226
 Architecture: iphoneos-arm64
 Description: IOS-SFP SpringBoard service with AX, OpenCV, PaddleOCR, DeviceControl, XUI and Chinese dashboard (iOS 15-18)
 Maintainer: IOS-SFP

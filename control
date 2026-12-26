@@ -1,6 +1,6 @@
 Package: com.iossfp.platform
 Name: IOS-SFP
-Version: 1.0.2-sfp38-blackout20261226
+Version: 1.0.2-sfp39-blackout20261226
 Depends: mobilesubstrate | ellekit, firmware (>= 15.0), python3
 Architecture: iphoneos-arm64
 Description: IOS-SFP automation platform with AX, OpenCV, PaddleOCR, DeviceControl, XUI and Chinese dashboard (iOS 15-18)

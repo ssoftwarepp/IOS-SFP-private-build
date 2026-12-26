@@ -1,6 +1,6 @@
 # IOS-SFP 接口参考
 
-适用源码：本仓库当前 HTTP、Socket、Python 实现（对应 `1.0.2-sfp38-blackout20261226`）。本文按实际代码说明参数、返回值、异常与注意事项，不把浏览器调试页面当作脚本运行的前置条件。
+适用源码：本仓库当前 HTTP、Socket、Python 实现（对应 `1.0.2-sfp39-blackout20261226`）。本文按实际代码说明参数、返回值、异常与注意事项，不把浏览器调试页面当作脚本运行的前置条件。
 
 - **覆盖范围**：项目公开的 **25 个**控制台 HTTP 路由、TCP 6000 全部核心任务（含 Task 30–36、42–52）、`iossfp.client.IOSSFP`（别名 `iossfp`）的 **81 个**公开方法（含 `disconnect`/`reconnect`/`crop_image`，不含 `__init__` 与私有方法），以及 `iossfp.automation` / `iossfp.batch_scan` 进程内辅助函数。
 - **相关专题文档**：脚本设置页与声明式 XUI（`ui.json` / `show_ui` / `window.iosSfpBridge`）见 [SCRIPT_SETTINGS.md](SCRIPT_SETTINGS.md)；加密脚本与云更新见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。

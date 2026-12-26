@@ -32,8 +32,8 @@ static NSMutableDictionary *socketClientStates = NULL;
 static NSMutableDictionary *socketWriteStates = NULL;
 static const NSUInteger zxMaxSocketClients = 32;
 static const NSUInteger zxMaxPendingCommandBytes = 16 * 1024 * 1024;
-static const NSUInteger zxMaxQueuedCommands = 8;
-static const NSUInteger zxResumeQueuedCommands = 4;
+static const NSUInteger zxMaxQueuedCommands = 32;
+static const NSUInteger zxResumeQueuedCommands = 16;
 static volatile int zxOpenSocketClients = 0;
 static volatile int zxRejectedSocketClients = 0;
 static volatile int zxSlowQueuedTasks = 0;
@@ -364,6 +364,11 @@ static void zxProcessPendingCommands(CFReadStreamRef readStream)
                         state.paused = NO;
                         zxSetReadEvents(readStream, kCFStreamEventHasBytesAvailable |
                             kCFStreamEventEndEncountered | kCFStreamEventErrorOccurred);
+                        while (!state.paused && !state.eof && !state.closed &&
+                               [socketClientStates objectForKey:key] == state &&
+                               CFReadStreamHasBytesAvailable(readStream)) {
+                            readStream(readStream, kCFStreamEventHasBytesAvailable, NULL);
+                        }
                     }
                 }
             });

@@ -14,7 +14,7 @@
 #include <zlib.h>
 
 #ifndef ZX_PLATFORM_VERSION
-#define ZX_PLATFORM_VERSION "1.0.2-sfp38"
+#define ZX_PLATFORM_VERSION "1.0.2-sfp39"
 #endif
 
 NSString *const SFBCloudConfigPath = @"/var/mobile/Library/IOS-SFP/config/tweak/cloud_update.plist";
