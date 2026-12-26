@@ -298,8 +298,6 @@ static BOOL zxDispatchConsumerButton(uint16_t usage, NSUInteger durationMs) {
 static BOOL sZXBlackoutActive = NO;
 static BOOL sZXIdleSleepPrevented = NO;
 static float sZXSavedBrightness = -1.0f;
-static BOOL sZXHasSavedAutoBrightness = NO;
-static BOOL sZXSavedAutoBrightness = YES;
 static dispatch_source_t sZXBlackoutTimer = nil;
 
 static NSNumber *zxReadBacklightMicroAmps(void) {
@@ -400,40 +398,10 @@ static BOOL zxSetBrightnessFactorMain(NSNumber *factor) {
     id client = zxBrightnessClientMain();
     SEL setPropSel = @selector(setProperty:forKey:);
     if (!client || ![client respondsToSelector:setPropSel]) return NO;
-    BOOL ok = NO;
     @try {
-        NSDictionary *fadeDict = @{@"DisplayBrightnessFactor": factor, @"FadePeriod": @0};
-        if (((BOOL (*)(id, SEL, id, id))objc_msgSend)(client, setPropSel, fadeDict, @"DisplayBrightnessFactorWithFade")) {
-            ok = YES;
-        }
-        if (((BOOL (*)(id, SEL, id, id))objc_msgSend)(client, setPropSel, factor, @"DisplayBrightnessFactor")) {
-            ok = YES;
-        }
-    } @catch (__unused NSException *exc) {
-    }
-    return ok;
-}
-
-static void zxSetAutoBrightnessActiveMain(BOOL active) {
-    id client = zxBrightnessClientMain();
-    SEL setPropSel = @selector(setProperty:forKey:);
-    if (!client || ![client respondsToSelector:setPropSel]) return;
-    @try {
-        ((BOOL (*)(id, SEL, id, id))objc_msgSend)(client, setPropSel, @(active), @"DisplayAutoBrightnessActive");
-    } @catch (__unused NSException *exc) {
-    }
-}
-
-static BOOL zxGetAutoBrightnessActiveMain(BOOL *outVal) {
-    id client = zxBrightnessClientMain();
-    SEL copyPropSel = @selector(copyPropertyForKey:);
-    if (!client || ![client respondsToSelector:copyPropSel]) return NO;
-    @try {
-        id val = ((id (*)(id, SEL, id))objc_msgSend)(client, copyPropSel, @"DisplayAutoBrightnessActive");
-        if ([val isKindOfClass:[NSNumber class]]) {
-            if (outVal) *outVal = [val boolValue];
-            return YES;
-        }
+        // Must pass a plain NSNumber to DisplayBrightnessFactor (passing an NSDictionary
+        // to CoreBrightness fade properties crashes backboardd CBColorModuleiOS on iOS 15).
+        return ((BOOL (*)(id, SEL, id, id))objc_msgSend)(client, setPropSel, factor, @"DisplayBrightnessFactor");
     } @catch (__unused NSException *exc) {
     }
     return NO;
@@ -625,7 +593,6 @@ static void zxEnforceBlackoutStepMain(void) {
     if (!sZXBlackoutActive) return;
     NSNumber *uA = zxReadBacklightMicroAmps();
     if (uA && uA.integerValue == 0) return;
-    zxSetAutoBrightnessActiveMain(NO);
     BOOL factorOk = zxSetBrightnessFactorMain(@0);
     if (!factorOk) {
         zxSetBrightnessMain(0.0f);
@@ -650,14 +617,7 @@ static BOOL zxSetBlackoutMain(BOOL enabled) {
         if (!sZXBlackoutActive) {
             float cur = zxGetBrightnessMain();
             if (cur > 0.05f) sZXSavedBrightness = cur;
-            BOOL ab = YES;
-            if (zxGetAutoBrightnessActiveMain(&ab)) {
-                sZXHasSavedAutoBrightness = YES;
-                sZXSavedAutoBrightness = ab;
-            }
         }
-        // Disable Auto-Brightness first so ambient sensor cannot ramp backlight back up.
-        zxSetAutoBrightnessActiveMain(NO);
         BOOL factorOk = zxSetBrightnessFactorMain(@0);
         if (!factorOk) {
             zxSetBrightnessMain(0.0f);
@@ -670,10 +630,6 @@ static BOOL zxSetBlackoutMain(BOOL enabled) {
         sZXBlackoutActive = NO;
         zxStopBlackoutGuardTimerMain();
         BOOL factorOk = zxSetBrightnessFactorMain(@1);
-        if (sZXHasSavedAutoBrightness) {
-            zxSetAutoBrightnessActiveMain(sZXSavedAutoBrightness);
-            sZXHasSavedAutoBrightness = NO;
-        }
         zxSetIdleSleepPreventedMain(NO);
         zxWakeDisplayMain();
         if (!factorOk || sZXSavedBrightness > 0.05f) {
