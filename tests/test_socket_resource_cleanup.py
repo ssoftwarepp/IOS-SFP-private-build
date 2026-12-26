@@ -40,12 +40,13 @@ class SocketResourceCleanupTests(unittest.TestCase):
 
     def test_bounded_queue_preserves_pending_commands_and_resumes(self):
         source = self.server
-        self.assertIn('static const NSUInteger zxMaxQueuedCommands = 8;', source)
+        self.assertIn('static const NSUInteger zxMaxQueuedCommands = 32;', source)
         self.assertIn('static const NSUInteger zxMaxPendingCommandBytes = 16 * 1024 * 1024;', source)
         self.assertIn('state.queued < zxMaxQueuedCommands', source)
         self.assertIn('zxSetReadEvents(readStream, kCFStreamEventEndEncountered |', source)
         self.assertIn('zxProcessPendingCommands(readStream);', source)
         self.assertIn('zxSetReadEvents(readStream, kCFStreamEventHasBytesAvailable |', source)
+        self.assertIn('CFReadStreamHasBytesAvailable(readStream)', source)
         self.assertIn('CFReadStreamSetClient(stream, events, readStream, &context);', source)
         self.assertIn('if (pendingData.length > zxMaxPendingCommandBytes + 1)', source)
         self.assertIn('if (pendingData.length > zxMaxPendingCommandBytes + 1)\n        zxCloseSocketClient(readStream, YES);', source)
