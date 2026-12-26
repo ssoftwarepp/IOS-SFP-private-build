@@ -62,16 +62,24 @@ Quad corners(const cv::RotatedRect &rect) {
     return q;
 }
 struct Runtime {
+    // Declared BEFORE det/rec so ~Runtime() destroys nets before freeing pool allocators.
+    ncnn::PoolAllocator blob_pool;
+    ncnn::PoolAllocator workspace_pool;
     ncnn::Net det, rec;
     Runtime(NSString *directory) {
         cv::setNumThreads(1);
-        auto configure = [](ncnn::Option &opt) {
+        blob_pool.set_size_compare_ratio(0.f);
+        workspace_pool.set_size_compare_ratio(0.f);
+        auto configure = [this](ncnn::Option &opt) {
             opt.num_threads = 2;              // Match prior 2-thread budget; avoid Jetsam spikes.
             opt.use_vulkan_compute = false;   // Strict CPU-only inference.
             opt.use_fp16_packed = true;
             opt.use_fp16_storage = true;
             opt.use_fp16_arithmetic = true;   // ARMv8.2+ FP16 NEON acceleration.
             opt.lightmode = true;             // Release intermediate blobs promptly.
+            opt.use_local_pool_allocator = false;
+            opt.blob_allocator = &blob_pool;
+            opt.workspace_allocator = &workspace_pool;
         };
         configure(det.opt);
         configure(rec.opt);
@@ -85,6 +93,10 @@ struct Runtime {
                 "failed to load rec.ncnn.bin");
         fprintf(stderr, "[PaddleOCR] initialized runtime=ncnn-20261020 provider=ncnn-cpu-fp16 threads=%d pid=%d\n",
                 det.opt.num_threads, getpid());
+    }
+    void clearPools() {
+        blob_pool.clear();
+        workspace_pool.clear();
     }
     ncnn::Mat run(const ncnn::Net &net, const ncnn::Mat &input) {
         ncnn::Extractor ex = net.create_extractor();
@@ -231,9 +243,15 @@ cv::Mat crop(const cv::Mat &image, const Quad &q) {
     int right = std::clamp((int)ceil((v[0] + v[2]) * fullW), x, fullW);
     int bottom = std::clamp((int)ceil((v[1] + v[3]) * fullH), y, fullH);
     NSMutableArray *texts = [NSMutableArray array];
+    struct PoolGuard {
+        Runtime *rt;
+        ~PoolGuard() { if (rt) rt->clearPools(); }
+    } poolGuard{_runtime.get()};
     if (right > x && bottom > y) {
         cv::Mat region = image(cv::Rect(x, y, right - x, bottom - y));
         auto boxes = detect(*_runtime, region);
+        // Release det intermediate slabs immediately before running the rec loop.
+        _runtime->clearPools();
         double minConfidence = [request[@"min_confidence"] doubleValue];
         require(std::isfinite(minConfidence) && minConfidence >= 0 && minConfidence <= 1, "invalid confidence threshold");
         const float recMeans[3] = {127.5f, 127.5f, 127.5f};

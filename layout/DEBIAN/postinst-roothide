@@ -7,12 +7,19 @@ if [ -x "$UICACHE" ]; then
     "$UICACHE" -a
 fi
 
-# sudoers entry for iossfpb
+# sudoers entry for iossfpb (zz- prefix sorts after procursus so NOPASSWD wins)
 IOSSFPB=$(jbroot /usr/bin/iossfpb)
 SUDOERS_D=$(jbroot /etc/sudoers.d)
 if [ -d "$SUDOERS_D" ]; then
-    echo "mobile ALL=(root) NOPASSWD:$IOSSFPB" > "$SUDOERS_D/iossfp"
-    chmod 440 "$SUDOERS_D/iossfp"
+    rm -f "$SUDOERS_D/iossfp"
+    REAL_IOSSFPB=$(readlink -f "$IOSSFPB" 2>/dev/null || true)
+    {
+        echo "mobile ALL=(root) NOPASSWD:$IOSSFPB"
+        if [ -n "$REAL_IOSSFPB" ] && [ "$REAL_IOSSFPB" != "$IOSSFPB" ]; then
+            echo "mobile ALL=(root) NOPASSWD:$REAL_IOSSFPB"
+        fi
+    } > "$SUDOERS_D/zz-iossfp"
+    chmod 440 "$SUDOERS_D/zz-iossfp"
 fi
 
 # Create required app directories

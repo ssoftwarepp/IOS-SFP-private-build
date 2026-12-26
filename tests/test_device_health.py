@@ -311,6 +311,7 @@ class DeviceHealthAndUnlockTests(unittest.TestCase):
             self.assertIn("com.apple.private.applesmc.user-access", script)
             self.assertIn("AppleSMCClient", script)
             self.assertIn("iossfp-runner-ent.plist", script)
+            self.assertIn("zz-iossfp", script)
         self.assertIn("--smc-charge 0", prerm)
 
         for token in (

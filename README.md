@@ -7,7 +7,7 @@ IOS-SFP 是面向 iOS 15–18 越狱环境（Rootless / Roothide）的原生自�
 - 云更新与脚本加密（`.sfb` / 双 TOFU / 24h 守护）技术文档：[CLOUD_UPDATE.md](CLOUD_UPDATE.md)
 - AX 参数化与稳定性 / `visible2095` 诊断文档：[AX_PARAMS_AND_STABILITY_20261202.md](AX_PARAMS_AND_STABILITY_20261202.md)、[AX_VISIBLE2095_DIAGNOSTICS.md](AX_VISIBLE2095_DIAGNOSTICS.md)
 
-当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp34-ncnn20261226`（Rootless & Roothide 双包公开编译，零内置密钥）。
+当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp35-ncnnmem20261226`（Rootless & Roothide 双包公开编译，零内置密钥）。
 
 ---
 
@@ -141,11 +141,16 @@ python3 ocrworker/verify_package.py packages/*.deb
 ## 六、目前验证边界
 
 - **已完成自动化与本机合约验证**：248 项 Python 单元/集成测试（含 `tests/test_device_control.py`、`tests/test_device_health.py`、`tests/test_xui_runtime.py`、`xui_renderer.html` Node.js 语法检查与全新品牌/标识清零校验）、macOS 原生 `SFBCrypto` 与 Task 34 向量测试、GitHub Actions Xcode `arm64/arm64e` App 编译与 Rootless/Roothide 双 `.deb` 打包。
-- **待真机实测确认项**：`com.iossfp.platform`（`1.0.2-sfp34-ncnn20261226`）新版 `.deb` 安装到越狱 iPhone 后的真机全链路验证（ncnn PP-OCRv5 FP16 连续识别准确率/耗时/RSS、OpenCV 找图共存、HID Unicode 免注入输入、Blackout 息屏与物理键紧急恢复、无密码锁屏直解、SMC `CHTE` 电池限充与温控守护、设备健康遥测、安全自愈重启、网络/VPN 切换、声明式 `ui.json` 及运行时 `show_ui`）。
+- **待真机实测确认项**：`com.iossfp.platform`（`1.0.2-sfp35-ncnnmem20261226`）已在 iPhone 7（iOS 15.8.8 / A10 / 2 GB RAM）完成 ncnn PP-OCRv5 FP16 50 轮压测（全屏 39 行 `p50=1.79s`、ROI 10 行 `p50=0.77s`、OpenCV 找图共存 `43.7ms`）及设备健康/内存/指标实测；A12+ 机型 `AppleSMC` `CHTE` 限充与 `safe_reboot` 待在对应硬件上复测确认。
 
 ---
 
 ## 七、版本演进记录
+
+### v30.1 真机实测修复：ncnn 显式内存池自动回收 + `sudoers.d/zz-iossfp`（2026-12-26，版本 `1.0.2-sfp35-ncnnmem20261226`）
+
+- **`iossfp-ocr-worker` 驻留内存直降（`ocrworker/PaddleOCR.mm`）**：关闭 `use_local_pool_allocator`，改为显式持有 `ncnn::PoolAllocator blob_pool / workspace_pool`（按声明顺序保证 `det/rec` 先于分配器析构），在每次 Det 完成及 `recognize:` 返回（含异常 RAII 守卫）时调用 `clearPools()`，立即释放 ~250–300 MB 瞬态特征图 slab，避免多 ROI 混用时在 2 GB 老机上叠加驻留触发 Jetsam。
+- **修复 Dopamine `sudo -n iossfpb` 被 `procursus` 覆盖（`layout/DEBIAN/postinst*`）**：将 sudoers drop-in 文件由 `iossfp` 更名为 `zz-iossfp`（确保排在 `procursus` 之后触发 last-match-wins），并同时写入 `/var/jb/usr/bin/iossfpb` 与 `readlink -f` 解析后的真实路径，彻底恢复免密执行 `--smc-charge` / `--sbreload` / `--userspace-reboot`。
 
 ### v30 离线 OCR 引擎升级：ONNX Runtime (FP32) → Tencent/ncnn 20261020 (CPU FP16)（2026-12-26，版本 `1.0.2-sfp34-ncnn20261226`）
 

@@ -7,11 +7,19 @@ else
     su mobile -c uicache 2>/dev/null || true
 fi
 
-# sudoers.d is writable on rootless; /etc/sudoers is not
+# sudoers.d is writable on rootless; /etc/sudoers is not.
+# Prefix with zz- so this rule loads AFTER procursus (sudo uses last-match-wins).
 SUDOERS_D="/var/jb/etc/sudoers.d"
 if [ -d "$SUDOERS_D" ]; then
-    echo "mobile ALL=(root) NOPASSWD:/var/jb/usr/bin/iossfpb" > "$SUDOERS_D/iossfp"
-    chmod 440 "$SUDOERS_D/iossfp"
+    rm -f "$SUDOERS_D/iossfp"
+    REAL_IOSSFPB=$(readlink -f /var/jb/usr/bin/iossfpb 2>/dev/null || true)
+    {
+        echo "mobile ALL=(root) NOPASSWD:/var/jb/usr/bin/iossfpb"
+        if [ -n "$REAL_IOSSFPB" ] && [ "$REAL_IOSSFPB" != "/var/jb/usr/bin/iossfpb" ]; then
+            echo "mobile ALL=(root) NOPASSWD:$REAL_IOSSFPB"
+        fi
+    } > "$SUDOERS_D/zz-iossfp"
+    chmod 440 "$SUDOERS_D/zz-iossfp"
 fi
 
 # Create required app directories
