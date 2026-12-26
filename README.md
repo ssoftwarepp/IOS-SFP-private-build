@@ -7,7 +7,7 @@ IOS-SFP 是面向 iOS 15–18 越狱环境（Rootless / Roothide）的原生自�
 - 云更新与脚本加密（`.sfb` / 双 TOFU / 24h 守护）技术文档：[CLOUD_UPDATE.md](CLOUD_UPDATE.md)
 - AX 参数化与稳定性 / `visible2095` 诊断文档：[AX_PARAMS_AND_STABILITY_20261202.md](AX_PARAMS_AND_STABILITY_20261202.md)、[AX_VISIBLE2095_DIAGNOSTICS.md](AX_VISIBLE2095_DIAGNOSTICS.md)
 
-当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp35-ncnnmem20261226`（Rootless & Roothide 双包公开编译，零内置密钥）。
+当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp36-blackout20261226`（Rootless & Roothide 双包公开编译，零内置密钥）。
 
 ---
 
@@ -146,6 +146,10 @@ python3 ocrworker/verify_package.py packages/*.deb
 ---
 
 ## 七、版本演进记录
+
+### v30.2 真机实测修复：24h 息屏纯黑背光归零（CoreBrightness 直连 + 自动亮度防回弹，2026-12-26，版本 `1.0.2-sfp36-blackout20261226`）
+
+- 修复 iOS 15 机型 `SBBacklightController._brightnessSystemClient` 为空导致回退亮度条归零（微亮 `86 μA` 且 2 秒后被自动亮度重新拉亮）的问题：[DeviceControl.mm](pccontrol/DeviceControl.mm) 直接加载 `CoreBrightness.framework` 实例化 `BrightnessSystemClient`，依次关闭 `DisplayAutoBrightnessActive`（退出时无损恢复）并设置 `DisplayBrightnessFactorWithFade` / `DisplayBrightnessFactor = 0`（硬件背光 `0 μA` 纯黑），同时挂起 2 秒轻量防回弹守护并在 `get_screen_state` 透出实时 `backlight_microamps`。
 
 ### v30.1 真机实测修复：ncnn 显式内存池自动回收 + `sudoers.d/zz-iossfp`（2026-12-26，版本 `1.0.2-sfp35-ncnnmem20261226`）
 

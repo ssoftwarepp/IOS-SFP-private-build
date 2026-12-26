@@ -5,6 +5,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
+#import <mach/mach.h>
 #import <mach/mach_time.h>
 #import <math.h>
 #import <stdint.h>
@@ -20,6 +21,7 @@
 + (BOOL)isEnabled;
 + (void)setEnabled:(BOOL)enabled;
 - (BOOL)setProperty:(id)value forKey:(NSString *)key;
+- (id)copyPropertyForKey:(NSString *)key;
 - (void)preventIdleSleep;
 - (void)allowIdleSleep;
 - (void)turnOnScreenFullyWithBacklightSource:(NSInteger)source;
@@ -296,6 +298,62 @@ static BOOL zxDispatchConsumerButton(uint16_t usage, NSUInteger durationMs) {
 static BOOL sZXBlackoutActive = NO;
 static BOOL sZXIdleSleepPrevented = NO;
 static float sZXSavedBrightness = -1.0f;
+static BOOL sZXHasSavedAutoBrightness = NO;
+static BOOL sZXSavedAutoBrightness = YES;
+static dispatch_source_t sZXBlackoutTimer = nil;
+
+static NSNumber *zxReadBacklightMicroAmps(void) {
+    typedef CFMutableDictionaryRef (*MatchingFn)(const char *);
+    typedef mach_port_t (*GetSvcFn)(mach_port_t, CFDictionaryRef);
+    typedef kern_return_t (*CopyPropsFn)(mach_port_t, CFMutableDictionaryRef *, CFAllocatorRef, uint32_t);
+    typedef kern_return_t (*ReleaseFn)(mach_port_t);
+    static MatchingFn fnMatch = NULL;
+    static GetSvcFn fnGetSvc = NULL;
+    static CopyPropsFn fnCopy = NULL;
+    static ReleaseFn fnRel = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        void *h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
+        if (!h) return;
+        fnMatch = (MatchingFn)dlsym(h, "IOServiceMatching");
+        fnGetSvc = (GetSvcFn)dlsym(h, "IOServiceGetMatchingService");
+        fnCopy = (CopyPropsFn)dlsym(h, "IORegistryEntryCreateCFProperties");
+        fnRel = (ReleaseFn)dlsym(h, "IOObjectRelease");
+    });
+    if (!fnMatch || !fnGetSvc || !fnCopy || !fnRel) return nil;
+    mach_port_t svc = fnGetSvc(0, fnMatch("AppleARMBacklight"));
+    if (!svc) return nil;
+    CFMutableDictionaryRef raw = NULL;
+    kern_return_t kr = fnCopy(svc, &raw, kCFAllocatorDefault, 0);
+    fnRel(svc);
+    if (kr != KERN_SUCCESS || !raw) return nil;
+    NSDictionary *props = (__bridge_transfer NSDictionary *)raw;
+    NSDictionary *params = [props[@"IODisplayParameters"] isKindOfClass:[NSDictionary class]] ? props[@"IODisplayParameters"] : nil;
+    NSDictionary *bma = [params[@"BrightnessMicroAmps"] isKindOfClass:[NSDictionary class]] ? params[@"BrightnessMicroAmps"] : nil;
+    id val = bma[@"value"];
+    return [val isKindOfClass:[NSNumber class]] ? (NSNumber *)val : nil;
+}
+
+static id zxBrightnessClientMain(void) {
+    id backlight = zxSharedInstanceOfClass("SBBacklightController");
+    id ivarClient = zxIvarObject(backlight, "_brightnessSystemClient");
+    if (ivarClient) return ivarClient;
+
+    static id sDirectClient = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        zxOpenFramework("/System/Library/PrivateFrameworks/CoreBrightness.framework/CoreBrightness");
+        Class cls = objc_getClass("BrightnessSystemClient");
+        if (cls) {
+            @try {
+                sDirectClient = [[cls alloc] init];
+            } @catch (__unused NSException *exc) {
+                sDirectClient = nil;
+            }
+        }
+    });
+    return sDirectClient;
+}
 
 static void zxLoadBrightnessSymbols(ZXBKSBrightnessGetFn *outGet, ZXBKSBrightnessSetFn *outSet) {
     static ZXBKSBrightnessGetFn getFn = NULL;
@@ -339,14 +397,44 @@ static BOOL zxSetBrightnessMain(float level) {
 }
 
 static BOOL zxSetBrightnessFactorMain(NSNumber *factor) {
-    id backlight = zxSharedInstanceOfClass("SBBacklightController");
-    id client = zxIvarObject(backlight, "_brightnessSystemClient");
+    id client = zxBrightnessClientMain();
     SEL setPropSel = @selector(setProperty:forKey:);
-    if (client && [client respondsToSelector:setPropSel]) {
-        @try {
-            return ((BOOL (*)(id, SEL, id, id))objc_msgSend)(client, setPropSel, factor, @"DisplayBrightnessFactor");
-        } @catch (__unused NSException *exc) {
+    if (!client || ![client respondsToSelector:setPropSel]) return NO;
+    BOOL ok = NO;
+    @try {
+        NSDictionary *fadeDict = @{@"DisplayBrightnessFactor": factor, @"FadePeriod": @0};
+        if (((BOOL (*)(id, SEL, id, id))objc_msgSend)(client, setPropSel, fadeDict, @"DisplayBrightnessFactorWithFade")) {
+            ok = YES;
         }
+        if (((BOOL (*)(id, SEL, id, id))objc_msgSend)(client, setPropSel, factor, @"DisplayBrightnessFactor")) {
+            ok = YES;
+        }
+    } @catch (__unused NSException *exc) {
+    }
+    return ok;
+}
+
+static void zxSetAutoBrightnessActiveMain(BOOL active) {
+    id client = zxBrightnessClientMain();
+    SEL setPropSel = @selector(setProperty:forKey:);
+    if (!client || ![client respondsToSelector:setPropSel]) return;
+    @try {
+        ((BOOL (*)(id, SEL, id, id))objc_msgSend)(client, setPropSel, @(active), @"DisplayAutoBrightnessActive");
+    } @catch (__unused NSException *exc) {
+    }
+}
+
+static BOOL zxGetAutoBrightnessActiveMain(BOOL *outVal) {
+    id client = zxBrightnessClientMain();
+    SEL copyPropSel = @selector(copyPropertyForKey:);
+    if (!client || ![client respondsToSelector:copyPropSel]) return NO;
+    @try {
+        id val = ((id (*)(id, SEL, id))objc_msgSend)(client, copyPropSel, @"DisplayAutoBrightnessActive");
+        if ([val isKindOfClass:[NSNumber class]]) {
+            if (outVal) *outVal = [val boolValue];
+            return YES;
+        }
+    } @catch (__unused NSException *exc) {
     }
     return NO;
 }
@@ -448,7 +536,8 @@ static NSDictionary *zxScreenStateMain(void) {
     zxReadBoolSel(backlight, @selector(screenIsDim), &dimmed);
 
     float brightness = zxGetBrightnessMain();
-    return @{
+    NSNumber *microAmps = zxReadBacklightMicroAmps();
+    NSMutableDictionary *state = [@{
         @"ok": @YES,
         @"locked": @(locked),
         @"passcode_locked": @(passcodeLocked),
@@ -457,7 +546,9 @@ static NSDictionary *zxScreenStateMain(void) {
         @"dimmed": @(dimmed),
         @"brightness": @(brightness),
         @"blackout": @(sZXBlackoutActive),
-    };
+    } mutableCopy];
+    if (microAmps) state[@"backlight_microamps"] = microAmps;
+    return state;
 }
 
 static BOOL zxPasscodeLockedMain(void) {
@@ -523,28 +614,72 @@ static BOOL zxIsShowingHomeScreenMain(void) {
     return NO;
 }
 
+static void zxStopBlackoutGuardTimerMain(void) {
+    if (sZXBlackoutTimer) {
+        dispatch_source_cancel(sZXBlackoutTimer);
+        sZXBlackoutTimer = nil;
+    }
+}
+
+static void zxEnforceBlackoutStepMain(void) {
+    if (!sZXBlackoutActive) return;
+    NSNumber *uA = zxReadBacklightMicroAmps();
+    if (uA && uA.integerValue == 0) return;
+    zxSetAutoBrightnessActiveMain(NO);
+    BOOL factorOk = zxSetBrightnessFactorMain(@0);
+    if (!factorOk) {
+        zxSetBrightnessMain(0.0f);
+    }
+}
+
+static void zxStartBlackoutGuardTimerMain(void) {
+    zxStopBlackoutGuardTimerMain();
+    sZXBlackoutTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+    dispatch_source_set_timer(sZXBlackoutTimer,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)),
+                              (uint64_t)(2 * NSEC_PER_SEC),
+                              (uint64_t)(250 * NSEC_PER_MSEC));
+    dispatch_source_set_event_handler(sZXBlackoutTimer, ^{
+        zxEnforceBlackoutStepMain();
+    });
+    dispatch_resume(sZXBlackoutTimer);
+}
+
 static BOOL zxSetBlackoutMain(BOOL enabled) {
     if (enabled) {
         if (!sZXBlackoutActive) {
             float cur = zxGetBrightnessMain();
             if (cur > 0.05f) sZXSavedBrightness = cur;
+            BOOL ab = YES;
+            if (zxGetAutoBrightnessActiveMain(&ab)) {
+                sZXHasSavedAutoBrightness = YES;
+                sZXSavedAutoBrightness = ab;
+            }
         }
+        // Disable Auto-Brightness first so ambient sensor cannot ramp backlight back up.
+        zxSetAutoBrightnessActiveMain(NO);
         BOOL factorOk = zxSetBrightnessFactorMain(@0);
         if (!factorOk) {
             zxSetBrightnessMain(0.0f);
         }
         zxSetIdleSleepPreventedMain(YES);
         sZXBlackoutActive = YES;
+        zxStartBlackoutGuardTimerMain();
         return YES;
     } else {
+        sZXBlackoutActive = NO;
+        zxStopBlackoutGuardTimerMain();
         BOOL factorOk = zxSetBrightnessFactorMain(@1);
+        if (sZXHasSavedAutoBrightness) {
+            zxSetAutoBrightnessActiveMain(sZXSavedAutoBrightness);
+            sZXHasSavedAutoBrightness = NO;
+        }
         zxSetIdleSleepPreventedMain(NO);
         zxWakeDisplayMain();
         if (!factorOk || sZXSavedBrightness > 0.05f) {
             float restore = (sZXSavedBrightness > 0.05f) ? sZXSavedBrightness : 0.35f;
             zxSetBrightnessMain(restore);
         }
-        sZXBlackoutActive = NO;
         return YES;
     }
 }

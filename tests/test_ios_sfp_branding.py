@@ -12,7 +12,7 @@ class IOSSFPBrandingTests(unittest.TestCase):
         for metadata in ('control', 'pccontrol/control'):
             content = (ROOT / metadata).read_text(encoding='utf-8')
             self.assertIn('Name: IOS-SFP', content)
-            self.assertIn('Version: 1.0.2-sfp35-ncnnmem20261226', content)
+            self.assertIn('Version: 1.0.2-sfp36-blackout20261226', content)
         html = (ROOT / 'app/iossfp/http/index.html').read_text(encoding='utf-8')
         self.assertIn('class="brand-title">IOS-SFP</h1>', html)
 
