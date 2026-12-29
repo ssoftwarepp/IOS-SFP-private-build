@@ -226,11 +226,11 @@ static NSDictionary *runBlobsMode(const ZXCachedFrame &frame, NSDictionary *spec
     if (!parseRect(spec[@"region"], frame.width, frame.height, rect, error)) return nil;
     int rgbMin[3] = {158, 158, 158};
     int rgbMax[3] = {255, 255, 255};
-    if (spec[@"rgbMin"] && !parseRgbTriplet(spec[@"rgbMin"], rgbMin)) {
+    if (spec[@"rgbMin"] && spec[@"rgbMin"] != [NSNull null] && !parseRgbTriplet(spec[@"rgbMin"], rgbMin)) {
         if (error) *error = @"invalid rgbMin";
         return nil;
     }
-    if (spec[@"rgbMax"] && !parseRgbTriplet(spec[@"rgbMax"], rgbMax)) {
+    if (spec[@"rgbMax"] && spec[@"rgbMax"] != [NSNull null] && !parseRgbTriplet(spec[@"rgbMax"], rgbMax)) {
         if (error) *error = @"invalid rgbMax";
         return nil;
     }
@@ -330,11 +330,11 @@ static NSDictionary *runVEdgesMode(const ZXCachedFrame &frame, NSDictionary *spe
     if (!parseRect(spec[@"region"], frame.width, frame.height, rect, error)) return nil;
     int rgbMin[3] = {200, 200, 235};
     int rgbMax[3] = {255, 255, 255};
-    if (spec[@"rgbMin"] && !parseRgbTriplet(spec[@"rgbMin"], rgbMin)) {
+    if (spec[@"rgbMin"] && spec[@"rgbMin"] != [NSNull null] && !parseRgbTriplet(spec[@"rgbMin"], rgbMin)) {
         if (error) *error = @"invalid rgbMin";
         return nil;
     }
-    if (spec[@"rgbMax"] && !parseRgbTriplet(spec[@"rgbMax"], rgbMax)) {
+    if (spec[@"rgbMax"] && spec[@"rgbMax"] != [NSNull null] && !parseRgbTriplet(spec[@"rgbMax"], rgbMax)) {
         if (error) *error = @"invalid rgbMax";
         return nil;
     }
@@ -425,16 +425,16 @@ static NSDictionary *runRingMode(const ZXCachedFrame &frame, NSDictionary *spec,
     cv::Rect rect;
     if (!parseRect(spec[@"region"], frame.width, frame.height, rect, error)) return nil;
     int rMin = [spec[@"radiusMin"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"radiusMin"] intValue], 6, 120) : 26;
-    int rMax = [spec[@"radiusMax"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"radiusMax"] intValue], rMin, 140) : 34;
+    int rMax = [spec[@"radiusMax"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"radiusMax"] intValue], rMin, 140) : std::max(rMin, 34);
     int rgbMin[3] = {165, 165, 175};
     int rgbMax[3] = {255, 255, 255};
-    if (spec[@"rgbMin"] && !parseRgbTriplet(spec[@"rgbMin"], rgbMin)) {
+    if (spec[@"rgbMin"] && spec[@"rgbMin"] != [NSNull null] && !parseRgbTriplet(spec[@"rgbMin"], rgbMin)) {
         if (error) *error = @"invalid rgbMin";
         return nil;
     }
     int maxSat = [spec[@"maxSat"] isKindOfClass:NSNumber.class] ? [spec[@"maxSat"] intValue] : 38;
     int minAngles = [spec[@"minAngles"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"minAngles"] intValue], 1, 12) : 8;
-    int bezelR = [spec[@"bezelRadius"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"bezelRadius"] intValue], 4, rMax) : 22;
+    int bezelR = [spec[@"bezelRadius"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"bezelRadius"] intValue], 4, rMax) : std::min(22, rMax);
     double maxBezelMean = [spec[@"maxBezelMean"] isKindOfClass:NSNumber.class] ? [spec[@"maxBezelMean"] doubleValue] : 105.0;
     double minInnerSat = [spec[@"minInnerSat"] isKindOfClass:NSNumber.class] ? [spec[@"minInnerSat"] doubleValue] : 35.0;
     int maxResults = [spec[@"maxResults"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"maxResults"] intValue], 1, 16) : 3;
@@ -544,12 +544,13 @@ static NSDictionary *runGridStatsMode(const ZXCachedFrame &frame, NSDictionary *
     int thickness = [spec[@"borderThickness"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"borderThickness"] intValue], 1, 32) : 3;
     int rgbMin[3] = {0, 0, 0};
     int rgbMax[3] = {255, 255, 255};
-    bool hasFilter = (spec[@"rgbMin"] != nil || spec[@"rgbMax"] != nil);
-    if (spec[@"rgbMin"] && !parseRgbTriplet(spec[@"rgbMin"], rgbMin)) {
+    bool hasFilter = ((spec[@"rgbMin"] != nil && spec[@"rgbMin"] != [NSNull null]) ||
+                      (spec[@"rgbMax"] != nil && spec[@"rgbMax"] != [NSNull null]));
+    if (spec[@"rgbMin"] && spec[@"rgbMin"] != [NSNull null] && !parseRgbTriplet(spec[@"rgbMin"], rgbMin)) {
         if (error) *error = @"invalid rgbMin";
         return nil;
     }
-    if (spec[@"rgbMax"] && !parseRgbTriplet(spec[@"rgbMax"], rgbMax)) {
+    if (spec[@"rgbMax"] && spec[@"rgbMax"] != [NSNull null] && !parseRgbTriplet(spec[@"rgbMax"], rgbMax)) {
         if (error) *error = @"invalid rgbMax";
         return nil;
     }

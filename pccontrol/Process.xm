@@ -1,6 +1,7 @@
 #include "Process.h"
 #include "Common.h"
 #import <UIKit/UIKit.h>
+#import <objc/message.h>
 #import <objc/runtime.h>
 #import <unistd.h>
 
@@ -21,9 +22,6 @@
 - (NSURL *)bundleURL;
 - (NSURL *)dataContainerURL;
 - (NSString *)bundleExecutable;
-- (NSNumber *)processIdentifier;
-- (id)processState;
-- (int)pid;
 + (id)containerWithIdentifier:(NSString *)identifier createIfNecessary:(BOOL)create existed:(BOOL *)existed error:(NSError **)error;
 - (NSURL *)url;
 @end
@@ -258,23 +256,40 @@ NSString *zxForegroundProcessName(void) {
     return path.lastPathComponent.length ? path.lastPathComponent : nil;
 }
 
-static int zxSpringBoardAppPID(id app) {
-    if (!app) return 0;
-    if ([app respondsToSelector:@selector(processState)]) {
-        id ps = [app processState];
-        if (ps && [ps respondsToSelector:@selector(pid)]) {
-            int p = [ps pid];
-            if (p > 0) return p;
-        }
+static int zxInvokeIntOrNumberSelector(id target, SEL sel) {
+    if (!target || !sel || ![target respondsToSelector:sel]) return 0;
+    NSMethodSignature *sig = [target methodSignatureForSelector:sel];
+    if (!sig || sig.numberOfArguments != 2) return 0;
+    const char *ret = sig.methodReturnType;
+    if (!ret || ret[0] == '\0') return 0;
+    if (ret[0] == '@') {
+        id val = ((id (*)(id, SEL))objc_msgSend)(target, sel);
+        return [val isKindOfClass:[NSNumber class]] ? [val intValue] : 0;
     }
-    if ([app respondsToSelector:@selector(processIdentifier)]) {
-        id val = [app processIdentifier];
-        if ([val isKindOfClass:[NSNumber class]]) {
-            int p = [val intValue];
-            if (p > 0) return p;
-        }
+    if (ret[0] == 'i' || ret[0] == 'I') {
+        return ((int (*)(id, SEL))objc_msgSend)(target, sel);
+    }
+    if (ret[0] == 'q' || ret[0] == 'Q' || ret[0] == 'l' || ret[0] == 'L') {
+        return (int)((long long (*)(id, SEL))objc_msgSend)(target, sel);
     }
     return 0;
+}
+
+static int zxSpringBoardAppPID(id app) {
+    if (!app) return 0;
+    SEL psSel = NSSelectorFromString(@"processState");
+    if ([app respondsToSelector:psSel]) {
+        NSMethodSignature *psSig = [app methodSignatureForSelector:psSel];
+        if (psSig && psSig.numberOfArguments == 2 && psSig.methodReturnType && psSig.methodReturnType[0] == '@') {
+            id ps = ((id (*)(id, SEL))objc_msgSend)(app, psSel);
+            int p = zxInvokeIntOrNumberSelector(ps, NSSelectorFromString(@"pid"));
+            if (p > 0) return p;
+        }
+    }
+    int p = zxInvokeIntOrNumberSelector(app, NSSelectorFromString(@"processIdentifier"));
+    if (p > 0) return p;
+    p = zxInvokeIntOrNumberSelector(app, NSSelectorFromString(@"pid"));
+    return p > 0 ? p : 0;
 }
 
 NSArray<NSDictionary *> *zxRunningApplicationsList(void) {
@@ -285,9 +300,15 @@ NSArray<NSDictionary *> *zxRunningApplicationsList(void) {
         Class controllerClass = objc_getClass("SBApplicationController");
         id controller = [controllerClass respondsToSelector:@selector(sharedInstance)] ?
             [controllerClass sharedInstance] : nil;
-        NSArray *apps = [controller respondsToSelector:@selector(runningApplications)] ?
+        id rawApps = [controller respondsToSelector:@selector(runningApplications)] ?
             [controller runningApplications] : nil;
-        if (![apps isKindOfClass:[NSArray class]] && [controller respondsToSelector:@selector(allApplications)]) {
+        NSArray *apps = nil;
+        if ([rawApps isKindOfClass:[NSArray class]]) {
+            apps = (NSArray *)rawApps;
+        } else if ([rawApps isKindOfClass:[NSSet class]]) {
+            apps = [(NSSet *)rawApps allObjects];
+        }
+        if (!apps && [controller respondsToSelector:@selector(allApplications)]) {
             NSMutableArray *filtered = [NSMutableArray array];
             for (id candidate in [controller allApplications]) {
                 if ([candidate respondsToSelector:@selector(isRunning)] && [candidate isRunning]) {
@@ -299,7 +320,7 @@ NSArray<NSDictionary *> *zxRunningApplicationsList(void) {
         NSMutableSet *seen = [NSMutableSet set];
         for (id app in apps) {
             NSString *bid = zxSpringBoardBundleID(app);
-            if (!bid.length || [seen containsObject:bid]) continue;
+            if (![bid isKindOfClass:[NSString class]] || !bid.length || [seen containsObject:bid]) continue;
             [seen addObject:bid];
             int pid = zxSpringBoardAppPID(app);
             BOOL isFg = (frontID.length > 0 && [bid isEqualToString:frontID]);

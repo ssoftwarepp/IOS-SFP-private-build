@@ -651,7 +651,7 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
         memcpy(header + 8, &netW, 4);
         memcpy(header + 12, &netH, 4);
 
-        CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + (timeout > 0 ? timeout : 20.0);
+        CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 20;
         uint32_t netTotal = htonl((uint32_t)totalLength);
         int systemError = 0;
         ZXOCRTransferStatus state = ZXOCRTransfer(_socket, &netTotal, 4, YES, deadline, &systemError);
