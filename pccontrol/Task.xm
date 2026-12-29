@@ -1130,10 +1130,8 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
             }
             NSString *header = [NSString stringWithFormat:@"0;;application/json;;%lu\r\n", (unsigned long)jsonData.length];
             NSData *headerData = [header dataUsingEncoding:NSUTF8StringEncoding];
-            NSMutableData *packet = [NSMutableData dataWithCapacity:headerData.length + jsonData.length];
-            [packet appendData:headerData];
-            [packet appendData:jsonData];
-            notifyClientWithData(packet, writeStreamRef);
+            if (notifyClientData((const UInt8 *)headerData.bytes, (CFIndex)headerData.length, writeStreamRef) == 0)
+                notifyClientData((const UInt8 *)jsonData.bytes, (CFIndex)jsonData.length, writeStreamRef);
         }
     }
     else if (taskType == TASK_COLOR_ANALYZE)
@@ -1162,10 +1160,8 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
             }
             NSString *header = [NSString stringWithFormat:@"0;;application/json;;%lu\r\n", (unsigned long)jsonData.length];
             NSData *headerData = [header dataUsingEncoding:NSUTF8StringEncoding];
-            NSMutableData *packet = [NSMutableData dataWithCapacity:headerData.length + jsonData.length];
-            [packet appendData:headerData];
-            [packet appendData:jsonData];
-            notifyClientWithData(packet, writeStreamRef);
+            if (notifyClientData((const UInt8 *)headerData.bytes, (CFIndex)headerData.length, writeStreamRef) == 0)
+                notifyClientData((const UInt8 *)jsonData.bytes, (CFIndex)jsonData.length, writeStreamRef);
         }
     }
     else if (taskType == TASK_PERFORM_GESTURE)

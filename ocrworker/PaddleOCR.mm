@@ -190,6 +190,11 @@ cv::Mat crop(const cv::Mat &image, const Quad &q) {
     if (h >= w * 1.5) cv::rotate(result, result, cv::ROTATE_90_COUNTERCLOCKWISE);
     return result;
 }
+struct FileFingerprint {
+    time_t mtime_sec = 0;
+    long mtime_nsec = 0;
+    off_t size = 0;
+};
 }
 
 @implementation PaddleOCR {
@@ -197,11 +202,6 @@ cv::Mat crop(const cv::Mat &image, const Quad &q) {
     NSArray<NSString *> *_dictionary;
     NSDictionary *_hashes;
     std::unique_ptr<Runtime> _runtime;
-    struct FileFingerprint {
-        time_t mtime_sec = 0;
-        long mtime_nsec = 0;
-        off_t size = 0;
-    };
     std::unordered_map<std::string, FileFingerprint> _verifiedFiles;
 }
 - (instancetype)initWithResourceDirectory:(NSString *)directory {

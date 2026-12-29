@@ -11,6 +11,7 @@
 #import <mach/mach.h>
 #import <mach/mach_time.h>
 #import <math.h>
+#include <memory>
 #import <signal.h>
 #import <stdint.h>
 #import <stdlib.h>
@@ -1942,26 +1943,31 @@ NSDictionary *zxHandleDeviceControlRequest(NSDictionary *request) {
         NSString *outPath = [NSString stringWithUTF8String:tmpl];
         NSString *wrapped = [NSString stringWithFormat:@"( %@ ) > '%@' 2>&1", cmd, outPath];
 
-        __block pid_t pgid = 0;
-        __block volatile sig_atomic_t cancelFlag = 0;
-        __block BOOL timedOut = NO;
+        struct ZXShellState {
+            pid_t pgid;
+            volatile sig_atomic_t cancel;
+            BOOL timedOut;
+            ZXShellState() : pgid(0), cancel(0), timedOut(NO) {}
+        };
+        std::shared_ptr<ZXShellState> state = std::make_shared<ZXShellState>();
         dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                                                          dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
         dispatch_source_set_timer(timer,
                                   dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutMs * NSEC_PER_MSEC)),
                                   DISPATCH_TIME_FOREVER, 50 * NSEC_PER_MSEC);
         dispatch_source_set_event_handler(timer, ^{
-            timedOut = YES;
-            cancelFlag = 1;
-            pid_t p = pgid;
+            state->timedOut = YES;
+            state->cancel = 1;
+            pid_t p = state->pgid;
             if (p > 0) kill(-p, SIGKILL);
         });
         dispatch_resume(timer);
 
         CFAbsoluteTime startTime = CFAbsoluteTimeGetCurrent();
-        int exitCode = (int)system2Cancelable(wrapped.UTF8String, NULL, NULL, &pgid, &cancelFlag);
+        int exitCode = (int)system2Cancelable(wrapped.UTF8String, NULL, NULL, &state->pgid, &state->cancel);
         double elapsedMs = (CFAbsoluteTimeGetCurrent() - startTime) * 1000.0;
         dispatch_source_cancel(timer);
+        BOOL timedOut = state->timedOut;
 
         NSData *rawOut = [NSData dataWithContentsOfFile:outPath options:0 error:nil] ?: [NSData data];
         unlink(tmpl);

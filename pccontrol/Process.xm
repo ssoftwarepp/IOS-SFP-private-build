@@ -320,7 +320,7 @@ NSDictionary *zxProcessState(NSString *bundleID) {
         return @{@"ok": @NO, @"error": @"bundleId is required"};
     }
     NSNumber *running = zxRunningState(bundleID);
-    BOOL isRunning = running ? [running boolValue] : NO;
+    __block BOOL isRunning = running ? [running boolValue] : NO;
     __block int pid = 0;
     __block BOOL isFg = NO;
     void (^inspect)(void) = ^{
