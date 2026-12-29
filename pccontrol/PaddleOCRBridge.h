@@ -24,4 +24,15 @@ typedef NS_ENUM(uint32_t, ZXMatchPixelFormat) {
                                                   ZXMatchPixelFormat *outFormat,
                                                   NSString **fillError))fillBlock
                                   error:(NSString **)error;
+- (NSDictionary *)sendWorkerFrameRequest:(NSDictionary *)request
+                             captureSlot:(BOOL)needCapture
+                            fillFrameBuf:(BOOL (^)(uint8_t *buffer, size_t capacity,
+                                                   uint32_t *outWidth, uint32_t *outHeight,
+                                                   ZXMatchPixelFormat *outFormat,
+                                                   NSString **fillError))fillBlock
+                                 timeout:(double)timeout
+                                   error:(NSString **)error;
+- (NSDictionary *)sendWorkerJSON:(NSDictionary *)payload
+                         timeout:(double)timeout
+                           error:(NSString **)error;
 @end

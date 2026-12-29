@@ -4,6 +4,9 @@
 #include "Screen.h"
 #include "AlertBox.h"
 #include "Task.h"
+#include <math.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 #define TOUCH_SENDER_ID_PLIST_FILE_NAME @"senderid.plist"
 
@@ -30,6 +33,145 @@ unsigned long long int senderID = 0x0;
 
 // valid type x y
 static int eventsToAppend[MAX_FINGER_INDEX][4];
+static void appendChildEvent(IOHIDEventRef parent, int type, int index, float x, float y);
+
+static dispatch_queue_t zxTouchDispatchQueue(void)
+{
+    static dispatch_queue_t queue = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+        queue = dispatch_queue_create("com.iossfp.springboard.touch-dispatch", attr);
+    });
+    return queue;
+}
+
+static void zxEnsureTouchScreenSizeUnlocked(void)
+{
+    if (device_screen_width <= 0 || device_screen_height <= 0)
+    {
+        device_screen_width = [Screen getScreenWidth];
+        device_screen_height = [Screen getScreenHeight];
+    }
+}
+
+static void zxMapOrientedCoordinate(double x, double y, int orientation,
+                                    double screenW, double screenH,
+                                    double *outX, double *outY)
+{
+    double px = x;
+    double py = y;
+    if (orientation == 3)
+    {
+        px = (screenW - 1.0) - y;
+        py = x;
+    }
+    else if (orientation == 4)
+    {
+        px = y;
+        py = (screenH - 1.0) - x;
+    }
+    else if (orientation == 2)
+    {
+        px = (screenW - 1.0) - x;
+        py = (screenH - 1.0) - y;
+    }
+    if (px < 0.0) px = 0.0;
+    if (px > screenW - 1.0) px = screenW - 1.0;
+    if (py < 0.0) py = 0.0;
+    if (py > screenH - 1.0) py = screenH - 1.0;
+    if (outX) *outX = px;
+    if (outY) *outY = py;
+}
+
+static void zxDispatchSingleTouchUnlocked(int touchType, int fingerIndex, float x, float y)
+{
+    zxEnsureTouchScreenSizeUnlocked();
+    if (device_screen_width <= 0 || device_screen_height <= 0) return;
+    if (fingerIndex < 0 || fingerIndex >= MAX_FINGER_INDEX) return;
+
+    IOHIDEventRef parent = IOHIDEventCreateDigitizerEvent(
+        kCFAllocatorDefault, mach_absolute_time(), 3, 99, 1, 0, 0,
+        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, 0);
+    IOHIDEventSetIntegerValue(parent, 0xb0019, 1);
+    IOHIDEventSetIntegerValue(parent, 0x4, 1);
+
+    appendChildEvent(parent, touchType, fingerIndex, x, y);
+    switch (touchType)
+    {
+        case TOUCH_MOVE:
+            eventsToAppend[fingerIndex][EVENT_VALID_INDEX] = VALID_AT_NEXT_APPEND;
+            eventsToAppend[fingerIndex][EVENT_TYPE_INDEX] = TOUCH_MOVE;
+            eventsToAppend[fingerIndex][EVENT_X_INDEX] = (int)llround(x);
+            eventsToAppend[fingerIndex][EVENT_Y_INDEX] = (int)llround(y);
+            break;
+        case TOUCH_DOWN:
+            eventsToAppend[fingerIndex][EVENT_VALID_INDEX] = VALID_AT_NEXT_APPEND;
+            eventsToAppend[fingerIndex][EVENT_TYPE_INDEX] = TOUCH_DOWN;
+            eventsToAppend[fingerIndex][EVENT_X_INDEX] = (int)llround(x);
+            eventsToAppend[fingerIndex][EVENT_Y_INDEX] = (int)llround(y);
+            break;
+        case TOUCH_UP:
+            eventsToAppend[fingerIndex][EVENT_VALID_INDEX] = NOT_VALID;
+            break;
+    }
+
+    for (int i = 0; i < MAX_FINGER_INDEX; i++)
+    {
+        if (eventsToAppend[i][EVENT_VALID_INDEX] == VALID)
+        {
+            appendChildEvent(parent, eventsToAppend[i][EVENT_TYPE_INDEX], i,
+                             eventsToAppend[i][EVENT_X_INDEX], eventsToAppend[i][EVENT_Y_INDEX]);
+        }
+        else if (eventsToAppend[i][EVENT_VALID_INDEX] == VALID_AT_NEXT_APPEND)
+        {
+            eventsToAppend[i][EVENT_VALID_INDEX] = VALID;
+        }
+    }
+
+    IOHIDEventSetIntegerValue(parent, 0xb0007, 0x23);
+    IOHIDEventSetIntegerValue(parent, 0xb0008, 0x1);
+    IOHIDEventSetIntegerValue(parent, 0xb0009, 0x1);
+
+    zxBlackoutBeginInput();
+    postIOHIDEvent(parent);
+    CFRelease(parent);
+
+    bool anyFingerActive = false;
+    for (int i = 0; i < MAX_FINGER_INDEX; i++)
+    {
+        if (eventsToAppend[i][EVENT_VALID_INDEX] != NOT_VALID)
+        {
+            anyFingerActive = true;
+            break;
+        }
+    }
+    if (!anyFingerActive)
+    {
+        zxBlackoutEndInput();
+    }
+}
+
+static void zxSleepMilliseconds(double ms)
+{
+    if (ms <= 0.0) return;
+    uint64_t totalUs = (uint64_t)llround(ms * 1000.0);
+    while (totalUs > 0)
+    {
+        useconds_t chunk = totalUs > 500000ULL ? 500000U : (useconds_t)totalUs;
+        usleep(chunk);
+        totalUs -= chunk;
+    }
+}
+
+static double zxApplyJitter(double coord, int jitterPx)
+{
+    if (jitterPx <= 0) return coord;
+    uint32_t span = (uint32_t)(jitterPx * 2 + 1);
+    int delta = (int)arc4random_uniform(span) - jitterPx;
+    return coord + (double)delta;
+}
 
 /*
 get count from data array by socket
@@ -156,20 +298,26 @@ static void appendChildEvent(IOHIDEventRef parent, int type, int index, float x,
 /**
 Perform touch events with data received from socket
 */
-void performTouchFromRawData(UInt8 *eventData)
+static void performTouchFromRawDataUnlocked(UInt8 *eventData)
 {
+    zxEnsureTouchScreenSizeUnlocked();
+    if (device_screen_width <= 0 || device_screen_height <= 0) return;
+
     // generate a parent event
 	IOHIDEventRef parent = IOHIDEventCreateDigitizerEvent(kCFAllocatorDefault, mach_absolute_time(), 3, 99, 1, 0, 0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0, 0, 0); 
     IOHIDEventSetIntegerValue(parent , 0xb0019, 1); //set flags of parent event   flags: 0x20001 -> 0xa0001
     IOHIDEventSetIntegerValue(parent , 0x4, 1); //set flags of parent event   flags: 0xa0001 -> 0xa0011
 
-    for (int i = 0; i < getTouchCountFromDataArray(eventData); i++)
+    int count = getTouchCountFromDataArray(eventData);
+    if (count < 0) count = 0;
+    if (count > MAX_FINGER_INDEX) count = MAX_FINGER_INDEX;
+    for (int i = 0; i < count; i++)
     {
-        //NSLog(@"### com.iossfp.springboard: get data. index: %d. type: %d. touchIndex: %d. x: %f. y: %f", i, getTouchTypeFromDataArray(eventData, i), getTouchIndexFromDataArray(eventData, i), getTouchXFromDataArray(eventData, i), getTouchYFromDataArray(eventData, i));
         int touchType = getTouchTypeFromDataArray(eventData, i);
-        int x = getTouchXFromDataArray(eventData, i);
-        int y = getTouchYFromDataArray(eventData, i);
+        float x = getTouchXFromDataArray(eventData, i);
+        float y = getTouchYFromDataArray(eventData, i);
         int index = getTouchIndexFromDataArray(eventData, i);
+        if (index < 0 || index >= MAX_FINGER_INDEX) continue;
 
         appendChildEvent(parent, touchType, index, x, y); // append child event to parent
 
@@ -184,26 +332,23 @@ void performTouchFromRawData(UInt8 *eventData)
             case TOUCH_DOWN:
                 eventsToAppend[index][EVENT_VALID_INDEX] = VALID_AT_NEXT_APPEND;
                 eventsToAppend[index][EVENT_TYPE_INDEX] = TOUCH_DOWN;
-                eventsToAppend[index][EVENT_X_INDEX] = (int)x; //!!!!!!directly converting to int may couse some precision problems
-                eventsToAppend[index][EVENT_Y_INDEX] = (int)y; //!!!
+                eventsToAppend[index][EVENT_X_INDEX] = (int)x;
+                eventsToAppend[index][EVENT_Y_INDEX] = (int)y;
                 break;
             case TOUCH_UP:
                 eventsToAppend[index][EVENT_VALID_INDEX] = NOT_VALID;
                 break;
         }
-
     }
 
     for (int i = 0; i < MAX_FINGER_INDEX; i++)
     {
         if (eventsToAppend[i][EVENT_VALID_INDEX] == VALID)
         {
-            //NSLog(@"com.iossfp.springboard: appending event for finger: %d. type: %d. x: %d. y: %d", i, eventsToAppend[i][EVENT_TYPE_INDEX], eventsToAppend[i][EVENT_X_INDEX], eventsToAppend[i][EVENT_Y_INDEX]);
             appendChildEvent(parent, eventsToAppend[i][EVENT_TYPE_INDEX], i, eventsToAppend[i][EVENT_X_INDEX], eventsToAppend[i][EVENT_Y_INDEX]);
         }
         else if (eventsToAppend[i][EVENT_VALID_INDEX] == VALID_AT_NEXT_APPEND) // make it valid
         {
-            //NSLog(@"com.iossfp.springboard:  finger: %d to become valid. type: %d. x: %d. y: %d", i, eventsToAppend[i][EVENT_TYPE_INDEX], eventsToAppend[i][EVENT_X_INDEX], eventsToAppend[i][EVENT_Y_INDEX]);
             eventsToAppend[i][EVENT_VALID_INDEX] = VALID;
         }
     }
@@ -229,6 +374,234 @@ void performTouchFromRawData(UInt8 *eventData)
     {
         zxBlackoutEndInput();
     }
+}
+
+void performTouchFromRawData(UInt8 *eventData)
+{
+    if (!eventData) return;
+    dispatch_sync(zxTouchDispatchQueue(), ^{
+        performTouchFromRawDataUnlocked(eventData);
+    });
+}
+
+NSDictionary *zxPerformGestureRequest(NSDictionary *request, NSString **errorOut)
+{
+    if (![request isKindOfClass:[NSDictionary class]])
+    {
+        if (errorOut) *errorOut = @"GESTURE_INVALID: request must be a JSON object";
+        return nil;
+    }
+    NSString *action = [request[@"action"] isKindOfClass:[NSString class]] ? request[@"action"] : @"";
+    BOOL isTap = [action isEqualToString:@"tap"];
+    BOOL isLongPress = [action isEqualToString:@"long_press"];
+    BOOL isDrag = [action isEqualToString:@"drag"];
+    BOOL isSwipe = [action isEqualToString:@"swipe"];
+    if (!isTap && !isLongPress && !isDrag && !isSwipe)
+    {
+        if (errorOut) *errorOut = @"GESTURE_INVALID: action must be tap, long_press, drag, or swipe";
+        return nil;
+    }
+
+    int fingerIndex = [request[@"fingerIndex"] isKindOfClass:[NSNumber class]] ? [request[@"fingerIndex"] intValue] : 1;
+    if (fingerIndex < 1 || fingerIndex >= MAX_FINGER_INDEX)
+    {
+        if (errorOut) *errorOut = @"GESTURE_INVALID: fingerIndex must be 1..19";
+        return nil;
+    }
+
+    int jitterPx = [request[@"jitterPx"] isKindOfClass:[NSNumber class]] ? [request[@"jitterPx"] intValue] : 0;
+    if (jitterPx < 0 || jitterPx > 20)
+    {
+        if (errorOut) *errorOut = @"GESTURE_INVALID: jitterPx must be 0..20";
+        return nil;
+    }
+
+    int orientation = 1;
+    id oriObj = request[@"orientation"];
+    if (!oriObj || oriObj == [NSNull null] || ([oriObj isKindOfClass:[NSString class]] && [(NSString *)oriObj isEqualToString:@"auto"]))
+    {
+        orientation = [Screen getCachedScreenOrientation];
+        if (orientation < 1 || orientation > 4) orientation = 1;
+    }
+    else if ([oriObj isKindOfClass:[NSString class]] && [(NSString *)oriObj isEqualToString:@"raw"])
+    {
+        orientation = 1;
+    }
+    else if ([oriObj isKindOfClass:[NSNumber class]])
+    {
+        orientation = [oriObj intValue];
+        if (orientation < 1 || orientation > 4)
+        {
+            if (errorOut) *errorOut = @"GESTURE_INVALID: orientation must be auto, raw, or 1..4";
+            return nil;
+        }
+    }
+    else
+    {
+        if (errorOut) *errorOut = @"GESTURE_INVALID: orientation must be auto, raw, or 1..4";
+        return nil;
+    }
+
+    double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+    double holdBeforeMs = 0, durationMs = 0, holdAfterMs = 0;
+    int steps = 12;
+    BOOL easeOut = NO;
+
+    if (isTap || isLongPress)
+    {
+        if (![request[@"x"] isKindOfClass:[NSNumber class]] || ![request[@"y"] isKindOfClass:[NSNumber class]])
+        {
+            if (errorOut) *errorOut = @"GESTURE_INVALID: tap/long_press requires numeric x and y";
+            return nil;
+        }
+        x1 = [request[@"x"] doubleValue];
+        y1 = [request[@"y"] doubleValue];
+        x2 = x1;
+        y2 = y1;
+        if (!isfinite(x1) || !isfinite(y1))
+        {
+            if (errorOut) *errorOut = @"GESTURE_INVALID: x/y must be finite";
+            return nil;
+        }
+        if (isTap)
+        {
+            holdBeforeMs = [request[@"holdMs"] isKindOfClass:[NSNumber class]] ? [request[@"holdMs"] doubleValue] : 50.0;
+        }
+        else
+        {
+            holdBeforeMs = [request[@"durationMs"] isKindOfClass:[NSNumber class]] ? [request[@"durationMs"] doubleValue] : 600.0;
+        }
+        if (!isfinite(holdBeforeMs) || holdBeforeMs < 0.0 || holdBeforeMs > 15000.0)
+        {
+            if (errorOut) *errorOut = @"GESTURE_INVALID: hold/duration must be 0..15000 ms";
+            return nil;
+        }
+    }
+    else
+    {
+        if (![request[@"x1"] isKindOfClass:[NSNumber class]] || ![request[@"y1"] isKindOfClass:[NSNumber class]] ||
+            ![request[@"x2"] isKindOfClass:[NSNumber class]] || ![request[@"y2"] isKindOfClass:[NSNumber class]])
+        {
+            if (errorOut) *errorOut = @"GESTURE_INVALID: drag/swipe requires numeric x1, y1, x2, y2";
+            return nil;
+        }
+        x1 = [request[@"x1"] doubleValue];
+        y1 = [request[@"y1"] doubleValue];
+        x2 = [request[@"x2"] doubleValue];
+        y2 = [request[@"y2"] doubleValue];
+        if (!isfinite(x1) || !isfinite(y1) || !isfinite(x2) || !isfinite(y2))
+        {
+            if (errorOut) *errorOut = @"GESTURE_INVALID: coordinates must be finite";
+            return nil;
+        }
+        holdBeforeMs = [request[@"holdBeforeMs"] isKindOfClass:[NSNumber class]]
+                       ? [request[@"holdBeforeMs"] doubleValue] : (isDrag ? 120.0 : 0.0);
+        durationMs = [request[@"durationMs"] isKindOfClass:[NSNumber class]]
+                     ? [request[@"durationMs"] doubleValue] : (isDrag ? 420.0 : 250.0);
+        holdAfterMs = [request[@"holdAfterMs"] isKindOfClass:[NSNumber class]]
+                      ? [request[@"holdAfterMs"] doubleValue] : (isDrag ? 100.0 : 0.0);
+        steps = [request[@"steps"] isKindOfClass:[NSNumber class]] ? [request[@"steps"] intValue] : 12;
+        if (steps < 2 || steps > 60)
+        {
+            if (errorOut) *errorOut = @"GESTURE_INVALID: steps must be 2..60";
+            return nil;
+        }
+        if (!isfinite(holdBeforeMs) || !isfinite(durationMs) || !isfinite(holdAfterMs) ||
+            holdBeforeMs < 0.0 || durationMs < 1.0 || holdAfterMs < 0.0 ||
+            (holdBeforeMs + durationMs + holdAfterMs) > 15000.0)
+        {
+            if (errorOut) *errorOut = @"GESTURE_INVALID: total gesture duration must be <= 15000 ms";
+            return nil;
+        }
+        NSString *curve = [request[@"curve"] isKindOfClass:[NSString class]] ? request[@"curve"] : @"linear";
+        if ([curve isEqualToString:@"ease_out"])
+        {
+            easeOut = YES;
+        }
+        else if (![curve isEqualToString:@"linear"])
+        {
+            if (errorOut) *errorOut = @"GESTURE_INVALID: curve must be linear or ease_out";
+            return nil;
+        }
+    }
+
+    __block double physX1 = 0, physY1 = 0, physX2 = 0, physY2 = 0;
+    __block double elapsedMs = 0.0;
+    __block NSString *execError = nil;
+
+    dispatch_sync(zxTouchDispatchQueue(), ^{
+        zxEnsureTouchScreenSizeUnlocked();
+        if (device_screen_width <= 0 || device_screen_height <= 0)
+        {
+            execError = @"GESTURE_SCREEN_UNAVAILABLE: screen size not initialized";
+            return;
+        }
+        if (senderID == 0)
+        {
+            execError = @"GESTURE_SENDER_ID_MISSING: touch senderID is 0";
+            return;
+        }
+        double jx1 = zxApplyJitter(x1, jitterPx);
+        double jy1 = zxApplyJitter(y1, jitterPx);
+        double jx2 = (isTap || isLongPress) ? jx1 : zxApplyJitter(x2, jitterPx);
+        double jy2 = (isTap || isLongPress) ? jy1 : zxApplyJitter(y2, jitterPx);
+
+        zxMapOrientedCoordinate(jx1, jy1, orientation, device_screen_width, device_screen_height, &physX1, &physY1);
+        zxMapOrientedCoordinate(jx2, jy2, orientation, device_screen_width, device_screen_height, &physX2, &physY2);
+
+        CFAbsoluteTime startTime = CFAbsoluteTimeGetCurrent();
+        BOOL fingerDown = NO;
+        double lastX = physX1, lastY = physY1;
+        @try {
+            zxDispatchSingleTouchUnlocked(TOUCH_DOWN, fingerIndex, (float)physX1, (float)physY1);
+            fingerDown = YES;
+            if (holdBeforeMs > 0.0)
+            {
+                zxSleepMilliseconds(holdBeforeMs);
+            }
+            if (isDrag || isSwipe)
+            {
+                double stepMs = durationMs / (double)steps;
+                for (int s = 1; s <= steps; s++)
+                {
+                    double t = (double)s / (double)steps;
+                    if (easeOut)
+                    {
+                        double inv = 1.0 - t;
+                        t = 1.0 - inv * inv;
+                    }
+                    lastX = physX1 + (physX2 - physX1) * t;
+                    lastY = physY1 + (physY2 - physY1) * t;
+                    zxSleepMilliseconds(stepMs);
+                    zxDispatchSingleTouchUnlocked(TOUCH_MOVE, fingerIndex, (float)lastX, (float)lastY);
+                }
+                if (holdAfterMs > 0.0)
+                {
+                    zxSleepMilliseconds(holdAfterMs);
+                }
+            }
+        } @finally {
+            if (fingerDown)
+            {
+                zxDispatchSingleTouchUnlocked(TOUCH_UP, fingerIndex, (float)lastX, (float)lastY);
+            }
+        }
+        elapsedMs = (CFAbsoluteTimeGetCurrent() - startTime) * 1000.0;
+    });
+
+    if (execError)
+    {
+        if (errorOut) *errorOut = execError;
+        return nil;
+    }
+    return @{
+        @"ok": @YES,
+        @"action": action,
+        @"orientation": @(orientation),
+        @"elapsedMs": @(elapsedMs),
+        @"start": @[@((NSInteger)llround(physX1)), @((NSInteger)llround(physY1))],
+        @"end": @[@((NSInteger)llround(physX2)), @((NSInteger)llround(physY2))],
+    };
 }
 
 /**

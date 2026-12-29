@@ -879,6 +879,75 @@ class IOSSFP:
             raise ValueError("mode must be 'sbreload' or 'userspace'")
         return self._device_control("safe_reboot", mode=norm)
 
+    def trim_worker_memory(self, *, clear_current_frame=False, clear_templates=True,
+                           release_ocr=False, max_memory_mb=None):
+        """Release cached frames/templates/ncnn pools inside iossfp-ocr-worker and optionally tune its memory cap."""
+        if not isinstance(clear_current_frame, bool) or not isinstance(clear_templates, bool) or not isinstance(release_ocr, bool):
+            raise ValueError("trim_worker_memory flags must be bool")
+        params = {
+            "clearCurrentFrame": clear_current_frame,
+            "clearTemplates": clear_templates,
+            "releaseOcr": release_ocr,
+        }
+        if max_memory_mb is not None:
+            if isinstance(max_memory_mb, bool) or not isinstance(max_memory_mb, int) or not 128 <= max_memory_mb <= 1024:
+                raise ValueError("max_memory_mb must be an integer in 128..1024")
+            params["maxMemoryMb"] = max_memory_mb
+        return self._device_control("trim_worker_memory", **params)
+
+    def get_worker_stats(self):
+        """Return live pid, memory footprint, cap, and cached frame IDs of iossfp-ocr-worker."""
+        return self._device_control("get_worker_stats")
+
+    def get_process_state(self, bundle_id):
+        """Query whether a bundle ID is running, its PID, foreground status, and executable name."""
+        if not isinstance(bundle_id, str) or not bundle_id.strip():
+            raise ValueError("bundle_id must be a non-empty string")
+        return self._device_control("get_process_state", bundleId=bundle_id.strip())
+
+    def list_running_apps(self):
+        """Return currently running SpringBoard applications with bundleId, pid, and foreground flag."""
+        return self._device_control("list_running_apps")
+
+    def clear_background_apps(self, whitelist=None):
+        """Terminate running apps except SpringBoard, IOS-SFP, and entries in whitelist."""
+        params = {}
+        if whitelist is not None:
+            if not isinstance(whitelist, (list, tuple, set)):
+                raise ValueError("whitelist must be a sequence of bundle IDs")
+            cleaned = []
+            for item in whitelist:
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError("whitelist entries must be non-empty strings")
+                cleaned.append(item.strip())
+            params["whitelist"] = cleaned
+        return self._device_control("clear_background_apps", **params)
+
+    def run_shell_capture(self, command, *, timeout_ms=10000, max_output_bytes=16384):
+        """Execute a shell command with timeout and return (True, {'ok', 'exitCode', 'timedOut', 'stdout', 'truncated', 'elapsedMs'})."""
+        if not isinstance(command, str) or not command.strip() or len(command) > 8192:
+            raise ValueError("command must be a non-empty string up to 8192 chars")
+        if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, (int, float)) or not 100 <= timeout_ms <= 30000:
+            raise ValueError("timeout_ms must be between 100 and 30000")
+        if isinstance(max_output_bytes, bool) or not isinstance(max_output_bytes, int) or not 256 <= max_output_bytes <= 65536:
+            raise ValueError("max_output_bytes must be an integer between 256 and 65536")
+        prev_timeout = self.s.gettimeout() if hasattr(self.s, "gettimeout") else None
+        try:
+            if hasattr(self.s, "settimeout"):
+                self.s.settimeout(float(timeout_ms) / 1000.0 + 10.0)
+            return self._device_control(
+                "run_shell_capture",
+                command=command,
+                timeoutMs=int(timeout_ms),
+                maxOutputBytes=int(max_output_bytes),
+            )
+        finally:
+            if hasattr(self.s, "settimeout"):
+                try:
+                    self.s.settimeout(prev_timeout)
+                except OSError:
+                    pass
+
     def show_ui(self, schema=None, *, values=None, html=None, title=None, timeout=300):
         """Present a runtime declarative UI schema (or custom HTML) and block until submitted/cancelled.
 
@@ -1026,7 +1095,9 @@ class IOSSFP:
         return True, {"battery_state": result[1][0], "battery_level": str(int(float(result[1][1]))),
                       "battery_state_string": battery_state_list[battery_state_return]}  # state: 0 unknown, 1 unplegged, 2 charging, 3 full
 
-    def paddle_ocr(self, region=(0, 0, 0, 0), *, min_confidence=0.3, screenshot=None, timeout=35):
+    def paddle_ocr(self, region=(0, 0, 0, 0), *, min_confidence=0.3, screenshot=None,
+                   frame_id=None, capture_slot=None, orientation_mode=None,
+                   max_line_width=None, skip_oversized_lines=False, timeout=35):
         """Run on-device PaddleOCR over TCP 6000 (task 49) and return full result dict."""
         if not isinstance(region, (list, tuple)) or len(region) != 4:
             raise ValueError("PaddleOCR region must be a 4-item sequence (x, y, width, height)")
@@ -1042,6 +1113,26 @@ class IOSSFP:
             if not isinstance(screenshot, str) or not screenshot.startswith("/"):
                 raise ValueError("PaddleOCR screenshot must be an absolute device file path")
             payload["screenshot"] = screenshot
+        if frame_id is not None:
+            if isinstance(frame_id, bool) or not isinstance(frame_id, int) or frame_id <= 0:
+                raise ValueError("PaddleOCR frame_id must be a positive integer")
+            payload["frameId"] = frame_id
+        if capture_slot is not None:
+            if capture_slot not in ("cur", "prev"):
+                raise ValueError("PaddleOCR capture_slot must be 'cur' or 'prev'")
+            payload["captureSlot"] = capture_slot
+        if orientation_mode is not None:
+            if orientation_mode not in ("auto", "portrait_fast", "raw"):
+                raise ValueError("PaddleOCR orientation_mode must be 'auto', 'portrait_fast', or 'raw'")
+            payload["orientationMode"] = orientation_mode
+        if max_line_width is not None:
+            if isinstance(max_line_width, bool) or not isinstance(max_line_width, int) or not 320 <= max_line_width <= 4096:
+                raise ValueError("PaddleOCR max_line_width must be an integer in 320..4096")
+            payload["maxLineWidth"] = max_line_width
+        if skip_oversized_lines:
+            if not isinstance(skip_oversized_lines, bool):
+                raise ValueError("PaddleOCR skip_oversized_lines must be a bool")
+            payload["skipOversizedLines"] = True
         started = time.perf_counter()
         try:
             with self._ax_deadline(timeout, operation="paddle ocr"):
@@ -1056,8 +1147,209 @@ class IOSSFP:
             (time.perf_counter() - started) * 1000, len(result["texts"]), result.get("worker_pid")), flush=True)
         return result
 
+    def analyze_color_regions(self, *, mode=None, region=None, items=None,
+                              frame_id=None, capture_slot=None,
+                              orientation_mode="auto", include_frame_diff=None,
+                              screenshot=None, timeout=15, **params):
+        """Run native OpenCV color/edge/ring/points/region_diff analysis over TCP 6000 (task 53)."""
+        valid_modes = ("points", "multi_color", "blobs", "v_edges", "ring", "grid_stats", "region_diff")
+        if items is not None:
+            if not isinstance(items, (list, tuple)) or not 1 <= len(items) <= 16:
+                raise ValueError("items must be a sequence of 1..16 query dicts")
+            for entry in items:
+                if not isinstance(entry, dict) or entry.get("mode") not in valid_modes:
+                    raise ValueError("each items entry must be a dict with valid mode")
+        else:
+            if mode not in valid_modes:
+                raise ValueError("mode must be one of {}".format(", ".join(valid_modes)))
+        if orientation_mode not in ("auto", "portrait_fast", "raw"):
+            raise ValueError("orientation_mode must be 'auto', 'portrait_fast', or 'raw'")
+        if frame_id is not None and (isinstance(frame_id, bool) or not isinstance(frame_id, int) or frame_id <= 0):
+            raise ValueError("frame_id must be a positive integer")
+        if capture_slot is not None and capture_slot not in ("cur", "prev"):
+            raise ValueError("capture_slot must be 'cur' or 'prev'")
+        if screenshot is not None and (not isinstance(screenshot, str) or not screenshot.startswith("/")):
+            raise ValueError("screenshot must be an absolute device file path")
+        payload = {"orientationMode": orientation_mode}
+        if items is not None:
+            payload["items"] = list(items)
+        else:
+            payload["mode"] = mode
+            if region is not None:
+                if not isinstance(region, (list, tuple)) or len(region) != 4:
+                    raise ValueError("region must be a 4-item sequence (x, y, width, height)")
+                payload["region"] = list(region)
+            payload.update(params)
+        if frame_id is not None:
+            payload["frameId"] = frame_id
+        if capture_slot is not None:
+            payload["captureSlot"] = capture_slot
+        if include_frame_diff is not None:
+            payload["includeFrameDiff"] = bool(include_frame_diff)
+        if screenshot is not None:
+            payload["screenshot"] = screenshot
+        with self._ax_deadline(timeout, operation="color analyze"):
+            result = self._json_query(tasktypes.TASK_COLOR_ANALYZE, payload)
+        if not isinstance(result, dict):
+            raise RuntimeError("Color analyze returned invalid response")
+        return result
+
+    def pick_colors_batch(self, points, *, tol=None, frame_id=None, capture_slot=None,
+                          orientation_mode="auto", timeout=10):
+        """Batch-read or compare RGB values for 1..256 points on a shared mmap frame (task 53)."""
+        if not isinstance(points, (list, tuple)) or not 1 <= len(points) <= 256:
+            raise ValueError("points must be a sequence of 1..256 point dicts")
+        extra = {"points": list(points)}
+        if tol is not None:
+            extra["tol"] = int(tol)
+        return self.analyze_color_regions(
+            mode="points",
+            frame_id=frame_id,
+            capture_slot=capture_slot,
+            orientation_mode=orientation_mode,
+            timeout=timeout,
+            **extra,
+        )
+
+    def find_multi_color(self, first_rgb, offsets=None, *, region=None, tol=15, step=1,
+                         max_results=5, frame_id=None, capture_slot=None,
+                         orientation_mode="auto", timeout=15):
+        """Find pixels matching first_rgb plus optional relative (dx, dy, rgb, tol) offsets (task 53)."""
+        if not isinstance(first_rgb, (list, tuple)) or len(first_rgb) != 3:
+            raise ValueError("first_rgb must be [r, g, b]")
+        return self.analyze_color_regions(
+            mode="multi_color",
+            region=region,
+            frame_id=frame_id,
+            capture_slot=capture_slot,
+            orientation_mode=orientation_mode,
+            timeout=timeout,
+            firstRgb=list(first_rgb),
+            offsets=list(offsets) if offsets is not None else [],
+            tol=int(tol),
+            step=int(step),
+            maxResults=int(max_results),
+        )
+
+    def region_diff(self, region=None, *, compare_frame_id=None, pixel_threshold=12,
+                    stable_threshold=0.01, frame_id=None, capture_slot=None,
+                    orientation_mode="auto", timeout=10):
+        """Compare pixel change ratio in region against previous frame or compare_frame_id (task 53)."""
+        extra = {
+            "pixelThreshold": int(pixel_threshold),
+            "stableThreshold": float(stable_threshold),
+        }
+        if compare_frame_id is not None:
+            if isinstance(compare_frame_id, bool) or not isinstance(compare_frame_id, int) or compare_frame_id <= 0:
+                raise ValueError("compare_frame_id must be a positive integer")
+            extra["compareFrameId"] = compare_frame_id
+        return self.analyze_color_regions(
+            mode="region_diff",
+            region=region,
+            frame_id=frame_id,
+            capture_slot=capture_slot,
+            orientation_mode=orientation_mode,
+            timeout=timeout,
+            **extra,
+        )
+
+    def perform_gesture(self, action, *, orientation="auto", finger_index=1, jitter_px=0, timeout=20, **params):
+        """Dispatch an atomic C-side HID gesture (tap, long_press, drag, swipe) via task 54."""
+        if action not in ("tap", "long_press", "drag", "swipe"):
+            raise ValueError("action must be tap, long_press, drag, or swipe")
+        if isinstance(finger_index, bool) or not isinstance(finger_index, int) or not 1 <= finger_index <= 19:
+            raise ValueError("finger_index must be an integer in 1..19")
+        if isinstance(jitter_px, bool) or not isinstance(jitter_px, int) or not 0 <= jitter_px <= 20:
+            raise ValueError("jitter_px must be an integer in 0..20")
+        if isinstance(orientation, bool):
+            raise ValueError("orientation must be 'auto', 'raw', or 1..4")
+        if isinstance(orientation, int):
+            if not 1 <= orientation <= 4:
+                raise ValueError("orientation must be 'auto', 'raw', or 1..4")
+        elif orientation not in ("auto", "raw"):
+            raise ValueError("orientation must be 'auto', 'raw', or 1..4")
+        payload = {
+            "action": action,
+            "orientation": orientation,
+            "fingerIndex": finger_index,
+            "jitterPx": jitter_px,
+        }
+        payload.update(params)
+        with self._ax_deadline(timeout, operation="perform gesture"):
+            result = self._json_query(tasktypes.TASK_PERFORM_GESTURE, payload)
+        if not isinstance(result, dict):
+            raise RuntimeError("perform_gesture returned invalid response")
+        return result
+
+    def perform_tap(self, x, y, *, hold_ms=50, orientation="auto", finger_index=1, jitter_px=0, timeout=10):
+        """Atomic C-side tap with automatic landscape-to-portrait coordinate mapping (task 54)."""
+        for name, val in (("x", x), ("y", y), ("hold_ms", hold_ms)):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise ValueError("{} must be a finite number".format(name))
+        if not 0 <= hold_ms <= 15000:
+            raise ValueError("hold_ms must be in 0..15000")
+        return self.perform_gesture(
+            "tap",
+            x=x, y=y, holdMs=hold_ms,
+            orientation=orientation, finger_index=finger_index, jitter_px=jitter_px, timeout=timeout,
+        )
+
+    def perform_long_press(self, x, y, *, duration_ms=600, orientation="auto", finger_index=1, jitter_px=0, timeout=20):
+        """Atomic C-side long press with automatic orientation mapping (task 54)."""
+        for name, val in (("x", x), ("y", y), ("duration_ms", duration_ms)):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise ValueError("{} must be a finite number".format(name))
+        if not 0 <= duration_ms <= 15000:
+            raise ValueError("duration_ms must be in 0..15000")
+        return self.perform_gesture(
+            "long_press",
+            x=x, y=y, durationMs=duration_ms,
+            orientation=orientation, finger_index=finger_index, jitter_px=jitter_px, timeout=timeout,
+        )
+
+    def perform_drag(self, x1, y1, x2, y2, *, hold_before_ms=120, duration_ms=420, hold_after_ms=100,
+                     steps=12, curve="linear", orientation="auto", finger_index=1, jitter_px=0, timeout=20):
+        """Atomic C-side drag with holdBefore/duration/holdAfter and automatic orientation mapping (task 54)."""
+        for name, val in (("x1", x1), ("y1", y1), ("x2", x2), ("y2", y2),
+                          ("hold_before_ms", hold_before_ms), ("duration_ms", duration_ms), ("hold_after_ms", hold_after_ms)):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise ValueError("{} must be a finite number".format(name))
+        if isinstance(steps, bool) or not isinstance(steps, int) or not 2 <= steps <= 60:
+            raise ValueError("steps must be an integer in 2..60")
+        if curve not in ("linear", "ease_out"):
+            raise ValueError("curve must be 'linear' or 'ease_out'")
+        if hold_before_ms < 0 or duration_ms < 1 or hold_after_ms < 0 or (hold_before_ms + duration_ms + hold_after_ms) > 15000:
+            raise ValueError("total drag duration must be <= 15000 ms")
+        return self.perform_gesture(
+            "drag",
+            x1=x1, y1=y1, x2=x2, y2=y2,
+            holdBeforeMs=hold_before_ms, durationMs=duration_ms, holdAfterMs=hold_after_ms,
+            steps=steps, curve=curve, orientation=orientation, finger_index=finger_index, jitter_px=jitter_px, timeout=timeout,
+        )
+
+    def perform_swipe(self, x1, y1, x2, y2, *, duration_ms=250, steps=12, curve="ease_out",
+                      hold_before_ms=0, hold_after_ms=0, orientation="auto", finger_index=1, jitter_px=0, timeout=20):
+        """Atomic C-side swipe gesture with optional ease_out curve and orientation mapping (task 54)."""
+        for name, val in (("x1", x1), ("y1", y1), ("x2", x2), ("y2", y2),
+                          ("hold_before_ms", hold_before_ms), ("duration_ms", duration_ms), ("hold_after_ms", hold_after_ms)):
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                raise ValueError("{} must be a finite number".format(name))
+        if isinstance(steps, bool) or not isinstance(steps, int) or not 2 <= steps <= 60:
+            raise ValueError("steps must be an integer in 2..60")
+        if curve not in ("linear", "ease_out"):
+            raise ValueError("curve must be 'linear' or 'ease_out'")
+        if hold_before_ms < 0 or duration_ms < 1 or hold_after_ms < 0 or (hold_before_ms + duration_ms + hold_after_ms) > 15000:
+            raise ValueError("total swipe duration must be <= 15000 ms")
+        return self.perform_gesture(
+            "swipe",
+            x1=x1, y1=y1, x2=x2, y2=y2,
+            holdBeforeMs=hold_before_ms, durationMs=duration_ms, holdAfterMs=hold_after_ms,
+            steps=steps, curve=curve, orientation=orientation, finger_index=finger_index, jitter_px=jitter_px, timeout=timeout,
+        )
+
     def ocr(self, region, custom_words=[], minimum_height="", recognition_level=0, languages=[], auto_correct=0, debug_image_path="",
-            engine="vision", min_confidence=0.3, screenshot=None, timeout=35):
+            engine="vision", min_confidence=0.3, screenshot=None, frame_id=None, capture_slot=None,
+            orientation_mode=None, max_line_width=None, timeout=35):
         """Get text from a region
 
         Args:
@@ -1085,7 +1377,16 @@ class IOSSFP:
             return
         if engine == "paddleocr":
             try:
-                result = self.paddle_ocr(region, min_confidence=min_confidence, screenshot=screenshot, timeout=timeout)
+                result = self.paddle_ocr(
+                    region,
+                    min_confidence=min_confidence,
+                    screenshot=screenshot,
+                    frame_id=frame_id,
+                    capture_slot=capture_slot,
+                    orientation_mode=orientation_mode,
+                    max_line_width=max_line_width,
+                    timeout=timeout,
+                )
             except RuntimeError as error:
                 return False, str(error)
             return True, result["texts"]
@@ -1401,7 +1702,8 @@ class IOSSFP:
 
     def get_element_tree(self, timeout=None, budget_ms=3000, mode="legacy",
                          attr_scope="numeric", probe_counts=False,
-                         compact_attrs=False, max_attempts=None, filter=None):
+                         compact_attrs=False, max_attempts=None, filter=None,
+                         build_geometry_tree=False):
         """Return the frontmost application's AX hierarchy within timeout seconds."""
         if isinstance(budget_ms, bool) or not isinstance(budget_ms, int) or not 100 <= budget_ms <= 30000:
             raise ValueError("AX budget_ms must be an integer from 100 to 30000")
@@ -1413,6 +1715,8 @@ class IOSSFP:
             raise ValueError("AX probe_counts must be a bool")
         if not isinstance(compact_attrs, bool):
             raise ValueError("AX compact_attrs must be a bool")
+        if not isinstance(build_geometry_tree, bool):
+            raise ValueError("AX build_geometry_tree must be a bool")
         if max_attempts is not None and (isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or not 1 <= max_attempts <= 4):
             raise ValueError("AX max_attempts must be an integer from 1 to 4")
         if filter is not None and not isinstance(filter, dict):
@@ -1424,7 +1728,8 @@ class IOSSFP:
             tree = self._retry_ax_query(
                 timeout, lambda: self._get_element_tree(
                     budget_ms, mode, attr_scope, probe_counts,
-                    compact_attrs=compact_attrs, max_attempts=max_attempts, ax_filter=filter))
+                    compact_attrs=compact_attrs, max_attempts=max_attempts,
+                    ax_filter=filter, build_geometry_tree=build_geometry_tree))
         except Exception as error:
             print("[hy_flow] find_node elapsedMs={:.1f} mode={} attrScope={} probeCounts={} count=None candidateCount=None limitReached=None budgetMs=None requestedBudgetMs={} error={}".format(
                 (time.perf_counter() - started) * 1000, mode, attr_scope, int(probe_counts), budget_ms, type(error).__name__), flush=True)
@@ -1442,13 +1747,16 @@ class IOSSFP:
         return tree
 
     def _get_element_tree(self, budget_ms, mode, attr_scope="numeric", probe_counts=False,
-                          compact_attrs=False, max_attempts=None, ax_filter=None):
+                          compact_attrs=False, max_attempts=None, ax_filter=None,
+                          build_geometry_tree=False):
         import base64
         import json
 
         extra = {}
         if compact_attrs:
             extra["compactAttrs"] = True
+        if build_geometry_tree:
+            extra["buildGeometryTree"] = True
         if max_attempts is not None:
             extra["maxAttempts"] = max_attempts
         if ax_filter is not None:

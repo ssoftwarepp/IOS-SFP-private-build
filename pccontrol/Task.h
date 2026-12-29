@@ -43,6 +43,8 @@
 #define TASK_CLOUD_SYNC 50
 #define TASK_DEVICE_CONTROL 51
 #define TASK_SHOW_UI 52
+#define TASK_COLOR_ANALYZE 53
+#define TASK_PERFORM_GESTURE 54
 
 
 // Used only by iossfp-runner on its own connection. See Runner.h.

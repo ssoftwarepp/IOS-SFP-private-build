@@ -1,4 +1,7 @@
 #import "DeviceControl.h"
+#import "Common.h"
+#import "PaddleOCRBridge.h"
+#import "Process.h"
 #import "Runner.h"
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
@@ -8,7 +11,9 @@
 #import <mach/mach.h>
 #import <mach/mach_time.h>
 #import <math.h>
+#import <signal.h>
 #import <stdint.h>
+#import <stdlib.h>
 #import <string.h>
 #import <unistd.h>
 
@@ -1874,6 +1879,106 @@ NSDictionary *zxHandleDeviceControlRequest(NSDictionary *request) {
         [action isEqualToString:@"safe_reboot"]) {
         double timeout = [action isEqualToString:@"get_system_metrics"] ? 45.0 : 20.0;
         return zxRunnerDeviceHealth(request, timeout);
+    }
+
+    if ([action isEqualToString:@"trim_worker_memory"]) {
+        NSMutableDictionary *payload = [@{@"action": @"trim_memory"} mutableCopy];
+        for (NSString *key in @[@"clearCurrentFrame", @"clearTemplates", @"releaseOcr", @"maxMemoryMb"]) {
+            if (request[key] && request[key] != [NSNull null]) {
+                payload[key] = request[key];
+            }
+        }
+        NSString *err = nil;
+        NSDictionary *res = [[ZXPaddleOCRBridge sharedBridge] sendWorkerJSON:payload timeout:10.0 error:&err];
+        if (!res) {
+            return @{@"ok": @NO, @"error": err ?: @"trim_worker_memory failed"};
+        }
+        return res;
+    }
+
+    if ([action isEqualToString:@"get_worker_stats"]) {
+        NSString *err = nil;
+        NSDictionary *res = [[ZXPaddleOCRBridge sharedBridge] sendWorkerJSON:@{@"action": @"worker_stats"} timeout:10.0 error:&err];
+        if (!res) {
+            return @{@"ok": @NO, @"error": err ?: @"get_worker_stats failed"};
+        }
+        return res;
+    }
+
+    if ([action isEqualToString:@"get_process_state"]) {
+        NSString *bundleId = [request[@"bundleId"] isKindOfClass:[NSString class]] ? request[@"bundleId"] : @"";
+        return zxProcessState(bundleId);
+    }
+
+    if ([action isEqualToString:@"list_running_apps"]) {
+        NSArray<NSDictionary *> *apps = zxRunningApplicationsList();
+        return @{@"ok": @YES, @"apps": apps ?: @[], @"count": @(apps.count)};
+    }
+
+    if ([action isEqualToString:@"clear_background_apps"]) {
+        NSArray *whitelist = [request[@"whitelist"] isKindOfClass:[NSArray class]] ? request[@"whitelist"] : nil;
+        return zxClearBackgroundApps(whitelist);
+    }
+
+    if ([action isEqualToString:@"run_shell_capture"]) {
+        NSString *cmd = [request[@"command"] isKindOfClass:[NSString class]] ? request[@"command"] : @"";
+        if (cmd.length == 0 || cmd.length > 8192) {
+            return @{@"ok": @NO, @"error": @"command must be 1..8192 characters"};
+        }
+        double timeoutMs = [request[@"timeoutMs"] isKindOfClass:[NSNumber class]] ? [request[@"timeoutMs"] doubleValue] : 10000.0;
+        if (!isfinite(timeoutMs) || timeoutMs < 100.0) timeoutMs = 100.0;
+        if (timeoutMs > 30000.0) timeoutMs = 30000.0;
+        NSUInteger maxBytes = [request[@"maxOutputBytes"] isKindOfClass:[NSNumber class]]
+                              ? (NSUInteger)[request[@"maxOutputBytes"] unsignedIntegerValue] : 16384;
+        if (maxBytes < 256) maxBytes = 256;
+        if (maxBytes > 65536) maxBytes = 65536;
+
+        char tmpl[] = "/tmp/iossfp-sh-XXXXXX";
+        int fd = mkstemp(tmpl);
+        if (fd < 0) {
+            return @{@"ok": @NO, @"error": @"failed to create temporary output file"};
+        }
+        close(fd);
+        NSString *outPath = [NSString stringWithUTF8String:tmpl];
+        NSString *wrapped = [NSString stringWithFormat:@"( %@ ) > '%@' 2>&1", cmd, outPath];
+
+        __block pid_t pgid = 0;
+        __block volatile sig_atomic_t cancelFlag = 0;
+        __block BOOL timedOut = NO;
+        dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                         dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0));
+        dispatch_source_set_timer(timer,
+                                  dispatch_time(DISPATCH_TIME_NOW, (int64_t)(timeoutMs * NSEC_PER_MSEC)),
+                                  DISPATCH_TIME_FOREVER, 50 * NSEC_PER_MSEC);
+        dispatch_source_set_event_handler(timer, ^{
+            timedOut = YES;
+            cancelFlag = 1;
+            pid_t p = pgid;
+            if (p > 0) kill(-p, SIGKILL);
+        });
+        dispatch_resume(timer);
+
+        CFAbsoluteTime startTime = CFAbsoluteTimeGetCurrent();
+        int exitCode = (int)system2Cancelable(wrapped.UTF8String, NULL, NULL, &pgid, &cancelFlag);
+        double elapsedMs = (CFAbsoluteTimeGetCurrent() - startTime) * 1000.0;
+        dispatch_source_cancel(timer);
+
+        NSData *rawOut = [NSData dataWithContentsOfFile:outPath options:0 error:nil] ?: [NSData data];
+        unlink(tmpl);
+        BOOL truncated = rawOut.length > maxBytes;
+        NSData *sliced = truncated ? [rawOut subdataWithRange:NSMakeRange(0, maxBytes)] : rawOut;
+        NSString *stdoutText = [[NSString alloc] initWithData:sliced encoding:NSUTF8StringEncoding];
+        if (!stdoutText) {
+            stdoutText = [[NSString alloc] initWithData:sliced encoding:NSISOLatin1StringEncoding] ?: @"";
+        }
+        return @{
+            @"ok": @(!timedOut && exitCode == 0),
+            @"exitCode": @(exitCode),
+            @"timedOut": @(timedOut),
+            @"stdout": stdoutText,
+            @"truncated": @(truncated),
+            @"elapsedMs": @(elapsedMs),
+        };
     }
 
     return @{@"ok": @NO, @"error": [NSString stringWithFormat:@"Unknown action: %@", action]};

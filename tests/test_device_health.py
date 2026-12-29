@@ -255,7 +255,7 @@ class DeviceHealthAndUnlockTests(unittest.TestCase):
             k for k, v in IOSSFP.__dict__.items()
             if not k.startswith("_") and (callable(v) or isinstance(v, (staticmethod, classmethod)))
         ]
-        self.assertEqual(len(public_members), 81)
+        self.assertEqual(len(public_members), 96)
 
     def test_native_health_smc_unlock_reboot_and_app_contracts(self):
         health_h = (ROOT / "iossfp-runner/DeviceHealth.h").read_text(encoding="utf-8")

@@ -264,8 +264,16 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
     else if (taskType == TASK_PROCESS_BRING_FOREGROUND) //bring to foreground
     {
         @autoreleasepool{   
-            switchProcessForegroundFromRawData(eventData);
-            notifyClient((UInt8*)"0\r\n", writeStreamRef); 
+            int launchStatus = switchProcessForegroundFromRawData(eventData);
+            if (launchStatus != 0)
+            {
+                NSString *reply = [NSString stringWithFormat:@"-1;;Launch application failed (status=%d)\r\n", launchStatus];
+                notifyClient((UInt8 *)reply.UTF8String, writeStreamRef);
+            }
+            else
+            {
+                notifyClient((UInt8*)"0\r\n", writeStreamRef); 
+            }
         }
     }
     else if (taskType == TASK_SHOW_ALERT_BOX)
@@ -639,6 +647,11 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 id compactVal = extraDict[@"compactAttrs"];
                 if (compactVal && compactVal != [NSNull null] && ![compactVal isKindOfClass:[NSNumber class]]) {
                     notifyClient((UInt8 *)"-1;;AX compactAttrs must be a boolean\r\n", writeStreamRef);
+                    return;
+                }
+                id geoVal = extraDict[@"buildGeometryTree"];
+                if (geoVal && geoVal != [NSNull null] && ![geoVal isKindOfClass:[NSNumber class]]) {
+                    notifyClient((UInt8 *)"-1;;AX buildGeometryTree must be a boolean\r\n", writeStreamRef);
                     return;
                 }
                 id maxAttemptsVal = extraDict[@"maxAttempts"];
@@ -1077,7 +1090,6 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 }
                 minConfidence = [confidenceValue doubleValue];
             }
-            NSData *png = nil;
             id screenshotValue = request[@"screenshot"];
             if (screenshotValue && screenshotValue != [NSNull null]) {
                 if (![screenshotValue isKindOfClass:[NSString class]] || ![(NSString *)screenshotValue hasPrefix:@"/"]) {
@@ -1085,27 +1097,96 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                     return;
                 }
                 NSError *readError = nil;
-                png = [NSData dataWithContentsOfFile:(NSString *)screenshotValue options:0 error:&readError];
+                NSData *png = [NSData dataWithContentsOfFile:(NSString *)screenshotValue options:0 error:&readError];
                 if (!png || png.length == 0 || png.length > 25 * 1024 * 1024) {
                     notifyClient((UInt8 *)"-1;;Unable to read PaddleOCR screenshot file\r\n", writeStreamRef);
                     return;
                 }
-            } else {
-                NSString *captureError = nil;
-                png = zxCaptureScreenPNGData(&captureError);
-                if (!png) {
-                    NSString *detail = [captureError ?: @"Unable to capture screenshot" stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+                NSString *failure = nil;
+                NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge] recognizePNG:png region:region
+                                                                        minConfidence:minConfidence error:&failure];
+                if (!result) {
+                    NSString *detail = [failure ?: @"PaddleOCR failed" stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
                     detail = [detail stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
                     NSString *reply = [NSString stringWithFormat:@"-1;;%@\r\n", detail];
                     notifyClient((UInt8 *)reply.UTF8String, writeStreamRef);
                     return;
                 }
+                zxReplyJSON(result, writeStreamRef);
+                return;
+            }
+            // Live / cached-frame zero-copy mmap path sharing ZXSharedFrameStore with Task 33 & Task 53.
+            NSMutableDictionary *wireRequest = [request mutableCopy];
+            wireRequest[@"region"] = region;
+            wireRequest[@"minConfidence"] = @(minConfidence);
+            NSError *workerError = nil;
+            NSData *jsonData = zxSharedFrameWorkerQuery(wireRequest, @"paddle_ocr", 30.0, &workerError);
+            if (!jsonData) {
+                NSString *detail = [workerError.localizedDescription ?: @"PaddleOCR failed" stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+                detail = [detail stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+                NSString *reply = [NSString stringWithFormat:@"-1;;%@\r\n", detail];
+                notifyClient((UInt8 *)reply.UTF8String, writeStreamRef);
+                return;
+            }
+            NSString *header = [NSString stringWithFormat:@"0;;application/json;;%lu\r\n", (unsigned long)jsonData.length];
+            NSData *headerData = [header dataUsingEncoding:NSUTF8StringEncoding];
+            NSMutableData *packet = [NSMutableData dataWithCapacity:headerData.length + jsonData.length];
+            [packet appendData:headerData];
+            [packet appendData:jsonData];
+            notifyClientWithData(packet, writeStreamRef);
+        }
+    }
+    else if (taskType == TASK_COLOR_ANALYZE)
+    {
+        @autoreleasepool {
+            if (!writeStreamRef) return;
+            NSDictionary *request = @{};
+            if (eventData && eventData[0] != '\0') {
+                NSData *encoded = [[NSData alloc] initWithBase64EncodedString:
+                    [NSString stringWithUTF8String:(const char *)eventData] options:0];
+                id parsed = encoded ? [NSJSONSerialization JSONObjectWithData:encoded options:0 error:nil] : nil;
+                if (![parsed isKindOfClass:[NSDictionary class]]) {
+                    notifyClient((UInt8 *)"-1;;Invalid color analyze JSON request\r\n", writeStreamRef);
+                    return;
+                }
+                request = (NSDictionary *)parsed;
+            }
+            NSError *workerError = nil;
+            NSData *jsonData = zxSharedFrameWorkerQuery(request, @"color_analyze", 15.0, &workerError);
+            if (!jsonData) {
+                NSString *detail = [workerError.localizedDescription ?: @"Color analyze failed" stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+                detail = [detail stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
+                NSString *reply = [NSString stringWithFormat:@"-1;;%@\r\n", detail];
+                notifyClient((UInt8 *)reply.UTF8String, writeStreamRef);
+                return;
+            }
+            NSString *header = [NSString stringWithFormat:@"0;;application/json;;%lu\r\n", (unsigned long)jsonData.length];
+            NSData *headerData = [header dataUsingEncoding:NSUTF8StringEncoding];
+            NSMutableData *packet = [NSMutableData dataWithCapacity:headerData.length + jsonData.length];
+            [packet appendData:headerData];
+            [packet appendData:jsonData];
+            notifyClientWithData(packet, writeStreamRef);
+        }
+    }
+    else if (taskType == TASK_PERFORM_GESTURE)
+    {
+        @autoreleasepool {
+            if (!writeStreamRef) return;
+            NSDictionary *request = @{};
+            if (eventData && eventData[0] != '\0') {
+                NSData *encoded = [[NSData alloc] initWithBase64EncodedString:
+                    [NSString stringWithUTF8String:(const char *)eventData] options:0];
+                id parsed = encoded ? [NSJSONSerialization JSONObjectWithData:encoded options:0 error:nil] : nil;
+                if (![parsed isKindOfClass:[NSDictionary class]]) {
+                    notifyClient((UInt8 *)"-1;;Invalid gesture JSON request\r\n", writeStreamRef);
+                    return;
+                }
+                request = (NSDictionary *)parsed;
             }
             NSString *failure = nil;
-            NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge] recognizePNG:png region:region
-                                                                    minConfidence:minConfidence error:&failure];
+            NSDictionary *result = zxPerformGestureRequest(request, &failure);
             if (!result) {
-                NSString *detail = [failure ?: @"PaddleOCR failed" stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
+                NSString *detail = [failure ?: @"Gesture failed" stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
                 detail = [detail stringByReplacingOccurrencesOfString:@"\n" withString:@" "];
                 NSString *reply = [NSString stringWithFormat:@"-1;;%@\r\n", detail];
                 notifyClient((UInt8 *)reply.UTF8String, writeStreamRef);

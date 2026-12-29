@@ -424,6 +424,17 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
                                                   ZXMatchPixelFormat *outFormat,
                                                   NSString **fillError))fillBlock
                                   error:(NSString **)error {
+    return [self sendWorkerFrameRequest:request captureSlot:needCapture fillFrameBuf:fillBlock timeout:20.0 error:error];
+}
+
+- (NSDictionary *)sendWorkerFrameRequest:(NSDictionary *)request
+                             captureSlot:(BOOL)needCapture
+                            fillFrameBuf:(BOOL (^)(uint8_t *buffer, size_t capacity,
+                                                   uint32_t *outWidth, uint32_t *outHeight,
+                                                   ZXMatchPixelFormat *outFormat,
+                                                   NSString **fillError))fillBlock
+                                 timeout:(double)timeout
+                                   error:(NSString **)error {
     if (![request isKindOfClass:NSDictionary.class]) {
         if (error) *error = @"MATCH_REQUEST_INVALID: request must be dictionary";
         return nil;
@@ -479,7 +490,7 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
         }
         double tCap = ZXOCRMonotonicSeconds();
 
-        CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 20;
+        CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + (timeout > 0 ? timeout : 20.0);
         int systemError = 0;
         ZXOCRTransferStatus state = ZXOCRTransferOK;
 
@@ -561,6 +572,46 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
     }
 }
 
+- (NSDictionary *)sendWorkerJSON:(NSDictionary *)payload
+                         timeout:(double)timeout
+                           error:(NSString **)error {
+    if (![payload isKindOfClass:NSDictionary.class]) {
+        if (error) *error = @"WORKER_REQUEST_INVALID: payload must be dictionary";
+        return nil;
+    }
+    [_lock lock];
+    @try {
+        NSString *worker = ZXOCRInstalledPath(@"/usr/libexec/iossfp/iossfp-ocr-worker");
+        NSString *resources = ZXOCRInstalledPath(@"/usr/share/iossfp/paddleocr");
+        if (!zxPathLooksExecutable(worker.fileSystemRepresentation)) {
+            if (error) *error = @"OCR_WORKER_MISSING: executable not installed";
+            return nil;
+        }
+        NSData *request = [NSJSONSerialization dataWithJSONObject:payload options:0 error:nil];
+        if (!request || request.length == 0 || request.length > 4 * 1024 * 1024) {
+            if (error) *error = @"WORKER_REQUEST_INVALID: JSON serialization failed";
+            return nil;
+        }
+        if (![self startWorker:worker resources:resources error:error]) return nil;
+        CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + (timeout > 0 ? timeout : 10.0);
+        uint32_t netLen = htonl((uint32_t)request.length);
+        int systemError = 0;
+        ZXOCRTransferStatus state = ZXOCRTransfer(_socket, &netLen, 4, YES, deadline, &systemError);
+        if (state != ZXOCRTransferOK) {
+            if (error) *error = [self failure:@"SEND_HEADER" stage:@"worker JSON length" status:state systemError:systemError];
+            return nil;
+        }
+        state = ZXOCRTransfer(_socket, (void *)request.bytes, request.length, YES, deadline, &systemError);
+        if (state != ZXOCRTransferOK) {
+            if (error) *error = [self failure:@"SEND_BODY" stage:@"worker JSON body" status:state systemError:systemError];
+            return nil;
+        }
+        return [self receiveMatchResponseWithDeadline:deadline error:error];
+    } @finally {
+        [_lock unlock];
+    }
+}
+
 - (NSDictionary *)matchTemplatesRequest:(NSDictionary *)request
                                    rgba:(const uint8_t *)rgba
                                   width:(uint32_t)width
@@ -600,7 +651,7 @@ static ZXOCRTransferStatus ZXOCRTransfer(int fd, void *buffer, size_t length, BO
         memcpy(header + 8, &netW, 4);
         memcpy(header + 12, &netH, 4);
 
-        CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + 20;
+        CFAbsoluteTime deadline = CFAbsoluteTimeGetCurrent() + (timeout > 0 ? timeout : 20.0);
         uint32_t netTotal = htonl((uint32_t)totalLength);
         int systemError = 0;
         ZXOCRTransferStatus state = ZXOCRTransfer(_socket, &netTotal, 4, YES, deadline, &systemError);

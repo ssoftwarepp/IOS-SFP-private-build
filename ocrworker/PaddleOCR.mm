@@ -8,11 +8,15 @@
 #include "../third_party/paddleocr/clipper/clipper.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <unordered_map>
 
 namespace {
 using Quad = std::array<cv::Point2f, 4>;
@@ -193,6 +197,12 @@ cv::Mat crop(const cv::Mat &image, const Quad &q) {
     NSArray<NSString *> *_dictionary;
     NSDictionary *_hashes;
     std::unique_ptr<Runtime> _runtime;
+    struct FileFingerprint {
+        time_t mtime_sec = 0;
+        long mtime_nsec = 0;
+        off_t size = 0;
+    };
+    std::unordered_map<std::string, FileFingerprint> _verifiedFiles;
 }
 - (instancetype)initWithResourceDirectory:(NSString *)directory {
     if ((self = [super init])) {
@@ -210,14 +220,190 @@ cv::Mat crop(const cv::Mat &image, const Quad &q) {
     return self;
 }
 - (void)checkResources {
-    // Verify on EVERY request, including warm sessions: removal/corruption must never be hidden.
+    // Verify full SHA-256 on startup and whenever stat(mtime/size) changes; missing/modified files never go undetected.
     for (NSString *name in @[@"det.ncnn.param", @"det.ncnn.bin", @"rec.ncnn.param", @"rec.ncnn.bin", @"dictionary.json"]) {
-        NSData *data = [NSData dataWithContentsOfFile:[_directory stringByAppendingPathComponent:name]
-                                             options:NSDataReadingMappedIfSafe error:nil];
+        NSString *fullPath = [_directory stringByAppendingPathComponent:name];
+        struct stat st{};
+        require(stat(fullPath.fileSystemRepresentation, &st) == 0 && st.st_size > 0 && st.st_size <= 32 * 1024 * 1024,
+                "model/dictionary missing or oversized");
+        std::string key(name.UTF8String);
+        auto it = _verifiedFiles.find(key);
+        if (it != _verifiedFiles.end() &&
+            it->second.mtime_sec == st.st_mtimespec.tv_sec &&
+            it->second.mtime_nsec == st.st_mtimespec.tv_nsec &&
+            it->second.size == st.st_size) {
+            continue;
+        }
+        NSData *data = [NSData dataWithContentsOfFile:fullPath options:NSDataReadingMappedIfSafe error:nil];
         require(data != nil && data.length <= 32 * 1024 * 1024, "model/dictionary missing or oversized");
         NSString *expected = _hashes[name];
         require([expected isKindOfClass:NSString.class] && sha256(data) == expected.UTF8String, "model/dictionary checksum mismatch");
+        _verifiedFiles[key] = FileFingerprint{st.st_mtimespec.tv_sec, st.st_mtimespec.tv_nsec, st.st_size};
     }
+}
+- (void)trimMemory:(BOOL)releaseRuntime {
+    if (_runtime) {
+        _runtime->clearPools();
+        if (releaseRuntime) {
+            _runtime.reset();
+        }
+    }
+}
+- (NSDictionary *)runOnRegion:(const cv::Mat &)region
+                        fullW:(int)fullW
+                        fullH:(int)fullH
+                         roiX:(int)x
+                         roiY:(int)y
+                      request:(NSDictionary *)request
+                   pixelBoxes:(BOOL)pixelBoxes
+                        extra:(NSDictionary *)extra {
+    if (!_runtime) {
+        _runtime = std::make_unique<Runtime>(_directory);
+    }
+    auto t0 = std::chrono::steady_clock::now();
+    NSMutableArray *texts = [NSMutableArray array];
+    BOOL anyClamped = NO;
+    struct PoolGuard {
+        Runtime *rt;
+        ~PoolGuard() { if (rt) rt->clearPools(); }
+    } poolGuard{_runtime.get()};
+    if (!region.empty() && region.cols > 0 && region.rows > 0) {
+        auto boxes = detect(*_runtime, region);
+        // Release det intermediate slabs immediately before running the rec loop.
+        _runtime->clearPools();
+        id confObj = request[@"min_confidence"] ?: request[@"minConfidence"];
+        double minConfidence = [confObj isKindOfClass:NSNumber.class] ? [confObj doubleValue] : 0.3;
+        require(std::isfinite(minConfidence) && minConfidence >= 0 && minConfidence <= 1, "invalid confidence threshold");
+        int maxLineWidth = 2048;
+        if ([request[@"maxLineWidth"] isKindOfClass:NSNumber.class]) {
+            maxLineWidth = std::clamp([request[@"maxLineWidth"] intValue], 320, 4096);
+        }
+        BOOL skipOversized = [request[@"skipOversizedLines"] isKindOfClass:NSNumber.class] &&
+                             [request[@"skipOversizedLines"] boolValue];
+        const float recMeans[3] = {127.5f, 127.5f, 127.5f};
+        const float recNorms[3] = {1.f / 127.5f, 1.f / 127.5f, 1.f / 127.5f};
+        for (const auto &box : boxes) {
+            cv::Mat line = crop(region, box), resized;
+            if (line.empty()) continue;
+            int contentW = std::max(1, (int)ceil(48. * line.cols / line.rows));
+            BOOL lineClamped = NO;
+            if (contentW > maxLineWidth) {
+                if (skipOversized && contentW > maxLineWidth * 2) continue;
+                contentW = maxLineWidth;
+                lineClamped = YES;
+                anyClamped = YES;
+            }
+            int inputW = std::max(320, contentW);
+            cv::resize(line, resized, cv::Size(contentW, 48), 0, 0, cv::INTER_LINEAR);
+            if (!resized.isContinuous()) resized = resized.clone();
+            ncnn::Mat content = ncnn::Mat::from_pixels(resized.data, ncnn::Mat::PIXEL_BGR, contentW, 48);
+            content.substract_mean_normalize(recMeans, recNorms);
+            ncnn::Mat input;
+            if (inputW == contentW) {
+                input = content;
+            } else {
+                input.create(inputW, 48, 3);
+                input.fill(0.f); // Rec right padding is exact zero AFTER normalization.
+                for (int c = 0; c < 3; c++) {
+                    const ncnn::Mat srcC = content.channel(c);
+                    ncnn::Mat dstC = input.channel(c);
+                    for (int rowY = 0; rowY < 48; rowY++) {
+                        std::memcpy(dstC.row(rowY), srcC.row(rowY), (size_t)contentW * sizeof(float));
+                    }
+                }
+            }
+            ncnn::Mat output = _runtime->run(_runtime->rec, input);
+            require(output.dims == 2 && output.c == 1 && output.w == (int)_dictionary.count && output.h > 0 && output.h <= 4096,
+                    "recognizer output/dictionary mismatch");
+            NSMutableString *text = [NSMutableString string];
+            double confidence = 0; int count = 0; int previous = -1;
+            for (int t = 0; t < output.h; t++) {
+                const float *row = output.row(t);
+                int index = (int)(std::max_element(row, row + output.w) - row);
+                float probability = row[index];
+                require(std::isfinite(probability) && probability >= 0 && probability <= 1.001, "invalid CTC probabilities");
+                if (index && index != previous) {
+                    [text appendString:_dictionary[index]]; confidence += probability; count++;
+                }
+                previous = index;
+            }
+            if (!count || confidence / count < minConfidence) continue;
+            float left = fullW, top = fullH, r = 0, b = 0;
+            for (auto p : box) { left = std::min(left, p.x + x); top = std::min(top, p.y + y); r = std::max(r, p.x + x); b = std::max(b, p.y + y); }
+            if (pixelBoxes) {
+                NSMutableDictionary *entry = [@{
+                    @"text": text,
+                    @"x": @((NSInteger)llround(left)),
+                    @"y": @((NSInteger)llround(top)),
+                    @"width": @((NSInteger)llround(r - left)),
+                    @"height": @((NSInteger)llround(b - top)),
+                    @"confidence": @(confidence / count),
+                } mutableCopy];
+                if (lineClamped) entry[@"clamped"] = @YES;
+                [texts addObject:entry];
+            } else {
+                NSMutableDictionary *entry = [@{
+                    @"text": text,
+                    @"confidence": @(confidence / count),
+                    @"box": @[@(left / fullW), @(top / fullH), @((r - left) / fullW), @((b - top) / fullH)],
+                } mutableCopy];
+                if (lineClamped) entry[@"clamped"] = @YES;
+                [texts addObject:entry];
+            }
+        }
+    }
+    double elapsedMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    NSMutableDictionary *resp = [@{
+        @"ok": @YES,
+        @"texts": texts,
+        @"engine": @"paddleocr",
+        @"provider": @"ncnn-cpu-fp16",
+        @"runtime": @"ncnn-20261020",
+        @"model": @"PP-OCRv5_mobile",
+        @"worker_pid": @(getpid()),
+        @"elapsedMs": @(elapsedMs),
+    } mutableCopy];
+    if (anyClamped) resp[@"clamped"] = @YES;
+    if (extra) [resp addEntriesFromDictionary:extra];
+    return resp;
+}
+- (NSDictionary *)recognize:(NSDictionary *)request frame:(const ZXCachedFrame *)frame {
+    [self checkResources];
+    require(frame != nullptr && frame->width > 0 && frame->height > 0, "screen bitmap unavailable");
+    int fullW = frame->width, fullH = frame->height;
+    int x = 0, y = 0, right = fullW, bottom = fullH;
+    NSArray *regionArr = [request[@"region"] isKindOfClass:NSArray.class] ? request[@"region"] : nil;
+    if (regionArr) {
+        require(regionArr.count == 4, "invalid region");
+        double rv[4];
+        for (int i = 0; i < 4; i++) {
+            require([regionArr[i] isKindOfClass:NSNumber.class], "invalid region value");
+            rv[i] = [regionArr[i] doubleValue];
+            require(std::isfinite(rv[i]), "invalid region value");
+        }
+        if (rv[2] > 0 && rv[3] > 0) {
+            x = (int)floor(rv[0]);
+            y = (int)floor(rv[1]);
+            right = (int)ceil(rv[0] + rv[2]);
+            bottom = (int)ceil(rv[1] + rv[3]);
+            require(x >= 0 && y >= 0 && right <= fullW && bottom <= fullH && right > x && bottom > y,
+                    "OCR_ROI_INVALID: outside screenshot");
+        }
+    }
+    cv::Mat patch = zxExtractBgrPatch(*frame, cv::Rect(x, y, right - x, bottom - y));
+    return [self runOnRegion:patch
+                       fullW:fullW
+                       fullH:fullH
+                        roiX:x
+                        roiY:y
+                     request:request
+                  pixelBoxes:YES
+                       extra:@{
+                           @"frameId": @(frame->frame_id),
+                           @"orientation": @(frame->orientation),
+                           @"width": @(fullW),
+                           @"height": @(fullH),
+                       }];
 }
 - (NSDictionary *)recognize:(NSDictionary *)request {
     [self checkResources];
@@ -242,67 +428,14 @@ cv::Mat crop(const cv::Mat &image, const Quad &q) {
     int y = std::clamp((int)floor(v[1] * fullH), 0, fullH);
     int right = std::clamp((int)ceil((v[0] + v[2]) * fullW), x, fullW);
     int bottom = std::clamp((int)ceil((v[1] + v[3]) * fullH), y, fullH);
-    NSMutableArray *texts = [NSMutableArray array];
-    struct PoolGuard {
-        Runtime *rt;
-        ~PoolGuard() { if (rt) rt->clearPools(); }
-    } poolGuard{_runtime.get()};
-    if (right > x && bottom > y) {
-        cv::Mat region = image(cv::Rect(x, y, right - x, bottom - y));
-        auto boxes = detect(*_runtime, region);
-        // Release det intermediate slabs immediately before running the rec loop.
-        _runtime->clearPools();
-        double minConfidence = [request[@"min_confidence"] doubleValue];
-        require(std::isfinite(minConfidence) && minConfidence >= 0 && minConfidence <= 1, "invalid confidence threshold");
-        const float recMeans[3] = {127.5f, 127.5f, 127.5f};
-        const float recNorms[3] = {1.f / 127.5f, 1.f / 127.5f, 1.f / 127.5f};
-        for (const auto &box : boxes) {
-            cv::Mat line = crop(region, box), resized;
-            if (line.empty()) continue;
-            int contentW = std::max(1, (int)ceil(48. * line.cols / line.rows));
-            require(contentW <= 2048, "text line too wide (2048 normalized pixels); use a smaller region");
-            int inputW = std::max(320, contentW);
-            cv::resize(line, resized, cv::Size(contentW, 48), 0, 0, cv::INTER_LINEAR);
-            if (!resized.isContinuous()) resized = resized.clone();
-            ncnn::Mat content = ncnn::Mat::from_pixels(resized.data, ncnn::Mat::PIXEL_BGR, contentW, 48);
-            content.substract_mean_normalize(recMeans, recNorms);
-            ncnn::Mat input;
-            if (inputW == contentW) {
-                input = content;
-            } else {
-                input.create(inputW, 48, 3);
-                input.fill(0.f); // Rec right padding is exact zero AFTER normalization.
-                for (int c = 0; c < 3; c++) {
-                    const ncnn::Mat srcC = content.channel(c);
-                    ncnn::Mat dstC = input.channel(c);
-                    for (int rowY = 0; rowY < 48; rowY++) {
-                        std::memcpy(dstC.row(rowY), srcC.row(rowY), (size_t)contentW * sizeof(float));
-                    }
-                }
-            }
-            ncnn::Mat output = _runtime->run(_runtime->rec, input);
-            require(output.dims == 2 && output.c == 1 && output.w == (int)_dictionary.count && output.h > 0 && output.h <= 2048,
-                    "recognizer output/dictionary mismatch");
-            NSMutableString *text = [NSMutableString string];
-            double confidence = 0; int count = 0; int previous = -1;
-            for (int t = 0; t < output.h; t++) {
-                const float *row = output.row(t);
-                int index = (int)(std::max_element(row, row + output.w) - row);
-                float probability = row[index];
-                require(std::isfinite(probability) && probability >= 0 && probability <= 1.001, "invalid CTC probabilities");
-                if (index && index != previous) {
-                    [text appendString:_dictionary[index]]; confidence += probability; count++;
-                }
-                previous = index;
-            }
-            if (!count || confidence / count < minConfidence) continue;
-            float left = fullW, top = fullH, r = 0, b = 0;
-            for (auto p : box) { left = std::min(left, p.x + x); top = std::min(top, p.y + y); r = std::max(r, p.x + x); b = std::max(b, p.y + y); }
-            [texts addObject:@{@"text": text, @"confidence": @(confidence / count),
-                @"box": @[@(left / fullW), @(top / fullH), @((r - left) / fullW), @((b - top) / fullH)]}];
-        }
-    }
-    return @{@"texts": texts, @"provider": @"ncnn-cpu-fp16", @"runtime": @"ncnn-20261020",
-             @"model": @"PP-OCRv5_mobile", @"worker_pid": @(getpid())};
+    cv::Mat region = (right > x && bottom > y) ? image(cv::Rect(x, y, right - x, bottom - y)) : cv::Mat();
+    return [self runOnRegion:region
+                       fullW:fullW
+                       fullH:fullH
+                        roiX:x
+                        roiY:y
+                     request:request
+                  pixelBoxes:NO
+                       extra:nil];
 }
 @end

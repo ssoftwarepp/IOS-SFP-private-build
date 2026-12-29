@@ -65,9 +65,10 @@ class ShmZeroCopyMatchTests(unittest.TestCase):
         self.assertIn("mapInheritedShm", self.worker_main)
         self.assertIn('memcmp(bytes, "ZXTS", 4) == 0', self.worker_main)
         self.assertIn('memcmp(bytes, "ZXTM", 4) == 0', self.worker_main)
-        self.assertIn("isBGRA:(pixFmt == 1)", self.worker_main)
+        frame_store_mm = (ROOT / "ocrworker" / "ZXSharedFrameStore.mm").read_text(encoding="utf-8")
+        self.assertIn("(pixFmt == 1)", self.worker_main)
         self.assertIn("isBGRA:(BOOL)isBGRA;", self.cv_h)
-        self.assertIn("isBGRA ? cv::COLOR_BGRA2BGR : cv::COLOR_RGBA2BGR", self.cv_mm)
+        self.assertIn("isBGRA ? cv::COLOR_BGRA2BGR : cv::COLOR_RGBA2BGR", self.cv_mm + frame_store_mm)
 
     def test_client_match_templates_default_timeout_aligned(self):
         sig = inspect.signature(iossfp.match_templates)

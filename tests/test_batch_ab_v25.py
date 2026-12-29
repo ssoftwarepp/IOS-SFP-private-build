@@ -133,6 +133,7 @@ class BatchABContractTests(unittest.TestCase):
             self.assertIn(token, self.matcher_mm)
         self.assertIn('enriched[@"captureMs"]', self.bridge_m)
         self.assertIn('enriched[@"workerMs"]', self.bridge_m)
+        cv_and_store = self.cv_mm + (ROOT / "ocrworker" / "ZXSharedFrameStore.mm").read_text(encoding="utf-8")
         for token in (
             "cv::ROTATE_90_CLOCKWISE",
             "cv::ROTATE_90_COUNTERCLOCKWISE",
@@ -148,7 +149,7 @@ class BatchABContractTests(unittest.TestCase):
             'response[@"frameDiff"]',
             '@"orientation": @(activeFrame->orientation)',
         ):
-            self.assertIn(token, self.cv_mm)
+            self.assertIn(token, cv_and_store)
 
     def test_batch_b_client_protocol_and_validation(self):
         reply = {"matches": [], "count": 0, "width": 750, "height": 1334, "gray": False,

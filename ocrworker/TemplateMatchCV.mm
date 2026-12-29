@@ -45,43 +45,14 @@ struct CachedTemplate {
     double bgr_max_stddev = 0.0;
 };
 
-struct CachedFrame {
-    uint64_t frame_id = 0;
-    int width = 0;
-    int height = 0;
-    int orientation = 1;
-    bool lazy = false;
-    bool raw_is_bgra = false;
-    cv::Mat raw_4ch;
-    cv::Mat bgr_1x;
-    cv::Mat gray_1x;
-    cv::Mat gray_half;
-};
+using CachedFrame = ZXCachedFrame;
 
-static cv::Mat extractGrayPatch(const CachedFrame &frame, const cv::Rect &rect) {
-    if (!frame.gray_1x.empty()) {
-        return frame.gray_1x(rect);
-    }
-    if (!frame.raw_4ch.empty()) {
-        cv::Mat patch;
-        cv::cvtColor(frame.raw_4ch(rect), patch,
-                     frame.raw_is_bgra ? cv::COLOR_BGRA2GRAY : cv::COLOR_RGBA2GRAY);
-        return patch;
-    }
-    return cv::Mat();
+static inline cv::Mat extractGrayPatch(const CachedFrame &frame, const cv::Rect &rect) {
+    return zxExtractGrayPatch(frame, rect);
 }
 
-static cv::Mat extractBgrPatch(const CachedFrame &frame, const cv::Rect &rect) {
-    if (!frame.bgr_1x.empty()) {
-        return frame.bgr_1x(rect);
-    }
-    if (!frame.raw_4ch.empty()) {
-        cv::Mat patch;
-        cv::cvtColor(frame.raw_4ch(rect), patch,
-                     frame.raw_is_bgra ? cv::COLOR_BGRA2BGR : cv::COLOR_RGBA2BGR);
-        return patch;
-    }
-    return cv::Mat();
+static inline cv::Mat extractBgrPatch(const CachedFrame &frame, const cv::Rect &rect) {
+    return zxExtractBgrPatch(frame, rect);
 }
 
 struct MatchHit {
@@ -424,19 +395,28 @@ static NSDictionary *hitToDict(const MatchHit &h) {
 } // namespace
 
 @implementation ZXTemplateMatchCV {
-    uint64_t _nextFrameId;
-    CachedFrame _curFrame;
-    CachedFrame _prevFrame;
+    ZXSharedFrameStore *_frameStore;
     std::list<std::string> _lruOrder;
     std::unordered_map<std::string, std::pair<CachedTemplate, std::list<std::string>::iterator>> _templateCache;
 }
 
 - (instancetype)init {
+    return [self initWithFrameStore:[ZXSharedFrameStore new]];
+}
+
+- (instancetype)initWithFrameStore:(ZXSharedFrameStore *)frameStore {
     if ((self = [super init])) {
         cv::setNumThreads(1);
-        _nextFrameId = 0;
+        _frameStore = frameStore ?: [ZXSharedFrameStore new];
     }
     return self;
+}
+
+- (NSUInteger)trimMemory {
+    NSUInteger evicted = (NSUInteger)_templateCache.size();
+    _templateCache.clear();
+    _lruOrder.clear();
+    return evicted;
 }
 
 - (const CachedTemplate *)loadTemplate:(const std::string &)path
@@ -625,64 +605,16 @@ static NSDictionary *hitToDict(const MatchHit &h) {
         return @{@"error": @"invalid template match request"};
     }
 
-    const CachedFrame *activeFrame = nullptr;
-    BOOL lazyConvert = [request[@"lazyConvert"] isKindOfClass:NSNumber.class] &&
-                       [request[@"lazyConvert"] boolValue];
-    int frameOrientation = [request[@"frameOrientation"] isKindOfClass:NSNumber.class]
-                           ? [request[@"frameOrientation"] intValue] : 1;
-    if (frameOrientation < 1 || frameOrientation > 4) frameOrientation = 1;
-
-    if (pixels && width > 0 && height > 0) {
-        if (width > 8192 || height > 8192) {
-            return @{@"error": @"screen dimensions out of range"};
-        }
-        cv::Mat rawMat((int)height, (int)width, CV_8UC4, (void *)pixels);
-        cv::Mat orientedMat;
-        if (isBGRA && frameOrientation != 1) {
-            int rotCode = (frameOrientation == 4) ? cv::ROTATE_90_CLOCKWISE :
-                          (frameOrientation == 3) ? cv::ROTATE_90_COUNTERCLOCKWISE : cv::ROTATE_180;
-            cv::rotate(rawMat, orientedMat, rotCode);
-        } else {
-            orientedMat = rawMat;
-        }
-        CachedFrame next;
-        next.frame_id = ++_nextFrameId;
-        next.width = orientedMat.cols;
-        next.height = orientedMat.rows;
-        next.orientation = frameOrientation;
-        next.lazy = (bool)lazyConvert;
-        next.raw_is_bgra = (bool)isBGRA;
-        if (lazyConvert) {
-            next.raw_4ch = orientedMat.clone();
-        } else {
-            cv::cvtColor(orientedMat, next.bgr_1x, isBGRA ? cv::COLOR_BGRA2BGR : cv::COLOR_RGBA2BGR);
-            cv::cvtColor(next.bgr_1x, next.gray_1x, cv::COLOR_BGR2GRAY);
-            if (next.width >= 2 && next.height >= 2) {
-                cv::resize(next.gray_1x, next.gray_half, cv::Size(next.width / 2, next.height / 2),
-                           0, 0, cv::INTER_AREA);
-            }
-        }
-        _prevFrame = std::move(_curFrame);
-        _curFrame = std::move(next);
-        activeFrame = &_curFrame;
-    } else if ([request[@"frameId"] isKindOfClass:NSNumber.class]) {
-        uint64_t wanted = [request[@"frameId"] unsignedLongLongValue];
-        if (wanted > 0 && _curFrame.frame_id == wanted) {
-            activeFrame = &_curFrame;
-        } else if (wanted > 0 && _prevFrame.frame_id == wanted) {
-            activeFrame = &_prevFrame;
-        } else {
-            return @{@"error": [NSString stringWithFormat:@"FRAME_EXPIRED: frameId %llu is not cached", wanted]};
-        }
-    } else if ([request[@"captureSlot"] isKindOfClass:NSString.class] &&
-               [request[@"captureSlot"] isEqualToString:@"prev"]) {
-        if (_prevFrame.frame_id > 0) {
-            activeFrame = &_prevFrame;
-        } else {
-            return @{@"error": @"FRAME_EXPIRED: prev slot is empty"};
-        }
-    } else {
-        return @{@"error": @"screen bitmap unavailable"};
+    NSString *frameErr = nil;
+    const CachedFrame *activeFrame = [_frameStore resolveFrameForRequest:request
+                                                                  pixels:pixels
+                                                                   width:width
+                                                                  height:height
+                                                                  isBGRA:isBGRA
+                                                             defaultLazy:NO
+                                                                   error:&frameErr];
+    if (!activeFrame) {
+        return @{@"error": frameErr ?: @"screen bitmap unavailable"};
     }
 
     int sw = activeFrame->width;
@@ -887,10 +819,12 @@ static NSDictionary *hitToDict(const MatchHit &h) {
             int db = std::min(sh, dt + [diffRoi[3] intValue]);
             if (dl < dr && dt < db) diffRect = cv::Rect(dl, dt, dr - dl, db - dt);
         }
-        if (activeFrame == &_curFrame && _prevFrame.frame_id > 0 &&
-            _prevFrame.width == sw && _prevFrame.height == sh) {
+        const CachedFrame *cur = [_frameStore currentFrame];
+        const CachedFrame *prev = [_frameStore previousFrame];
+        if (activeFrame == cur && prev && prev->frame_id > 0 &&
+            prev->width == sw && prev->height == sh) {
             cv::Mat curGray = extractGrayPatch(*activeFrame, diffRect);
-            cv::Mat prevGray = extractGrayPatch(_prevFrame, diffRect);
+            cv::Mat prevGray = extractGrayPatch(*prev, diffRect);
             if (!curGray.empty() && !prevGray.empty() && curGray.size() == prevGray.size()) {
                 cv::Mat diffMat;
                 cv::absdiff(curGray, prevGray, diffMat);

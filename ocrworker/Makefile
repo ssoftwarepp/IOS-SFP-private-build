@@ -5,7 +5,7 @@ include $(THEOS)/makefiles/common.mk
 
 TOOL_NAME = iossfp-ocr-worker
 PADDLE_DEPS ?= $(CURDIR)/../third_party/paddleocr/runtime/ios
-iossfp-ocr-worker_FILES = main.mm PaddleOCR.mm TemplateMatchCV.mm ../third_party/paddleocr/clipper/clipper.cpp
+iossfp-ocr-worker_FILES = main.mm ZXSharedFrameStore.mm PaddleOCR.mm TemplateMatchCV.mm ColorAnalyzeCV.mm ../third_party/paddleocr/clipper/clipper.cpp
 iossfp-ocr-worker_CFLAGS = -fobjc-arc -Wno-deprecated-declarations -Wno-error=nontrivial-memaccess -I$(PADDLE_DEPS)/include -I$(PADDLE_DEPS)/include/ncnn -I$(PADDLE_DEPS)/opencv/include/opencv4
 iossfp-ocr-worker_CCFLAGS = -std=c++17 -fexceptions -fcxx-exceptions
 iossfp-ocr-worker_FRAMEWORKS = Foundation CoreGraphics ImageIO

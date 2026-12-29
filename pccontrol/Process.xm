@@ -22,6 +22,8 @@
 - (NSURL *)dataContainerURL;
 - (NSString *)bundleExecutable;
 - (NSNumber *)processIdentifier;
+- (id)processState;
+- (int)pid;
 + (id)containerWithIdentifier:(NSString *)identifier createIfNecessary:(BOOL)create existed:(BOOL *)existed error:(NSError **)error;
 - (NSURL *)url;
 @end
@@ -256,6 +258,142 @@ NSString *zxForegroundProcessName(void) {
     return path.lastPathComponent.length ? path.lastPathComponent : nil;
 }
 
+static int zxSpringBoardAppPID(id app) {
+    if (!app) return 0;
+    if ([app respondsToSelector:@selector(processState)]) {
+        id ps = [app processState];
+        if (ps && [ps respondsToSelector:@selector(pid)]) {
+            int p = [ps pid];
+            if (p > 0) return p;
+        }
+    }
+    if ([app respondsToSelector:@selector(processIdentifier)]) {
+        id val = [app processIdentifier];
+        if ([val isKindOfClass:[NSNumber class]]) {
+            int p = [val intValue];
+            if (p > 0) return p;
+        }
+    }
+    return 0;
+}
+
+NSArray<NSDictionary *> *zxRunningApplicationsList(void) {
+    __block NSMutableArray<NSDictionary *> *result = [NSMutableArray array];
+    void (^collect)(void) = ^{
+        id frontApp = getFrontMostApplication();
+        NSString *frontID = zxSpringBoardBundleID(frontApp);
+        Class controllerClass = objc_getClass("SBApplicationController");
+        id controller = [controllerClass respondsToSelector:@selector(sharedInstance)] ?
+            [controllerClass sharedInstance] : nil;
+        NSArray *apps = [controller respondsToSelector:@selector(runningApplications)] ?
+            [controller runningApplications] : nil;
+        if (![apps isKindOfClass:[NSArray class]] && [controller respondsToSelector:@selector(allApplications)]) {
+            NSMutableArray *filtered = [NSMutableArray array];
+            for (id candidate in [controller allApplications]) {
+                if ([candidate respondsToSelector:@selector(isRunning)] && [candidate isRunning]) {
+                    [filtered addObject:candidate];
+                }
+            }
+            apps = filtered;
+        }
+        NSMutableSet *seen = [NSMutableSet set];
+        for (id app in apps) {
+            NSString *bid = zxSpringBoardBundleID(app);
+            if (!bid.length || [seen containsObject:bid]) continue;
+            [seen addObject:bid];
+            int pid = zxSpringBoardAppPID(app);
+            BOOL isFg = (frontID.length > 0 && [bid isEqualToString:frontID]);
+            [result addObject:@{
+                @"bundleId": bid,
+                @"pid": @(pid),
+                @"foreground": @(isFg),
+            }];
+        }
+    };
+    if ([NSThread isMainThread]) collect();
+    else dispatch_sync(dispatch_get_main_queue(), collect);
+    return result;
+}
+
+NSDictionary *zxProcessState(NSString *bundleID) {
+    if (![bundleID isKindOfClass:[NSString class]] || bundleID.length == 0) {
+        return @{@"ok": @NO, @"error": @"bundleId is required"};
+    }
+    NSNumber *running = zxRunningState(bundleID);
+    BOOL isRunning = running ? [running boolValue] : NO;
+    __block int pid = 0;
+    __block BOOL isFg = NO;
+    void (^inspect)(void) = ^{
+        id frontApp = getFrontMostApplication();
+        NSString *frontID = zxSpringBoardBundleID(frontApp);
+        isFg = (frontID.length > 0 && [frontID isEqualToString:bundleID]);
+        Class controllerClass = objc_getClass("SBApplicationController");
+        id controller = [controllerClass respondsToSelector:@selector(sharedInstance)] ?
+            [controllerClass sharedInstance] : nil;
+        id app = [controller respondsToSelector:@selector(applicationWithBundleIdentifier:)] ?
+            [controller applicationWithBundleIdentifier:bundleID] : nil;
+        if (app) {
+            pid = zxSpringBoardAppPID(app);
+            if (!running && [app respondsToSelector:@selector(isRunning)]) {
+                isRunning = [app isRunning];
+            }
+        }
+    };
+    if ([NSThread isMainThread]) inspect();
+    else dispatch_sync(dispatch_get_main_queue(), inspect);
+    NSString *exePath = zxExecutablePath(zxApplicationProxy(bundleID));
+    return @{
+        @"ok": @YES,
+        @"bundleId": bundleID,
+        @"running": @(isRunning || pid > 0),
+        @"pid": @(pid),
+        @"foreground": @(isFg),
+        @"executable": exePath.lastPathComponent ?: @"",
+    };
+}
+
+NSDictionary *zxClearBackgroundApps(NSArray<NSString *> *whitelist) {
+    NSMutableSet<NSString *> *keep = [NSMutableSet setWithArray:@[
+        @"com.apple.springboard",
+        @"springboard",
+        @"com.iossfp.app",
+    ]];
+    if ([whitelist isKindOfClass:[NSArray class]]) {
+        for (id item in whitelist) {
+            if ([item isKindOfClass:[NSString class]] && [(NSString *)item length] > 0) {
+                [keep addObject:[(NSString *)item lowercaseString]];
+            }
+        }
+    }
+    NSArray<NSDictionary *> *running = zxRunningApplicationsList();
+    NSMutableArray<NSString *> *killed = [NSMutableArray array];
+    NSMutableArray<NSString *> *skipped = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *failed = [NSMutableArray array];
+    for (NSDictionary *entry in running) {
+        NSString *bid = entry[@"bundleId"];
+        if (!bid.length) continue;
+        NSString *lower = [bid lowercaseString];
+        if ([keep containsObject:lower] || [lower hasPrefix:@"com.apple.springboard"]) {
+            [skipped addObject:bid];
+            continue;
+        }
+        NSError *termErr = nil;
+        NSInteger res = zxTerminateApplication(bid, &termErr);
+        if (res >= 0) {
+            [killed addObject:bid];
+        } else {
+            [failed addObject:@{@"bundleId": bid, @"error": termErr.localizedDescription ?: @"terminate failed"}];
+        }
+    }
+    return @{
+        @"ok": @(failed.count == 0),
+        @"killed": killed,
+        @"skipped": skipped,
+        @"failed": failed,
+        @"count": @(killed.count),
+    };
+}
+
 int (*openApp)(CFStringRef, Boolean);
 
 static void* sbServices = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_LAZY);
@@ -268,12 +406,12 @@ int switchProcessForegroundFromRawData(UInt8 *eventData)
 int bringAppForeground(NSString *appIdentifier)
 {
     CFStringRef appBundleName = CFStringCreateWithFormat(NULL, NULL, CFSTR("%@"), appIdentifier);
-    //[NSString stringWithFormat:@"%s", eventData];
     NSLog(@"### com.iossfp.springboard: Switch to application: %@", appBundleName);
     if (!openApp)
         openApp = (int(*)(CFStringRef, Boolean))dlsym(sbServices,"SBSLaunchApplicationWithIdentifier");
-
-    return openApp(appBundleName, false);
+    int status = openApp ? openApp(appBundleName, false) : -1;
+    if (appBundleName) CFRelease(appBundleName);
+    return status;
 }
 
 id getFrontMostApplication()

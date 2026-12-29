@@ -38,5 +38,6 @@ void startSetSenderIDCallBack();
 void initSenderId();
 
 void initTouchGetScreenSize();
+NSDictionary *zxPerformGestureRequest(NSDictionary *request, NSString **errorOut);
 
 #endif

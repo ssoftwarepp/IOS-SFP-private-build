@@ -158,6 +158,69 @@ static BOOL zxCaptureScreenIntoBuffer(NSString *snapshotPath,
     return YES;
 }
 
+NSData *zxSharedFrameWorkerQuery(NSDictionary *request, NSString *action, double timeout, NSError **error) {
+    if (![request isKindOfClass:[NSDictionary class]]) {
+        if (error) *error = zxMatchError(@"invalid worker frame request");
+        return nil;
+    }
+    BOOL hasFrameId = [request[@"frameId"] isKindOfClass:[NSNumber class]] &&
+                      [request[@"frameId"] unsignedLongLongValue] > 0;
+    NSString *captureSlot = [request[@"captureSlot"] isKindOfClass:[NSString class]] ? request[@"captureSlot"] : nil;
+    NSString *snapshotPath = [request[@"screenshot"] isKindOfClass:[NSString class]] ? request[@"screenshot"] : nil;
+    NSString *orientationMode = @"auto";
+    id omVal = request[@"orientationMode"];
+    if (omVal && omVal != [NSNull null]) {
+        if (![omVal isKindOfClass:[NSString class]] ||
+            ![@[@"auto", @"portrait_fast", @"raw"] containsObject:omVal]) {
+            if (error) *error = zxMatchError(@"orientationMode must be auto, portrait_fast, or raw");
+            return nil;
+        }
+        orientationMode = (NSString *)omVal;
+    }
+    BOOL reuseCached = (hasFrameId || [captureSlot isEqualToString:@"prev"]) && !snapshotPath &&
+                       ![captureSlot isEqualToString:@"cur"];
+
+    NSMutableDictionary *wireRequest = [request mutableCopy];
+    if (action.length) {
+        wireRequest[@"action"] = action;
+    }
+    int targetOrientation = 1;
+    if (!reuseCached && !snapshotPath) {
+        if ([orientationMode isEqualToString:@"raw"] || [orientationMode isEqualToString:@"portrait_fast"]) {
+            targetOrientation = 1;
+        } else {
+            targetOrientation = [Screen getCachedScreenOrientation];
+            if (targetOrientation < 1 || targetOrientation > 4) targetOrientation = 1;
+        }
+        wireRequest[@"frameOrientation"] = @(targetOrientation);
+    }
+
+    __block int actualOrientation = targetOrientation;
+    NSString *workerError = nil;
+    NSDictionary *result = [[ZXPaddleOCRBridge sharedBridge]
+        sendWorkerFrameRequest:wireRequest
+                   captureSlot:!reuseCached
+                  fillFrameBuf:^BOOL(uint8_t *buffer, size_t capacity,
+                                     uint32_t *outW, uint32_t *outH,
+                                     ZXMatchPixelFormat *outFmt,
+                                     NSString **fillErr) {
+                      return zxCaptureScreenIntoBuffer(snapshotPath, orientationMode, &actualOrientation,
+                                                       buffer, capacity, outW, outH, outFmt, fillErr);
+                  }
+                       timeout:(timeout > 0 ? timeout : 20.0)
+                         error:&workerError];
+    if (!result) {
+        if (error) *error = zxMatchError(workerError ?: @"worker frame request failed");
+        return nil;
+    }
+    if (!result[@"orientation"]) {
+        NSMutableDictionary *mutableRes = [result mutableCopy];
+        mutableRes[@"orientation"] = @(actualOrientation);
+        result = mutableRes;
+    }
+    return [NSJSONSerialization dataWithJSONObject:result options:0 error:error];
+}
+
 static NSData *zxMaskedTemplateMatchesOpenCV(NSDictionary *request, NSError **error) {
     BOOL hasFrameId = [request[@"frameId"] isKindOfClass:[NSNumber class]] &&
                       [request[@"frameId"] unsignedLongLongValue] > 0;

@@ -69,8 +69,8 @@ iPhone 越狱设备（IOS-SFP .deb / com.iossfp.platform）
 
 ## 三、核心能力总览
 
-- **触摸、免注入输入与硬件物理键（Task 10 / 47 / 48）**：
-  - Socket 6000 与 Python `iossfp` SDK（`from iossfp.client import IOSSFP`，共 **81 个公开方法**）支持单/多指触控、切前台、结束进程、清数据、剪贴板读写与粘贴、弹框、取色/找色、运行/停止脚本、录制回放及音量键浮窗面板。
+- **触摸、原子手势、免注入输入与硬件物理键（Task 10 / 47 / 48 / 54）**：
+  - Socket 6000 与 Python `iossfp` SDK（`from iossfp.client import IOSSFP`，共 **96 个公开方法**）支持单/多指触控、C 端原子点击/长按/平滑拖拽/缓动滑动（**Task 54 `perform_tap` / `perform_long_press` / `perform_drag` / `perform_swipe`**，统一收敛至高优先级串行 HID 队列，内置横屏 `ori=3/4` 自动坐标逆映射、`15s` 总时长上限、0 μA 息屏自动唤醒及 `@finally` 必发 `TOUCH_UP`）、切前台（Task 11 透出真实启动错误码）、结束进程、进程态查询与白名单清后台、清数据、剪贴板读写与粘贴、带回显超时 Shell、弹框、取色/找色、运行/停止脚本、录制回放及音量键浮窗面板。
   - **免注入原生 HID Unicode 输入（Task 47 `input_text`）**：优先走 `IOHIDEventCreateUnicodeEvent`（UTF-16LE）直达前台进程，支持中文/英文/Emoji/符号/换行，**无需向目标 App 注入 Dylib**（Choicy 屏蔽 App、WebView、游戏及系统弹窗均可输入），运行时不可用时自动回退 `appdelegate` 通知。
   - **硬件级 HID 按键（Task 48 `press_key` / `press_*`）**：支持 `enter/return/tab/delete/backspace/space/up/down/left/right` 以及 Consumer 物理键 `home`（HID 失败自动回退 `UIApplication _simulateHomeButtonPressWithCompletion:`）、`power`、`volume_up`、`volume_down`、`mute`（可配按住时长 `1..5000ms`）。
 - **SpringBoard 设备控制中枢（Task 51 `DeviceControl.mm` + `iossfp-runner/DeviceHealth.m`）**：
@@ -85,8 +85,8 @@ iPhone 越狱设备（IOS-SFP .deb / com.iossfp.platform）
   - `.bdl` 脚本包支持零前端代码放置 `ui.json`（自动由内置 iOS 风格渲染器 `/usr/share/iossfp/ui/xui_renderer.html` 渲染，保留 `index.html` + `settings.js` 100% 兼容）：内置 16 类控件、`showWhen` 条件显隐、`app_picker` / `vpn_picker`、穿透隐藏截取真实底层屏幕的 `rect_picker` 拖框与 `poscolor_picker` 取点取色，以及快捷动作按钮。
   - 所有设置页（含自定义 `index.html`）自动注入 `window.iosSfpBridge.call(method, params)`（`list_apps`、`list_vpns`、`screenshot`、`get/set_clipboard`、`get_device_info`、`reset_settings`、`cancel`）。
   - **运行时阻塞交互弹窗（Task 52 `device.show_ui`）**：脚本运行中途可随时弹出表单/截图验证码页并阻塞等待用户提交或取消，直接返回结果字典且不污染包内 `settings.json`。详见 [SCRIPT_SETTINGS.md](SCRIPT_SETTINGS.md)。
-- **屏幕、图像与离线 OCR（Task 30 / 33 / 49）**：全屏与区域裁剪 PNG/JPEG 截图；Task 33 原生多图默认经常驻 `arm64` 进程 `iossfp-ocr-worker` + `mmap` 共享内存零拷贝走 OpenCV 引擎（保留 `legacy_ssd` 回退），支持多模板、批查 `items`、ROI、多尺度、透明/外置掩模、灰度、`frameId` 双槽复用、物理 IOSurface 直读旋转、延迟 ROI 转换及帧间差分；Task 49 `TASK_PADDLE_OCR` 与 `device.paddle_ocr()` 直接复用同进程 PP-OCRv5 Mobile（18,385 字）**ncnn CPU FP16** 离线识别（ARMv8.2 NEON 加速，纯 CPU 零 Metal/CoreML/libomp 依赖）。
-- **无障碍元素（Task 32 / 34）**：前台应用/SpringBoard AX 候选元素树抓取（支持 `compactAttrs`、`filter` 流式过滤、`attrScope` 与 `visible2095`）及指定逻辑/物理坐标命中元素。
+- **屏幕、图像、颜色分析与离线 OCR（Task 30 / 33 / 49 / 53）**：全屏与区域裁剪 PNG/JPEG 截图；`iossfp-ocr-worker` 内置统一共享双槽 mmap 帧缓存 `ZXSharedFrameStore`，使 **Task 33 模板匹配**、**Task 49 PaddleOCR（PP-OCRv5 Mobile ncnn CPU FP16）** 与 **Task 53 `analyze_color_regions`（OpenCV 颜色分析：`points` 批量多点取色/比色、`multi_color` 多点偏移找色、`blobs` 连通域、`v_edges` 亮边框配对、`ring` 发光圆环、`grid_stats` 网格统计、`region_diff` 区域变化/静止检测，支持最多 16 项同帧批查）** 100% 共享 `frameId` 零拷贝复用；Task 49 实时模式彻底跳过全屏 PNG 编解码、超宽文本行自动等比缩放不报错，并改用 `stat(mtime/size)` 守卫按需复核模型 SHA-256；支持 `trim_worker_memory` / `get_worker_stats` 主动裁剪 2GB 老机型内存占用。
+- **无障碍元素（Task 32 / 34）**：前台应用/SpringBoard AX 候选元素树抓取（支持 `compactAttrs`、`filter` 流式过滤、`attrScope`、`visible2095`、响应固定附带当前 `orientation`，以及可选 `build_geometry_tree=True` 按 `frame` 几何包含关系零额外 IPC 重建虚拟层级）及指定逻辑/物理坐标命中元素。
 - **中文远程控制台（8080）**：提供脚本编辑、截图、图色、元素树、AX 框叠加点击、定位代码/标注图导出，以及 `POST /api/ocr`（`vision` / `paddleocr`）。源码见 [DashboardTools.inc](app/iossfp/DashboardTools.inc)、[AdvancedTools.inc](app/iossfp/AdvancedTools.inc)。
 - **加密脚本（`.sfb`）、离线缓存与 24h 云更新（Task 50）**：`AES-256-CBC + HMAC-SHA256`（Encrypt-then-MAC）+ `ECDSA P-256` 签名校验、内存管道 `fd=3` 加载 Python（明文 `.py` 不落盘）、Keychain/本机根密钥密封离线缓存、两阶段暂存热更新（全面支持 `ui.json` 打包与 `.prev/` 回滚）、单日 20 MiB 截断 + 48 小时日志自动清理。详见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。
 - **安全封口**：
@@ -104,7 +104,7 @@ IOS-SFP/
   pccontrol/                # SpringBoard Tweak（SocketServer / Task / DeviceControl / ScriptSettings / Play / Runner / AX / Screen）
   iossfp-runner/            # LaunchDaemon（com.iossfp.runner：SFBCrypto / SFBExecutor / CloudUpdater / DeviceHealth）
   iossfp-binary/            # 命令行与提权辅助工具（iossfpb：含 --smc-charge / --sbreload / --userspace-reboot）
-  ocrworker/                # arm64 独立视觉进程（iossfp-ocr-worker：PaddleOCR ncnn FP16 + OpenCV 模板匹配 + verify_package.py）
+  ocrworker/                # arm64 独立视觉进程（iossfp-ocr-worker：ZXSharedFrameStore + PaddleOCR ncnn FP16 + OpenCV 模板匹配 + ColorAnalyzeCV + verify_package.py）
   appdelegate/              # 应用侧键盘回退辅助 Tweak
   layout/                   # .deb 打包布局（DEBIAN/postinst*、Python iossfp SDK、内置 xui_renderer.html、Settings Form 示例）
   Example-Scripts/          # 开发参考示例（含 XUI Schema Form.bdl 声明式 ui.json 完整样例）
@@ -114,7 +114,7 @@ IOS-SFP/
     release_script.py       # 命令行发版工具（keygen / pack / verify / publish / platform；支持 ui.json）
     release_ui.py           # PC 本地网页发版工作台（默认 127.0.0.1:18765，自动端口避让）
   start_release_ui.bat      # Windows 双击启动 PC 发版台
-  tests/                    # 240+ 项 Python 单测 + tests/native/ 跨端原生测试
+  tests/                    # 260 项 Python 单测 + tests/native/ 跨端原生测试
   third_party/paddleocr/    # ncnn 20261020 (CPU FP16 + SimpleOMP) + OpenCV 4.10.0 iOS 静态库与 PP-OCRv5 FP16 模型
   .github/workflows/build.yml # macOS 自动化测试、App 构建与 Rootless/Roothide 双 .deb 打包
 ```
@@ -146,6 +146,22 @@ python3 ocrworker/verify_package.py packages/*.deb
 ---
 
 ## 七、版本演进记录
+
+### v31.0 零拷贝共享视觉帧 + 颜色区域分析 + C 端原子手势 + 2GB 稳定性与进程控制（2026-12-30，版本 `1.0.2-sfp40-v31-20261230`）
+
+- **统一共享 mmap 帧缓存 `ZXSharedFrameStore` 与 Task 49 零拷贝 OCR（`ocrworker/ZXSharedFrameStore.{h,mm}`、`PaddleOCR.mm`、`Task.xm`）**：
+  - 将 `cur/prev` 双槽 mmap 帧缓存与方向旋转从 `TemplateMatchCV` 抽离为公共 `ZXSharedFrameStore`，使 **Task 33 找图**、**Task 49 PaddleOCR** 与 **Task 53 颜色分析** 可按 `frameId` 100% 同帧零拷贝串联复用；
+  - `TASK_PADDLE_OCR (49)` 实时路径彻底跳过 `zxCaptureScreenPNGData()` 全屏 PNG 编解码与 Base64 传输；新增 `frame_id`、`capture_slot`、`orientation_mode`、`max_line_width`、`skip_oversized_lines`；超宽文本行自动等比缩放到 `maxLineWidth`（默认 2048，标记 `clamped: true`）不再抛 `text line too wide`；
+  - `PaddleOCR::checkResources` 改为启动全量 SHA-256 + 热请求 `stat(mtime/size)` 守卫（文件变更或缺失立即重算校验），消除每次 OCR 重读 30MB 模型带来的 2GB 机型页面缓存压力。
+- **新增 Task 53 `TASK_COLOR_ANALYZE` 原生 OpenCV 颜色与几何分析（`ocrworker/ColorAnalyzeCV.{h,mm}`）**：
+  - 一次 Socket 往返支持单查或 1..16 项同帧 `items` 批查，内置 7 种模式：`points`（`pick_colors_batch` 批量 1..256 点取色/比色）、`multi_color`（`find_multi_color` 多点偏移找色）、`blobs`（颜色连通域）、`v_edges`（亮边框竖线聚类配对）、`ring`（发光外环检测）、`grid_stats`（固定卡槽/网格统计）、`region_diff`（局部区域像素变化/静止检测）。
+- **新增 Task 54 `TASK_PERFORM_GESTURE` C 端原子手势 + 统一 HID 串行队列（`pccontrol/Touch.xm`）**：
+  - `perform_tap` / `perform_long_press` / `perform_drag` / `perform_swipe` 下沉至 SpringBoard `QOS_CLASS_USER_INTERACTIVE` 专用串行 HID 派发队列，同时将旧 Task 10 `performTouchFromRawData` 纳入同一串行队列消除 `eventsToAppend`/`ioSystemClient` 并发竞争；
+  - 内置横屏 `ori=3/4/2` 自动逆旋转到竖屏物理坐标、`curve="linear"|"ease_out"`、`15s` 总时长上限、0 μA 息屏自动唤醒及 `@finally` 必补 `TOUCH_UP`。
+- **2GB 机型内存治理、进程状态、白名单清后台、带回显 Shell 与 AX 增强**：
+  - `iossfp-ocr-worker` 在 ≤2.5GB 机型自动采用 `320 MiB` 默认上限（大内存机型 `512 MiB`，支持 `IOSSFP_WORKER_MAX_MB` 及运行时 `trim_worker_memory` 动态调参），新增 `trim_worker_memory` / `get_worker_stats` 主动释放帧、模板与 ncnn 内存池；
+  - Task 51 新增 `get_process_state`、`list_running_apps`、`clear_background_apps(whitelist=...)`、`run_shell_capture(command, timeout_ms, max_output_bytes)`；Task 11 `switch_to_app` 透出真实启动非零错误码；
+  - Task 32（`legacy` / `visible2095`）响应固定附带当前 `orientation`，并支持可选 `build_geometry_tree=True` 在零额外 AX IPC 开销下按 `frame` 几何包含重建虚拟层级；Python SDK 公开方法扩充至 **96 个**，单测扩充至 **260 项**。
 
 ### v30.3 真机实测修复：24h 硬件级 0 μA 纯黑面板断电 + 触控瞬时唤醒窗 + Socket 背压修复（2026-12-26，版本 `1.0.2-sfp39-blackout20261226`）
 

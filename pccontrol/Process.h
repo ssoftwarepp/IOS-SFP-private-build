@@ -11,5 +11,8 @@ NSArray *zxInstalledApplications(void);
 NSInteger zxTerminateApplication(NSString *bundleID, NSError **error);
 NSDictionary *zxClearApplicationData(NSString *bundleID, NSError **error);
 NSString *zxForegroundProcessName(void);
+NSDictionary *zxProcessState(NSString *bundleID);
+NSArray<NSDictionary *> *zxRunningApplicationsList(void);
+NSDictionary *zxClearBackgroundApps(NSArray<NSString *> *whitelist);
 
 #endif

@@ -1,5 +1,7 @@
+#import "ColorAnalyzeCV.h"
 #import "PaddleOCR.h"
 #import "TemplateMatchCV.h"
+#import "ZXSharedFrameStore.h"
 #import <Foundation/Foundation.h>
 #include <arpa/inet.h>
 #include <poll.h>
@@ -7,8 +9,11 @@
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <mach/mach.h>
+#include <algorithm>
+#include <atomic>
 #include <thread>
 #include <chrono>
 #include <stdexcept>
@@ -17,6 +22,29 @@ static constexpr int kShmInheritedFD = 3;
 static constexpr size_t kShmSlotCount = 2;
 static constexpr size_t kShmSlotBytes = 16ULL * 1024ULL * 1024ULL;
 static constexpr size_t kShmTotalBytes = kShmSlotCount * kShmSlotBytes;
+
+static std::atomic<uint64_t> gMaxMemoryBytes{512ULL * 1024ULL * 1024ULL};
+
+static uint64_t defaultWorkerMemoryCapBytes(void) {
+    unsigned long long physMem = [[NSProcessInfo processInfo] physicalMemory];
+    // 2GB devices (e.g. iPhone 7) default to 320 MiB to reduce Jetsam pressure; larger devices keep 512 MiB.
+    uint64_t defMb = (physMem > 0 && physMem <= 2600ULL * 1024ULL * 1024ULL) ? 320ULL : 512ULL;
+    const char *envCap = getenv("IOSSFP_WORKER_MAX_MB");
+    if (envCap && envCap[0] != '\0') {
+        long parsed = strtol(envCap, nullptr, 10);
+        if (parsed >= 128 && parsed <= 1024) defMb = (uint64_t)parsed;
+    }
+    return defMb * 1024ULL * 1024ULL;
+}
+
+static double currentFootprintMB(void) {
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
+        return (double)info.phys_footprint / (1024.0 * 1024.0);
+    }
+    return -1.0;
+}
 
 static const uint8_t *mapInheritedShm(size_t *mappedSize) {
     struct stat st{};
@@ -50,22 +78,58 @@ static bool transfer(int fd, void *bytes, size_t length, bool writing) {
     }
     return true;
 }
+
+static NSDictionary *dispatchFrameAction(NSDictionary *request,
+                                         const uint8_t *pixels,
+                                         uint32_t imgW,
+                                         uint32_t imgH,
+                                         BOOL isBGRA,
+                                         NSString *resources,
+                                         ZXSharedFrameStore *frameStore,
+                                         ZXTemplateMatchCV * __strong *matcherRef,
+                                         ZXColorAnalyzeCV * __strong *colorRef,
+                                         PaddleOCR * __strong *engineRef) {
+    NSString *action = [request[@"action"] isKindOfClass:NSString.class] ? request[@"action"] : @"match_templates";
+    if ([action isEqualToString:@"color_analyze"]) {
+        if (!*colorRef) *colorRef = [[ZXColorAnalyzeCV alloc] initWithFrameStore:frameStore];
+        return [*colorRef analyzeRequest:request pixels:pixels width:imgW height:imgH isBGRA:isBGRA];
+    }
+    if ([action isEqualToString:@"paddle_ocr"]) {
+        NSString *frameErr = nil;
+        const ZXCachedFrame *frame = [frameStore resolveFrameForRequest:request
+                                                                 pixels:pixels
+                                                                  width:imgW
+                                                                 height:imgH
+                                                                 isBGRA:isBGRA
+                                                            defaultLazy:YES
+                                                                  error:&frameErr];
+        if (!frame) return @{@"error": frameErr ?: @"screen bitmap unavailable"};
+        if (!*engineRef) *engineRef = [[PaddleOCR alloc] initWithResourceDirectory:resources];
+        return [*engineRef recognize:request frame:frame];
+    }
+    if (!*matcherRef) *matcherRef = [[ZXTemplateMatchCV alloc] initWithFrameStore:frameStore];
+    return [*matcherRef matchRequest:request pixels:pixels width:imgW height:imgH isBGRA:isBGRA];
+}
+
 int main(int argc, char **argv) {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
         if (argc != 3 || strcmp(argv[1], "--resources")) return 64;
         NSString *resources = @(argv[2]);
+        gMaxMemoryBytes.store(defaultWorkerMemoryCapBytes());
         // Bounds peak physical footprint even if an allocator/operator misbehaves.
         std::thread([] {
             while (true) {
                 task_vm_info_data_t info{}; mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
                 if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS &&
-                    info.phys_footprint > 512ULL * 1024 * 1024) _exit(75);
+                    info.phys_footprint > gMaxMemoryBytes.load()) _exit(75);
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
         }).detach();
+        ZXSharedFrameStore *frameStore = [ZXSharedFrameStore new];
         PaddleOCR *engine = nil;
         ZXTemplateMatchCV *matcher = nil;
+        ZXColorAnalyzeCV *colorAnalyzer = nil;
         size_t shmSize = 0;
         const uint8_t *shmBase = mapInheritedShm(&shmSize);
         while (true) {
@@ -92,7 +156,7 @@ int main(int argc, char **argv) {
                                                                     length:metaLen
                                                               freeWhenDone:NO];
                             id request = [NSJSONSerialization JSONObjectWithData:metaData options:0 error:nil];
-                            if (![request isKindOfClass:NSDictionary.class]) throw std::runtime_error("invalid match request");
+                            if (![request isKindOfClass:NSDictionary.class]) throw std::runtime_error("invalid frame request");
                             const uint8_t *pixelPtr = nullptr;
                             if (imgW > 0 && imgH > 0) {
                                 size_t expectedBytes = (size_t)imgW * (size_t)imgH * 4ULL;
@@ -103,12 +167,8 @@ int main(int argc, char **argv) {
                                 }
                                 pixelPtr = shmBase + slotOffset;
                             }
-                            if (!matcher) matcher = [ZXTemplateMatchCV new];
-                            response = [matcher matchRequest:request
-                                                      pixels:pixelPtr
-                                                       width:imgW
-                                                      height:imgH
-                                                      isBGRA:(pixFmt == 1)];
+                            response = dispatchFrameAction(request, pixelPtr, imgW, imgH, (pixFmt == 1),
+                                                           resources, frameStore, &matcher, &colorAnalyzer, &engine);
                         } else if (length >= 16 && memcmp(bytes, "ZXTM", 4) == 0) {
                             uint32_t metaLen = 0, imgW = 0, imgH = 0;
                             memcpy(&metaLen, bytes + 4, 4); metaLen = ntohl(metaLen);
@@ -119,24 +179,56 @@ int main(int argc, char **argv) {
                                                                     length:metaLen
                                                               freeWhenDone:NO];
                             id request = [NSJSONSerialization JSONObjectWithData:metaData options:0 error:nil];
-                            if (![request isKindOfClass:NSDictionary.class]) throw std::runtime_error("invalid match request");
+                            if (![request isKindOfClass:NSDictionary.class]) throw std::runtime_error("invalid frame request");
                             size_t pixelOffset = 16 + metaLen;
                             size_t pixelBytes = length - pixelOffset;
                             size_t expectedBytes = (size_t)imgW * (size_t)imgH * 4ULL;
                             if (expectedBytes > 0 && pixelBytes != expectedBytes) {
                                 throw std::runtime_error("invalid RGBA frame length");
                             }
-                            if (!matcher) matcher = [ZXTemplateMatchCV new];
-                            response = [matcher matchRequest:request
-                                                        rgba:(expectedBytes > 0 ? (bytes + pixelOffset) : nullptr)
-                                                       width:imgW
-                                                      height:imgH];
+                            response = dispatchFrameAction(request, (expectedBytes > 0 ? (bytes + pixelOffset) : nullptr),
+                                                           imgW, imgH, NO,
+                                                           resources, frameStore, &matcher, &colorAnalyzer, &engine);
                         } else {
                             id request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
                             if (![request isKindOfClass:NSDictionary.class]) throw std::runtime_error("invalid request");
-                            if ([request[@"action"] isEqualToString:@"match_templates"]) {
-                                if (!matcher) matcher = [ZXTemplateMatchCV new];
-                                response = [matcher matchRequest:request rgba:nullptr width:0 height:0];
+                            NSString *action = [request[@"action"] isKindOfClass:NSString.class] ? request[@"action"] : nil;
+                            if ([action isEqualToString:@"trim_memory"]) {
+                                BOOL clearCurrent = [request[@"clearCurrentFrame"] isKindOfClass:NSNumber.class] &&
+                                                    [request[@"clearCurrentFrame"] boolValue];
+                                BOOL clearTemplates = ![request[@"clearTemplates"] isKindOfClass:NSNumber.class] ||
+                                                      [request[@"clearTemplates"] boolValue];
+                                BOOL releaseOcr = [request[@"releaseOcr"] isKindOfClass:NSNumber.class] &&
+                                                  [request[@"releaseOcr"] boolValue];
+                                if ([request[@"maxMemoryMb"] isKindOfClass:NSNumber.class]) {
+                                    long mb = std::clamp([request[@"maxMemoryMb"] longValue], 128L, 1024L);
+                                    gMaxMemoryBytes.store((uint64_t)mb * 1024ULL * 1024ULL);
+                                }
+                                [frameStore trimMemory:clearCurrent];
+                                NSUInteger evicted = (clearTemplates && matcher) ? [matcher trimMemory] : 0;
+                                if (engine) [engine trimMemory:releaseOcr];
+                                response = @{
+                                    @"ok": @YES,
+                                    @"worker_pid": @(getpid()),
+                                    @"evictedTemplates": @(evicted),
+                                    @"footprintMb": @(currentFootprintMB()),
+                                    @"maxMemoryMb": @(gMaxMemoryBytes.load() / (1024ULL * 1024ULL)),
+                                    @"frames": [frameStore stats],
+                                };
+                            } else if ([action isEqualToString:@"worker_stats"]) {
+                                response = @{
+                                    @"ok": @YES,
+                                    @"worker_pid": @(getpid()),
+                                    @"footprintMb": @(currentFootprintMB()),
+                                    @"maxMemoryMb": @(gMaxMemoryBytes.load() / (1024ULL * 1024ULL)),
+                                    @"ocrLoaded": @(engine != nil),
+                                    @"frames": [frameStore stats],
+                                };
+                            } else if ([action isEqualToString:@"match_templates"] ||
+                                       [action isEqualToString:@"color_analyze"] ||
+                                       [action isEqualToString:@"paddle_ocr"]) {
+                                response = dispatchFrameAction(request, nullptr, 0, 0, NO,
+                                                               resources, frameStore, &matcher, &colorAnalyzer, &engine);
                             } else {
                                 if (!engine) engine = [[PaddleOCR alloc] initWithResourceDirectory:resources];
                                 response = [engine recognize:request];

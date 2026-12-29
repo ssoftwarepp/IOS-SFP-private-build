@@ -1,5 +1,6 @@
 #import "AccessibilityTree.h"
 #import "Process.h"
+#import "Screen.h"
 #import "SocketServer.h"
 #import "Common.h"
 #import <CoreGraphics/CoreGraphics.h>
@@ -8,8 +9,10 @@
 #import <unistd.h>
 #import <signal.h>
 #import <errno.h>
+#import <float.h>
 #import <math.h>
 #import <stdatomic.h>
+#import <stdlib.h>
 #import <time.h>
 
 static double zxAXQueueMonotonicSeconds(void)
@@ -52,6 +55,85 @@ static pid_t zxUnpackFocusedPID(ZXFocusedPID focusedFn)
 typedef void (*ZXSetRequestingClient)(uint32_t);
 typedef Boolean (*ZXAppAXEnabled)(void);
 typedef void (*ZXAppAXSetEnabled)(Boolean);
+
+static BOOL zxNodeFrameRect(NSDictionary *node, CGRect *outRect)
+{
+    NSDictionary *frame = [node[@"frame"] isKindOfClass:[NSDictionary class]] ? node[@"frame"] : nil;
+    if (!frame) return NO;
+    id x = frame[@"x"], y = frame[@"y"], w = frame[@"width"], h = frame[@"height"];
+    if (![x isKindOfClass:[NSNumber class]] || ![y isKindOfClass:[NSNumber class]] ||
+        ![w isKindOfClass:[NSNumber class]] || ![h isKindOfClass:[NSNumber class]]) return NO;
+    double rw = [w doubleValue], rh = [h doubleValue];
+    if (!isfinite(rw) || !isfinite(rh) || rw <= 0.0 || rh <= 0.0) return NO;
+    if (outRect) *outRect = CGRectMake([x doubleValue], [y doubleValue], rw, rh);
+    return YES;
+}
+
+static NSArray *zxBuildGeometryHierarchy(NSArray *flatNodes)
+{
+    NSUInteger n = flatNodes.count;
+    if (n <= 1) return flatNodes ?: @[];
+    NSMutableArray<NSMutableDictionary *> *clones = [NSMutableArray arrayWithCapacity:n];
+    CGRect *rects = (CGRect *)calloc(n, sizeof(CGRect));
+    double *areas = (double *)calloc(n, sizeof(double));
+    BOOL *hasRect = (BOOL *)calloc(n, sizeof(BOOL));
+    NSInteger *parentIdx = (NSInteger *)malloc(n * sizeof(NSInteger));
+    if (!rects || !areas || !hasRect || !parentIdx) {
+        free(rects); free(areas); free(hasRect); free(parentIdx);
+        return flatNodes;
+    }
+    for (NSUInteger i = 0; i < n; ++i) {
+        parentIdx[i] = -1;
+        NSDictionary *src = [flatNodes[i] isKindOfClass:[NSDictionary class]] ? flatNodes[i] : @{};
+        NSMutableDictionary *copy = [src mutableCopy];
+        NSArray *existingChildren = [copy[@"children"] isKindOfClass:[NSArray class]] ? copy[@"children"] : @[];
+        copy[@"children"] = [existingChildren mutableCopy];
+        [clones addObject:copy];
+        CGRect r = CGRectZero;
+        if (zxNodeFrameRect(copy, &r)) {
+            hasRect[i] = YES;
+            rects[i] = r;
+            areas[i] = (double)r.size.width * (double)r.size.height;
+        }
+    }
+    const CGFloat tol = 1.0;
+    for (NSUInteger i = 0; i < n; ++i) {
+        if (!hasRect[i]) continue;
+        CGRect child = rects[i];
+        double childArea = areas[i];
+        NSInteger bestParent = -1;
+        double bestArea = DBL_MAX;
+        for (NSUInteger j = 0; j < n; ++j) {
+            if (i == j || !hasRect[j]) continue;
+            if (areas[j] <= childArea + 1.0) continue;
+            CGRect cand = rects[j];
+            if (CGRectGetMinX(child) >= CGRectGetMinX(cand) - tol &&
+                CGRectGetMinY(child) >= CGRectGetMinY(cand) - tol &&
+                CGRectGetMaxX(child) <= CGRectGetMaxX(cand) + tol &&
+                CGRectGetMaxY(child) <= CGRectGetMaxY(cand) + tol) {
+                if (areas[j] < bestArea) {
+                    bestArea = areas[j];
+                    bestParent = (NSInteger)j;
+                }
+            }
+        }
+        parentIdx[i] = bestParent;
+    }
+    NSMutableArray *roots = [NSMutableArray array];
+    for (NSUInteger i = 0; i < n; ++i) {
+        NSInteger p = parentIdx[i];
+        if (p >= 0 && (NSUInteger)p < n) {
+            [(NSMutableArray *)clones[(NSUInteger)p][@"children"] addObject:clones[i]];
+        } else {
+            [roots addObject:clones[i]];
+        }
+    }
+    free(rects);
+    free(areas);
+    free(hasRect);
+    free(parentIdx);
+    return roots;
+}
 
 static BOOL zxIsLivePID(pid_t pid);
 static pid_t zxPIDFromObject(id object);
@@ -558,6 +640,85 @@ static NSDictionary *zxNode(CFTypeRef application, NSUInteger depth, NSUInteger 
     return root;
 }
 
+static BOOL zxNodeFrameRect(NSDictionary *node, CGRect *outRect)
+{
+    NSDictionary *frame = [node[@"frame"] isKindOfClass:[NSDictionary class]] ? node[@"frame"] : nil;
+    if (!frame) return NO;
+    id x = frame[@"x"], y = frame[@"y"], w = frame[@"width"], h = frame[@"height"];
+    if (![x isKindOfClass:[NSNumber class]] || ![y isKindOfClass:[NSNumber class]] ||
+        ![w isKindOfClass:[NSNumber class]] || ![h isKindOfClass:[NSNumber class]]) return NO;
+    double rw = [w doubleValue], rh = [h doubleValue];
+    if (!isfinite(rw) || !isfinite(rh) || rw <= 0.0 || rh <= 0.0) return NO;
+    if (outRect) *outRect = CGRectMake([x doubleValue], [y doubleValue], rw, rh);
+    return YES;
+}
+
+static NSArray *zxBuildGeometryHierarchy(NSArray *flatNodes)
+{
+    NSUInteger n = flatNodes.count;
+    if (n <= 1) return flatNodes ?: @[];
+    NSMutableArray<NSMutableDictionary *> *clones = [NSMutableArray arrayWithCapacity:n];
+    CGRect *rects = (CGRect *)calloc(n, sizeof(CGRect));
+    double *areas = (double *)calloc(n, sizeof(double));
+    BOOL *hasRect = (BOOL *)calloc(n, sizeof(BOOL));
+    NSInteger *parentIdx = (NSInteger *)malloc(n * sizeof(NSInteger));
+    if (!rects || !areas || !hasRect || !parentIdx) {
+        free(rects); free(areas); free(hasRect); free(parentIdx);
+        return flatNodes;
+    }
+    for (NSUInteger i = 0; i < n; ++i) {
+        parentIdx[i] = -1;
+        NSDictionary *src = [flatNodes[i] isKindOfClass:[NSDictionary class]] ? flatNodes[i] : @{};
+        NSMutableDictionary *copy = [src mutableCopy];
+        NSArray *existingChildren = [copy[@"children"] isKindOfClass:[NSArray class]] ? copy[@"children"] : @[];
+        copy[@"children"] = [existingChildren mutableCopy];
+        [clones addObject:copy];
+        CGRect r = CGRectZero;
+        if (zxNodeFrameRect(copy, &r)) {
+            hasRect[i] = YES;
+            rects[i] = r;
+            areas[i] = (double)r.size.width * (double)r.size.height;
+        }
+    }
+    const CGFloat tol = 1.0;
+    for (NSUInteger i = 0; i < n; ++i) {
+        if (!hasRect[i]) continue;
+        CGRect child = rects[i];
+        double childArea = areas[i];
+        NSInteger bestParent = -1;
+        double bestArea = DBL_MAX;
+        for (NSUInteger j = 0; j < n; ++j) {
+            if (i == j || !hasRect[j]) continue;
+            if (areas[j] <= childArea + 1.0) continue;
+            CGRect cand = rects[j];
+            if (CGRectGetMinX(child) >= CGRectGetMinX(cand) - tol &&
+                CGRectGetMinY(child) >= CGRectGetMinY(cand) - tol &&
+                CGRectGetMaxX(child) <= CGRectGetMaxX(cand) + tol &&
+                CGRectGetMaxY(child) <= CGRectGetMaxY(cand) + tol) {
+                if (areas[j] < bestArea) {
+                    bestArea = areas[j];
+                    bestParent = (NSInteger)j;
+                }
+            }
+        }
+        parentIdx[i] = bestParent;
+    }
+    NSMutableArray *roots = [NSMutableArray array];
+    for (NSUInteger i = 0; i < n; ++i) {
+        NSInteger p = parentIdx[i];
+        if (p >= 0 && (NSUInteger)p < n) {
+            [(NSMutableArray *)clones[(NSUInteger)p][@"children"] addObject:clones[i]];
+        } else {
+            [roots addObject:clones[i]];
+        }
+    }
+    free(rects);
+    free(areas);
+    free(hasRect);
+    free(parentIdx);
+    return roots;
+}
+
 static BOOL zxIsLivePID(pid_t pid)
 {
     if (pid <= 0 || pid > 99999) return NO;
@@ -797,17 +958,41 @@ NSData *zxCopyAccessibilityTreeWithExtras(NSTimeInterval budget, ZXAXAttributeSc
         return nil;
     }
     double elapsedMs = (zxAXQueueMonotonicSeconds() - startedAt) * 1000.0;
+    BOOL buildGeoTree = [extraOptions[@"buildGeometryTree"] isKindOfClass:[NSNumber class]] &&
+                        [extraOptions[@"buildGeometryTree"] boolValue];
+    NSDictionary *finalRoot = tree ?: @{};
+    if (buildGeoTree && [finalRoot[@"children"] isKindOfClass:[NSArray class]]) {
+        NSMutableDictionary *mutableRoot = [finalRoot mutableCopy];
+        NSMutableArray *newChildren = [NSMutableArray array];
+        for (id child in finalRoot[@"children"]) {
+            if ([child isKindOfClass:[NSDictionary class]] &&
+                [child[@"role"] isEqualToString:@"AXCandidateGroup"] &&
+                [child[@"children"] isKindOfClass:[NSArray class]]) {
+                NSMutableDictionary *groupCopy = [child mutableCopy];
+                groupCopy[@"children"] = zxBuildGeometryHierarchy(child[@"children"]);
+                [newChildren addObject:groupCopy];
+            } else {
+                [newChildren addObject:child];
+            }
+        }
+        mutableRoot[@"children"] = newChildren;
+        finalRoot = mutableRoot;
+    }
+    int curOrientation = [Screen getCachedScreenOrientation];
+    if (curOrientation < 1 || curOrientation > 4) curOrientation = 1;
     NSMutableDictionary *payload = [@{@"pid": @(pid), @"count": @(count),
                                       @"candidateCount": @(candidateCount),
                                       @"sourceCounts": sourceCounts ?: @{},
                                       @"mode": @"legacy",
+                                      @"orientation": @(curOrientation),
                                       @"attrScope": zxAttrScopeName(attrScope),
                                       @"probeCounts": @(probeCounts),
                                       @"budgetMs": @(budget * 1000),
                                       @"elapsedMs": @(elapsedMs),
                                       @"mainQueueWaitMs": @(totalMainQueueWait * 1000.0),
                                       @"limitReached": @(limitReached),
-                                      @"root": tree ?: @{}} mutableCopy];
+                                      @"root": finalRoot} mutableCopy];
+    if (buildGeoTree) payload[@"geometryTree"] = @YES;
     if (filterDict.count) payload[@"filterMatched"] = @(filterMatched);
     @try {
         id safePayload = [NSJSONSerialization isValidJSONObject:payload] ? payload : zxSanitizeJSONValue(payload);

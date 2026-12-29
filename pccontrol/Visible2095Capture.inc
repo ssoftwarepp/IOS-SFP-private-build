@@ -592,11 +592,18 @@ NSData *zxCopyAccessibilityVisible2095WithExtras(NSTimeInterval budget, ZXAXAttr
                 capture.diagnostics[@"captureMs"] = @((ZX_VISIBLE_NOW() - capture.captureStarted) * 1000);
                 if (length && !children.count && !capture.limited) { zxVisibleFail(capture, 130, @"node-build", nil, nil, -1, @"Nonempty 2095 list produced no valid nodes"); return; }
                 zxVisibleCheckpoint(capture, @"node-build", capture.limited ? @"partial" : @"ok", @{@"returned": @(children.count), @"skipped": @(capture.skipped)});
+                BOOL buildGeoTree = [extraOptions[@"buildGeometryTree"] isKindOfClass:[NSNumber class]] &&
+                                    [extraOptions[@"buildGeometryTree"] boolValue];
+                NSArray *rootChildren = buildGeoTree ? zxBuildGeometryHierarchy(children) : children;
+                int curOrientation = [Screen getCachedScreenOrientation];
+                if (curOrientation < 1 || curOrientation > 4) curOrientation = 1;
                 NSMutableDictionary *mutableSnapshot = [@{@"pid": @(capture.pid), @"mode": @"visible2095", @"backend": @"c-ax",
+                    @"orientation": @(curOrientation),
                     @"attrScope": zxAttrScopeName(capture.attrScope), @"probeCounts": @(capture.probeCounts),
                     @"count": @(children.count + 1), @"candidateCount": @(children.count), @"sourceCounts": sourceCounts,
                     @"budgetMs": @(budget * 1000), @"limitReached": @(capture.limited), @"diagnostics": capture.diagnostics,
-                    @"root": @{@"role": @"AXApplication", @"source": @"application", @"snapshotPath": @"root", @"children": children}} mutableCopy];
+                    @"root": @{@"role": @"AXApplication", @"source": @"application", @"snapshotPath": @"root", @"children": rootChildren}} mutableCopy];
+                if (buildGeoTree) mutableSnapshot[@"geometryTree"] = @YES;
                 if (filterDict.count) mutableSnapshot[@"filterMatched"] = @(filterState.matched);
                 snapshot = mutableSnapshot;
             } @catch (NSException *exception) {
