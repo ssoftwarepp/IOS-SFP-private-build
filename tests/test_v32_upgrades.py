@@ -226,7 +226,8 @@ class V32UpgradesTests(unittest.TestCase):
             self.assertIn(token, worker_main)
 
         screen = (ROOT / "pccontrol/Screen.xm").read_text(encoding="utf-8")
-        self.assertIn("vImageRotate90_ARGB8888", screen)
+        matcher = (ROOT / "pccontrol/MaskedTemplateMatch.mm").read_text(encoding="utf-8")
+        self.assertIn("vImageRotate90_ARGB8888", screen + matcher)
         self.assertIn("createOrientedCGImageFromCGImage:", screen)
 
         popup = (ROOT / "pccontrol/Popup.xm").read_text(encoding="utf-8")

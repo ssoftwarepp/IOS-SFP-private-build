@@ -1,17 +1,11 @@
 #include "Screen.h"
 #include "Common.h"
 #include "SocketServer.h"
-#import <Accelerate/Accelerate.h>
 #include <pthread.h>
 #include <stdatomic.h>
-#include <stdlib.h>
 #include <time.h>
 
-static void zxFreeVImageBuffer(void *info, const void *data, size_t size)
-{
-    (void)info; (void)size;
-    free((void *)data);
-}
+extern CGImageRef zxCreateOrientedCGImageVImage(CGImageRef src, int screenOrientation);
 
 static atomic_int zxLastScreenOrientation = ATOMIC_VAR_INIT(1);
 static atomic_int zxOrientationRefreshInFlight = ATOMIC_VAR_INIT(0);
@@ -493,116 +487,7 @@ static IOSurfaceRef zxEnsurePersistentSurfaceLocked(int width, int height) {
 
 + (CGImageRef)createOrientedCGImageFromCGImage:(CGImageRef)src orientation:(int)screenOrientation
 {
-    if (!src) return NULL;
-    if (screenOrientation != 2 && screenOrientation != 3 && screenOrientation != 4) {
-        CGImageRetain(src);
-        return src;
-    }
-    size_t srcW = CGImageGetWidth(src);
-    size_t srcH = CGImageGetHeight(src);
-    if (srcW == 0 || srcH == 0 || srcW > 8192 || srcH > 8192) {
-        CGImageRetain(src);
-        return src;
-    }
-    uint8_t rotConst = kRotate180DegreesClockwise;
-    BOOL swapWH = NO;
-    if (screenOrientation == 3) {
-        // Home on right -> 90 deg CCW (matches UIImageOrientationLeft & cv::ROTATE_90_COUNTERCLOCKWISE)
-        rotConst = kRotate90DegreesCounterClockwise;
-        swapWH = YES;
-    } else if (screenOrientation == 4) {
-        // Home on left -> 90 deg CW (matches UIImageOrientationRight & cv::ROTATE_90_CLOCKWISE)
-        rotConst = kRotate90DegreesClockwise;
-        swapWH = YES;
-    }
-    size_t dstW = swapWH ? srcH : srcW;
-    size_t dstH = swapWH ? srcW : srcH;
-    size_t dstRowBytes = dstW * 4ULL;
-    size_t dstTotalBytes = dstRowBytes * dstH;
-
-    // Fast lossless path: permute raw 32-bit pixels directly with vImage (zero interpolation, zero color drift).
-    if (CGImageGetBitsPerPixel(src) == 32 && CGImageGetBitsPerComponent(src) == 8) {
-        CGDataProviderRef provider = CGImageGetDataProvider(src);
-        CFDataRef rawData = provider ? CGDataProviderCopyData(provider) : NULL;
-        size_t srcRowBytes = CGImageGetBytesPerRow(src);
-        if (rawData && CFDataGetLength(rawData) >= (CFIndex)(srcRowBytes * srcH) && srcRowBytes >= srcW * 4ULL) {
-            uint8_t *dstBytes = (uint8_t *)malloc(dstTotalBytes);
-            if (dstBytes) {
-                vImage_Buffer srcBuf = { (void *)CFDataGetBytePtr(rawData), (vImagePixelCount)srcH, (vImagePixelCount)srcW, srcRowBytes };
-                vImage_Buffer dstBuf = { dstBytes, (vImagePixelCount)dstH, (vImagePixelCount)dstW, dstRowBytes };
-                uint8_t bg[4] = {0, 0, 0, 255};
-                vImage_Error err = vImageRotate90_ARGB8888(&srcBuf, &dstBuf, rotConst, bg, kvImageNoFlags);
-                CFRelease(rawData);
-                if (err == kvImageNoError) {
-                    CGDataProviderRef outProvider = CGDataProviderCreateWithData(NULL, dstBytes, dstTotalBytes, zxFreeVImageBuffer);
-                    if (outProvider) {
-                        CGColorSpaceRef cs = CGImageGetColorSpace(src);
-                        CGColorSpaceRef fallbackCS = cs ? NULL : CGColorSpaceCreateDeviceRGB();
-                        CGImageRef outImg = CGImageCreate(dstW, dstH, 8, 32, dstRowBytes,
-                                                          cs ?: fallbackCS,
-                                                          CGImageGetBitmapInfo(src),
-                                                          outProvider, NULL, false, kCGRenderingIntentDefault);
-                        if (fallbackCS) CGColorSpaceRelease(fallbackCS);
-                        CGDataProviderRelease(outProvider);
-                        if (outImg) return outImg;
-                    }
-                    // outProvider took ownership of dstBytes only if created; otherwise free here.
-                    if (!outProvider) free(dstBytes);
-                } else {
-                    free(dstBytes);
-                }
-            } else {
-                CFRelease(rawData);
-            }
-        } else if (rawData) {
-            CFRelease(rawData);
-        }
-    }
-
-    // Fallback for non-32bpp CGImage: unpack 1:1 with kCGInterpolationNone then vImage rotate.
-    size_t srcRowBytes = srcW * 4ULL;
-    uint8_t *srcBytes = (uint8_t *)malloc(srcRowBytes * srcH);
-    uint8_t *dstBytes = (uint8_t *)malloc(dstTotalBytes);
-    if (!srcBytes || !dstBytes) {
-        free(srcBytes);
-        free(dstBytes);
-        CGImageRetain(src);
-        return src;
-    }
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGBitmapInfo bi = (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
-    CGContextRef ctx = CGBitmapContextCreate(srcBytes, srcW, srcH, 8, srcRowBytes, cs, bi);
-    if (!ctx) {
-        CGColorSpaceRelease(cs);
-        free(srcBytes);
-        free(dstBytes);
-        CGImageRetain(src);
-        return src;
-    }
-    CGContextSetInterpolationQuality(ctx, kCGInterpolationNone);
-    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)srcW, (CGFloat)srcH), src);
-    CGContextRelease(ctx);
-
-    vImage_Buffer srcBuf = { srcBytes, (vImagePixelCount)srcH, (vImagePixelCount)srcW, srcRowBytes };
-    vImage_Buffer dstBuf = { dstBytes, (vImagePixelCount)dstH, (vImagePixelCount)dstW, dstRowBytes };
-    uint8_t bg[4] = {0, 0, 0, 255};
-    vImage_Error err = vImageRotate90_ARGB8888(&srcBuf, &dstBuf, rotConst, bg, kvImageNoFlags);
-    free(srcBytes);
-    if (err != kvImageNoError) {
-        CGColorSpaceRelease(cs);
-        free(dstBytes);
-        CGImageRetain(src);
-        return src;
-    }
-    CGDataProviderRef outProvider = CGDataProviderCreateWithData(NULL, dstBytes, dstTotalBytes, zxFreeVImageBuffer);
-    CGImageRef outImg = outProvider ? CGImageCreate(dstW, dstH, 8, 32, dstRowBytes, cs, bi,
-                                                    outProvider, NULL, false, kCGRenderingIntentDefault) : NULL;
-    CGColorSpaceRelease(cs);
-    if (outProvider) CGDataProviderRelease(outProvider);
-    else free(dstBytes);
-    if (outImg) return outImg;
-    CGImageRetain(src);
-    return src;
+    return zxCreateOrientedCGImageVImage(src, screenOrientation);
 }
 
 

@@ -12,6 +12,7 @@
 #import "../app/iossfp/RuntimeLogs.h"
 #import <sys/stat.h>
 #include <errno.h>
+#include <signal.h>
 #include <unistd.h>
 #include <string.h>
 #include <limits.h>
