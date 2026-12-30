@@ -82,7 +82,8 @@ class PaddlePackageLayoutTests(unittest.TestCase):
         self.assertIn('if (line.empty()) continue;', source)
         for token in (
             '#include <ncnn/net.h>',
-            'opt.num_threads = 2;',
+            'opt.num_threads = num_threads;',
+            'resolveDefaultOcrThreads',
             'opt.use_vulkan_compute = false;',
             'opt.use_fp16_packed = true;',
             'opt.use_fp16_storage = true;',

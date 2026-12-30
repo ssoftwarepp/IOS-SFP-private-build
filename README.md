@@ -7,7 +7,7 @@ IOS-SFP 是面向 iOS 15–18 越狱环境（Rootless / Roothide）的原生自�
 - 云更新与脚本加密（`.sfb` / 双 TOFU / 24h 守护）技术文档：[CLOUD_UPDATE.md](CLOUD_UPDATE.md)
 - AX 参数化与稳定性 / `visible2095` 诊断文档：[AX_PARAMS_AND_STABILITY_20261202.md](AX_PARAMS_AND_STABILITY_20261202.md)、[AX_VISIBLE2095_DIAGNOSTICS.md](AX_VISIBLE2095_DIAGNOSTICS.md)
 
-当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp39-blackout20261226`（Rootless & Roothide 双包公开编译，零内置密钥）。
+当前底座标识与版本：包名 `com.iossfp.platform`，App Bundle ID `com.iossfp.app`（`iossfp.app`），数据目录 `/var/mobile/Library/IOS-SFP/`，Python SDK `import iossfp`，构建版本 `1.0.2-sfp40-v32-20261230`（Rootless & Roothide 双包公开编译，零内置密钥）。
 
 ---
 
@@ -70,7 +70,7 @@ iPhone 越狱设备（IOS-SFP .deb / com.iossfp.platform）
 ## 三、核心能力总览
 
 - **触摸、原子手势、免注入输入与硬件物理键（Task 10 / 47 / 48 / 54）**：
-  - Socket 6000 与 Python `iossfp` SDK（`from iossfp.client import IOSSFP`，共 **96 个公开方法**）支持单/多指触控、C 端原子点击/长按/平滑拖拽/缓动滑动（**Task 54 `perform_tap` / `perform_long_press` / `perform_drag` / `perform_swipe`**，统一收敛至高优先级串行 HID 队列，内置横屏 `ori=3/4` 自动坐标逆映射、`15s` 总时长上限、0 μA 息屏自动唤醒及 `@finally` 必发 `TOUCH_UP`）、切前台（Task 11 透出真实启动错误码）、结束进程、进程态查询与白名单清后台、清数据、剪贴板读写与粘贴、带回显超时 Shell、弹框、取色/找色、运行/停止脚本、录制回放及音量键浮窗面板。
+  - Socket 6000 与 Python `iossfp` SDK（`from iossfp.client import IOSSFP`，共 **98 个公开方法**）支持单/多指触控、C 端原子点击/长按/平滑拖拽/缓动滑动（**Task 54 `perform_tap` / `perform_long_press` / `perform_drag` / `perform_swipe`**，支持 2..8 拐点折线 `waypoints` 避障拖拽，统一收敛至高优先级串行 HID 队列，内置横屏 `ori=3/4` 自动坐标逆映射、`15s` 总时长上限、0 μA 息屏自动唤醒及 `@finally` 必发 `TOUCH_UP`）、切前台（Task 11 透出真实启动错误码）、结束进程、进程态查询与白名单清后台、清数据、剪贴板读写与粘贴、带回显超时 Shell、弹框、取色/找色、运行/停止脚本（支持 `skip_settings=True` 免弹窗直启与 `SIGTERM → 500ms → SIGKILL` 优雅停止）、录制回放及横竖屏自适应音量键浮窗控制面板。
   - **免注入原生 HID Unicode 输入（Task 47 `input_text`）**：优先走 `IOHIDEventCreateUnicodeEvent`（UTF-16LE）直达前台进程，支持中文/英文/Emoji/符号/换行，**无需向目标 App 注入 Dylib**（Choicy 屏蔽 App、WebView、游戏及系统弹窗均可输入），运行时不可用时自动回退 `appdelegate` 通知。
   - **硬件级 HID 按键（Task 48 `press_key` / `press_*`）**：支持 `enter/return/tab/delete/backspace/space/up/down/left/right` 以及 Consumer 物理键 `home`（HID 失败自动回退 `UIApplication _simulateHomeButtonPressWithCompletion:`）、`power`、`volume_up`、`volume_down`、`mute`（可配按住时长 `1..5000ms`）。
 - **SpringBoard 设备控制中枢（Task 51 `DeviceControl.mm` + `iossfp-runner/DeviceHealth.m`）**：
@@ -85,7 +85,7 @@ iPhone 越狱设备（IOS-SFP .deb / com.iossfp.platform）
   - `.bdl` 脚本包支持零前端代码放置 `ui.json`（自动由内置 iOS 风格渲染器 `/usr/share/iossfp/ui/xui_renderer.html` 渲染，保留 `index.html` + `settings.js` 100% 兼容）：内置 16 类控件、`showWhen` 条件显隐、`app_picker` / `vpn_picker`、穿透隐藏截取真实底层屏幕的 `rect_picker` 拖框与 `poscolor_picker` 取点取色，以及快捷动作按钮。
   - 所有设置页（含自定义 `index.html`）自动注入 `window.iosSfpBridge.call(method, params)`（`list_apps`、`list_vpns`、`screenshot`、`get/set_clipboard`、`get_device_info`、`reset_settings`、`cancel`）。
   - **运行时阻塞交互弹窗（Task 52 `device.show_ui`）**：脚本运行中途可随时弹出表单/截图验证码页并阻塞等待用户提交或取消，直接返回结果字典且不污染包内 `settings.json`。详见 [SCRIPT_SETTINGS.md](SCRIPT_SETTINGS.md)。
-- **屏幕、图像、颜色分析与离线 OCR（Task 30 / 33 / 49 / 53）**：全屏与区域裁剪 PNG/JPEG 截图；`iossfp-ocr-worker` 内置统一共享双槽 mmap 帧缓存 `ZXSharedFrameStore`，使 **Task 33 模板匹配**、**Task 49 PaddleOCR（PP-OCRv5 Mobile ncnn CPU FP16）** 与 **Task 53 `analyze_color_regions`（OpenCV 颜色分析：`points` 批量多点取色/比色、`multi_color` 多点偏移找色、`blobs` 连通域、`v_edges` 亮边框配对、`ring` 发光圆环、`grid_stats` 网格统计、`region_diff` 区域变化/静止检测，支持最多 16 项同帧批查）** 100% 共享 `frameId` 零拷贝复用；Task 49 实时模式彻底跳过全屏 PNG 编解码、超宽文本行自动等比缩放不报错，并改用 `stat(mtime/size)` 守卫按需复核模型 SHA-256；支持 `trim_worker_memory` / `get_worker_stats` 主动裁剪 2GB 老机型内存占用。
+- **屏幕、图像、颜色分析与离线 OCR（Task 30 / 33 / 49 / 53）**：全屏与区域裁剪 PNG/JPEG 截图（横屏采用 Accelerate `vImageRotate90_ARGB8888` 零插值 90° 转置，无发虚）；`iossfp-ocr-worker` 内置延迟按需局部 ROI 旋转的共享双槽 mmap 帧缓存 `ZXSharedFrameStore`（2 核/2GB 机型默认 `num_threads=1`、`nice=10 / QOS_CLASS_UTILITY` 防抢占游戏性能核），使 **Task 33 模板匹配（支持 `binary_bright` 二值化抗动态背景）**、**Task 49 PaddleOCR（PP-OCRv5 Mobile ncnn CPU FP16，支持 DBNet 32 步长等比 letterbox 防盲放大、空白短路、可选单行直识 `recOnly`、可选 `binaryCacheGroup` 自学习二值文字指纹 LRU 缓存与空闲 3 秒 Pool 延迟释放）** 与 **Task 53 `analyze_color_regions` / `wait_region_change`（OpenCV 颜色分析：`points`/`multi_color`/`blobs` 含 `adaptiveContrast` 与 `excludeRects`/`v_edges` 含 `maxSat`/`ring`/`grid_stats`/`region_diff` 含 `binaryThresh` 及全模式跨 0° 环形 `hsvRanges`，以及端侧零 Python 唤醒的 `wait_region_change`）** 100% 共享 `frameId` 零拷贝复用；支持 `trim_worker_memory` / `set_worker_config` / `get_worker_stats` 主动治理 2GB 机型内存与 CPU 调度。
 - **无障碍元素（Task 32 / 34）**：前台应用/SpringBoard AX 候选元素树抓取（支持 `compactAttrs`、`filter` 流式过滤、`attrScope`、`visible2095`、响应固定附带当前 `orientation`，以及可选 `build_geometry_tree=True` 按 `frame` 几何包含关系零额外 IPC 重建虚拟层级）及指定逻辑/物理坐标命中元素。
 - **中文远程控制台（8080）**：提供脚本编辑、截图、图色、元素树、AX 框叠加点击、定位代码/标注图导出，以及 `POST /api/ocr`（`vision` / `paddleocr`）。源码见 [DashboardTools.inc](app/iossfp/DashboardTools.inc)、[AdvancedTools.inc](app/iossfp/AdvancedTools.inc)。
 - **加密脚本（`.sfb`）、离线缓存与 24h 云更新（Task 50）**：`AES-256-CBC + HMAC-SHA256`（Encrypt-then-MAC）+ `ECDSA P-256` 签名校验、内存管道 `fd=3` 加载 Python（明文 `.py` 不落盘）、Keychain/本机根密钥密封离线缓存、两阶段暂存热更新（全面支持 `ui.json` 打包与 `.prev/` 回滚）、单日 20 MiB 截断 + 48 小时日志自动清理。详见 [CLOUD_UPDATE.md](CLOUD_UPDATE.md)。
@@ -114,7 +114,7 @@ IOS-SFP/
     release_script.py       # 命令行发版工具（keygen / pack / verify / publish / platform；支持 ui.json）
     release_ui.py           # PC 本地网页发版工作台（默认 127.0.0.1:18765，自动端口避让）
   start_release_ui.bat      # Windows 双击启动 PC 发版台
-  tests/                    # 260 项 Python 单测 + tests/native/ 跨端原生测试
+  tests/                    # 265 项 Python 单测 + tests/native/ 跨端原生测试
   third_party/paddleocr/    # ncnn 20261020 (CPU FP16 + SimpleOMP) + OpenCV 4.10.0 iOS 静态库与 PP-OCRv5 FP16 模型
   .github/workflows/build.yml # macOS 自动化测试、App 构建与 Rootless/Roothide 双 .deb 打包
 ```

@@ -21,6 +21,7 @@
 + (UIImage*)screenShotUIImage;
 + (void)releaseUIImage:(UIImage**)img;
 + (CGImageRef)createScreenShotCGImageRef;
++ (CGImageRef)createOrientedCGImageFromCGImage:(CGImageRef)src orientation:(int)screenOrientation;
 + (BOOL)capturePortraitBGRAInto:(uint8_t *)dest
                        capacity:(size_t)capacity
                           width:(size_t *)outWidth

@@ -45,6 +45,7 @@ class V31PlatformExtensionsTests(unittest.TestCase):
             "clearCurrentFrame": True,
             "clearTemplates": True,
             "releaseOcr": False,
+            "clearOcrCache": True,
             "maxMemoryMb": 256,
         })
 

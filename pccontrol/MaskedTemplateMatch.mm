@@ -1,8 +1,10 @@
 #import "MaskedTemplateMatch.h"
 #import "PaddleOCRBridge.h"
 #import "Screen.h"
+#import "SocketServer.h"
 #import <UIKit/UIKit.h>
 #import <math.h>
+#import <unistd.h>
 
 static NSError *zxMatchError(NSString *message) {
     return [NSError errorWithDomain:@"IOS-SFP.Match" code:1
@@ -219,6 +221,106 @@ NSData *zxSharedFrameWorkerQuery(NSDictionary *request, NSString *action, double
         result = mutableRes;
     }
     return [NSJSONSerialization dataWithJSONObject:result options:0 error:error];
+}
+
+NSData *zxWaitRegionChange(NSDictionary *request, NSError **error) {
+    if (![request isKindOfClass:[NSDictionary class]]) {
+        if (error) *error = zxMatchError(@"invalid wait_region_change request");
+        return nil;
+    }
+    double intervalMs = [request[@"intervalMs"] isKindOfClass:[NSNumber class]] ? [request[@"intervalMs"] doubleValue] : 300.0;
+    double timeoutMs = [request[@"timeoutMs"] isKindOfClass:[NSNumber class]] ? [request[@"timeoutMs"] doubleValue] : 12000.0;
+    int pxThresh = [request[@"pixelThreshold"] isKindOfClass:[NSNumber class]] ? [request[@"pixelThreshold"] intValue] : 24;
+    double changedRatioThresh = [request[@"changedRatioThreshold"] isKindOfClass:[NSNumber class]]
+        ? [request[@"changedRatioThreshold"] doubleValue] : 0.03;
+    if (!isfinite(intervalMs) || intervalMs < 50.0) intervalMs = 50.0;
+    if (intervalMs > 5000.0) intervalMs = 5000.0;
+    if (!isfinite(timeoutMs) || timeoutMs < 100.0) timeoutMs = 100.0;
+    if (timeoutMs > 60000.0) timeoutMs = 60000.0;
+    if (pxThresh < 1) pxThresh = 1;
+    if (pxThresh > 255) pxThresh = 255;
+    if (!isfinite(changedRatioThresh) || changedRatioThresh < 0.0) changedRatioThresh = 0.0;
+    if (changedRatioThresh > 1.0) changedRatioThresh = 1.0;
+
+    NSMutableDictionary *diffReq = [@{
+        @"mode": @"region_diff",
+        @"pixelThreshold": @(pxThresh),
+        @"stableThreshold": @(changedRatioThresh),
+    } mutableCopy];
+    if (request[@"region"] && request[@"region"] != [NSNull null]) diffReq[@"region"] = request[@"region"];
+    if (request[@"orientationMode"] && request[@"orientationMode"] != [NSNull null]) diffReq[@"orientationMode"] = request[@"orientationMode"];
+    if ([request[@"binaryThresh"] isKindOfClass:[NSNumber class]]) diffReq[@"binaryThresh"] = request[@"binaryThresh"];
+
+    ZXSocketClientClosedCheck clientClosed = zxSocketCurrentRequestClosedCheck();
+    CFAbsoluteTime tStart = CFAbsoluteTimeGetCurrent();
+    CFAbsoluteTime deadline = tStart + (timeoutMs / 1000.0);
+
+    // Capture initial baseline frame into worker cur slot (lock released immediately after call).
+    NSError *baseErr = nil;
+    NSData *baseData = zxSharedFrameWorkerQuery(diffReq, @"color_analyze", 10.0, &baseErr);
+    if (!baseData) {
+        if (error) *error = baseErr ?: zxMatchError(@"wait_region_change baseline capture failed");
+        return nil;
+    }
+    NSDictionary *lastRes = [NSJSONSerialization JSONObjectWithData:baseData options:0 error:nil];
+    NSUInteger checks = 0;
+    BOOL changed = NO;
+    double lastRatio = 0.0;
+
+    while (CFAbsoluteTimeGetCurrent() < deadline) {
+        if (clientClosed && clientClosed()) {
+            if (error) *error = zxMatchError(@"client disconnected");
+            return nil;
+        }
+        // Sleep in short slices without holding any worker lock so concurrent requests are never blocked.
+        double remainingMs = (deadline - CFAbsoluteTimeGetCurrent()) * 1000.0;
+        double waitMs = fmin(intervalMs, fmax(0.0, remainingMs));
+        while (waitMs > 0.0) {
+            if (clientClosed && clientClosed()) {
+                if (error) *error = zxMatchError(@"client disconnected");
+                return nil;
+            }
+            double sliceMs = fmin(waitMs, 50.0);
+            usleep((useconds_t)(sliceMs * 1000.0));
+            waitMs -= sliceMs;
+        }
+        NSError *tickErr = nil;
+        NSData *tickData = zxSharedFrameWorkerQuery(diffReq, @"color_analyze", 10.0, &tickErr);
+        if (!tickData) {
+            if (error) *error = tickErr ?: zxMatchError(@"wait_region_change poll failed");
+            return nil;
+        }
+        checks++;
+        NSDictionary *parsed = [NSJSONSerialization JSONObjectWithData:tickData options:0 error:nil];
+        if ([parsed isKindOfClass:[NSDictionary class]]) {
+            lastRes = parsed;
+            if ([parsed[@"hasComparison"] boolValue] && [parsed[@"changedRatio"] isKindOfClass:[NSNumber class]]) {
+                lastRatio = [parsed[@"changedRatio"] doubleValue];
+                if (lastRatio >= changedRatioThresh) {
+                    changed = YES;
+                    break;
+                }
+            }
+        }
+    }
+
+    double elapsedMs = (CFAbsoluteTimeGetCurrent() - tStart) * 1000.0;
+    NSMutableDictionary *out = [@{
+        @"ok": @YES,
+        @"mode": @"wait_region_change",
+        @"changed": @(changed),
+        @"elapsedMs": @(elapsedMs),
+        @"checks": @(checks),
+        @"changedRatio": @(lastRatio),
+    } mutableCopy];
+    if ([lastRes isKindOfClass:[NSDictionary class]]) {
+        if (lastRes[@"frameId"]) out[@"frameId"] = lastRes[@"frameId"];
+        if (lastRes[@"orientation"]) out[@"orientation"] = lastRes[@"orientation"];
+        if (lastRes[@"width"]) out[@"width"] = lastRes[@"width"];
+        if (lastRes[@"height"]) out[@"height"] = lastRes[@"height"];
+        if (lastRes[@"meanAbsDiff"]) out[@"meanAbsDiff"] = lastRes[@"meanAbsDiff"];
+    }
+    return [NSJSONSerialization dataWithJSONObject:out options:0 error:error];
 }
 
 static NSData *zxMaskedTemplateMatchesOpenCV(NSDictionary *request, NSError **error) {

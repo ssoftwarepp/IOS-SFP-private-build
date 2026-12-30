@@ -442,7 +442,8 @@ NSDictionary *zxPerformGestureRequest(NSDictionary *request, NSString **errorOut
         return nil;
     }
 
-    double x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+    double wpX[8] = {0}, wpY[8] = {0};
+    int wpCount = 0;
     double holdBeforeMs = 0, durationMs = 0, holdAfterMs = 0;
     int steps = 12;
     BOOL easeOut = NO;
@@ -454,15 +455,16 @@ NSDictionary *zxPerformGestureRequest(NSDictionary *request, NSString **errorOut
             if (errorOut) *errorOut = @"GESTURE_INVALID: tap/long_press requires numeric x and y";
             return nil;
         }
-        x1 = [request[@"x"] doubleValue];
-        y1 = [request[@"y"] doubleValue];
-        x2 = x1;
-        y2 = y1;
-        if (!isfinite(x1) || !isfinite(y1))
+        wpX[0] = [request[@"x"] doubleValue];
+        wpY[0] = [request[@"y"] doubleValue];
+        if (!isfinite(wpX[0]) || !isfinite(wpY[0]))
         {
             if (errorOut) *errorOut = @"GESTURE_INVALID: x/y must be finite";
             return nil;
         }
+        wpX[1] = wpX[0];
+        wpY[1] = wpY[0];
+        wpCount = 2;
         if (isTap)
         {
             holdBeforeMs = [request[@"holdMs"] isKindOfClass:[NSNumber class]] ? [request[@"holdMs"] doubleValue] : 50.0;
@@ -479,20 +481,60 @@ NSDictionary *zxPerformGestureRequest(NSDictionary *request, NSString **errorOut
     }
     else
     {
-        if (![request[@"x1"] isKindOfClass:[NSNumber class]] || ![request[@"y1"] isKindOfClass:[NSNumber class]] ||
-            ![request[@"x2"] isKindOfClass:[NSNumber class]] || ![request[@"y2"] isKindOfClass:[NSNumber class]])
+        id wpObj = request[@"waypoints"];
+        if (wpObj && wpObj != [NSNull null])
         {
-            if (errorOut) *errorOut = @"GESTURE_INVALID: drag/swipe requires numeric x1, y1, x2, y2";
-            return nil;
+            if (![wpObj isKindOfClass:[NSArray class]])
+            {
+                if (errorOut) *errorOut = @"GESTURE_INVALID: waypoints must be an array of 2..8 [x,y] pairs";
+                return nil;
+            }
+            NSArray *wpArr = (NSArray *)wpObj;
+            if (wpArr.count < 2 || wpArr.count > 8)
+            {
+                if (errorOut) *errorOut = @"GESTURE_INVALID: waypoints must contain 2..8 points";
+                return nil;
+            }
+            for (NSUInteger i = 0; i < wpArr.count; i++)
+            {
+                id pt = wpArr[i];
+                if (![pt isKindOfClass:[NSArray class]] || [(NSArray *)pt count] != 2 ||
+                    ![((NSArray *)pt)[0] isKindOfClass:[NSNumber class]] ||
+                    ![((NSArray *)pt)[1] isKindOfClass:[NSNumber class]])
+                {
+                    if (errorOut) *errorOut = @"GESTURE_INVALID: each waypoint must be numeric [x,y]";
+                    return nil;
+                }
+                double px = [((NSArray *)pt)[0] doubleValue];
+                double py = [((NSArray *)pt)[1] doubleValue];
+                if (!isfinite(px) || !isfinite(py))
+                {
+                    if (errorOut) *errorOut = @"GESTURE_INVALID: waypoint coordinates must be finite";
+                    return nil;
+                }
+                wpX[i] = px;
+                wpY[i] = py;
+            }
+            wpCount = (int)wpArr.count;
         }
-        x1 = [request[@"x1"] doubleValue];
-        y1 = [request[@"y1"] doubleValue];
-        x2 = [request[@"x2"] doubleValue];
-        y2 = [request[@"y2"] doubleValue];
-        if (!isfinite(x1) || !isfinite(y1) || !isfinite(x2) || !isfinite(y2))
+        else
         {
-            if (errorOut) *errorOut = @"GESTURE_INVALID: coordinates must be finite";
-            return nil;
+            if (![request[@"x1"] isKindOfClass:[NSNumber class]] || ![request[@"y1"] isKindOfClass:[NSNumber class]] ||
+                ![request[@"x2"] isKindOfClass:[NSNumber class]] || ![request[@"y2"] isKindOfClass:[NSNumber class]])
+            {
+                if (errorOut) *errorOut = @"GESTURE_INVALID: drag/swipe requires numeric x1, y1, x2, y2 or waypoints";
+                return nil;
+            }
+            wpX[0] = [request[@"x1"] doubleValue];
+            wpY[0] = [request[@"y1"] doubleValue];
+            wpX[1] = [request[@"x2"] doubleValue];
+            wpY[1] = [request[@"y2"] doubleValue];
+            if (!isfinite(wpX[0]) || !isfinite(wpY[0]) || !isfinite(wpX[1]) || !isfinite(wpY[1]))
+            {
+                if (errorOut) *errorOut = @"GESTURE_INVALID: coordinates must be finite";
+                return nil;
+            }
+            wpCount = 2;
         }
         holdBeforeMs = [request[@"holdBeforeMs"] isKindOfClass:[NSNumber class]]
                        ? [request[@"holdBeforeMs"] doubleValue] : (isDrag ? 120.0 : 0.0);
@@ -528,6 +570,10 @@ NSDictionary *zxPerformGestureRequest(NSDictionary *request, NSString **errorOut
     __block double physX1 = 0, physY1 = 0, physX2 = 0, physY2 = 0;
     __block double elapsedMs = 0.0;
     __block NSString *execError = nil;
+    // Copy stack arrays into a small heap/struct value? Use local pointers copied into block-safe fixed struct.
+    struct ZXWaypoints { double x[8]; double y[8]; int count; } pts = {};
+    for (int i = 0; i < wpCount; i++) { pts.x[i] = wpX[i]; pts.y[i] = wpY[i]; }
+    pts.count = wpCount;
 
     dispatch_sync(zxTouchDispatchQueue(), ^{
         zxEnsureTouchScreenSizeUnlocked();
@@ -541,13 +587,35 @@ NSDictionary *zxPerformGestureRequest(NSDictionary *request, NSString **errorOut
             execError = @"GESTURE_SENDER_ID_MISSING: touch senderID is 0";
             return;
         }
-        double jx1 = zxApplyJitter(x1, jitterPx);
-        double jy1 = zxApplyJitter(y1, jitterPx);
-        double jx2 = (isTap || isLongPress) ? jx1 : zxApplyJitter(x2, jitterPx);
-        double jy2 = (isTap || isLongPress) ? jy1 : zxApplyJitter(y2, jitterPx);
+        double physPtsX[8] = {0}, physPtsY[8] = {0};
+        for (int i = 0; i < pts.count; i++)
+        {
+            double lx = (isTap || isLongPress) ? (i == 0 ? zxApplyJitter(pts.x[0], jitterPx) : pts.x[0]) : zxApplyJitter(pts.x[i], jitterPx);
+            double ly = (isTap || isLongPress) ? (i == 0 ? zxApplyJitter(pts.y[0], jitterPx) : pts.y[0]) : zxApplyJitter(pts.y[i], jitterPx);
+            if ((isTap || isLongPress) && i > 0)
+            {
+                physPtsX[i] = physPtsX[0];
+                physPtsY[i] = physPtsY[0];
+            }
+            else
+            {
+                zxMapOrientedCoordinate(lx, ly, orientation, device_screen_width, device_screen_height, &physPtsX[i], &physPtsY[i]);
+            }
+        }
+        physX1 = physPtsX[0];
+        physY1 = physPtsY[0];
+        physX2 = physPtsX[pts.count - 1];
+        physY2 = physPtsY[pts.count - 1];
 
-        zxMapOrientedCoordinate(jx1, jy1, orientation, device_screen_width, device_screen_height, &physX1, &physY1);
-        zxMapOrientedCoordinate(jx2, jy2, orientation, device_screen_width, device_screen_height, &physX2, &physY2);
+        double segLen[7] = {0};
+        double totalLen = 0.0;
+        for (int i = 0; i + 1 < pts.count; i++)
+        {
+            double dx = physPtsX[i + 1] - physPtsX[i];
+            double dy = physPtsY[i + 1] - physPtsY[i];
+            segLen[i] = hypot(dx, dy);
+            totalLen += segLen[i];
+        }
 
         CFAbsoluteTime startTime = CFAbsoluteTimeGetCurrent();
         BOOL fingerDown = NO;
@@ -570,8 +638,31 @@ NSDictionary *zxPerformGestureRequest(NSDictionary *request, NSString **errorOut
                         double inv = 1.0 - t;
                         t = 1.0 - inv * inv;
                     }
-                    lastX = physX1 + (physX2 - physX1) * t;
-                    lastY = physY1 + (physY2 - physY1) * t;
+                    if (totalLen <= 1e-6 || pts.count <= 2)
+                    {
+                        lastX = physX1 + (physX2 - physX1) * t;
+                        lastY = physY1 + (physY2 - physY1) * t;
+                    }
+                    else
+                    {
+                        double targetDist = t * totalLen;
+                        double acc = 0.0;
+                        int seg = pts.count - 2;
+                        for (int i = 0; i + 1 < pts.count; i++)
+                        {
+                            if (targetDist <= acc + segLen[i] || i + 2 == pts.count)
+                            {
+                                seg = i;
+                                break;
+                            }
+                            acc += segLen[i];
+                        }
+                        double localT = segLen[seg] > 1e-6 ? ((targetDist - acc) / segLen[seg]) : 1.0;
+                        if (localT < 0.0) localT = 0.0;
+                        if (localT > 1.0) localT = 1.0;
+                        lastX = physPtsX[seg] + (physPtsX[seg + 1] - physPtsX[seg]) * localT;
+                        lastY = physPtsY[seg] + (physPtsY[seg + 1] - physPtsY[seg]) * localT;
+                    }
                     zxSleepMilliseconds(stepMs);
                     zxDispatchSingleTouchUnlocked(TOUCH_MOVE, fingerIndex, (float)lastX, (float)lastY);
                 }
@@ -599,6 +690,7 @@ NSDictionary *zxPerformGestureRequest(NSDictionary *request, NSString **errorOut
         @"action": action,
         @"orientation": @(orientation),
         @"elapsedMs": @(elapsedMs),
+        @"waypointCount": @(wpCount),
         @"start": @[@((NSInteger)llround(physX1)), @((NSInteger)llround(physY1))],
         @"end": @[@((NSInteger)llround(physX2)), @((NSInteger)llround(physY2))],
     };

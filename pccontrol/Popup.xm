@@ -9,6 +9,7 @@
 #include "Config.h"
 #import "ScriptSettings.h"
 #import <UIKit/UIKit.h>
+#include <math.h>
 
 #define BTN_H 40
 #define SETTINGS_KEY_REPEAT  @"repeat_times"
@@ -48,8 +49,20 @@ static void styleIconButton(UIButton *button, NSString *symbolName, UIColor *col
 @implementation PopupWindow
 {
     UIWindow       *_window;
+    UIButton       *_backdropBtn;
+    UIView         *_panelView;
+    UILabel        *_titleLabel;
+    UIButton       *_closeBtn;
+    UIView         *_sep1;
+    UIButton       *_recBtn;
+    UIButton       *_stopBtn;
+    UIView         *_sep2;
+    UILabel        *_scriptsLabel;
     UIScrollView   *_scriptScrollView;
     UIButton       *_gearBtn;
+    NSArray<NSDictionary*> *_currentItems;
+    CGFloat         _panelWidth;
+    CGFloat         _panelHeight;
     int             _repeatCount;
     float           _speed;
     float           _interval;
@@ -65,51 +78,76 @@ static void styleIconButton(UIButton *button, NSString *symbolName, UIColor *col
         _interval = 0.0f;
         _settingsVisible = NO;
         isShown = NO;
+        _panelWidth = 260;
+        _panelHeight = 320;
         [self buildWindow];
     }
     return self;
 }
 
+- (void) layoutPanelContentsForWidth:(CGFloat)pw height:(CGFloat)ph {
+    _panelWidth = pw;
+    _panelHeight = ph;
+    _titleLabel.frame = CGRectMake(12, 8, pw - 104, 30);
+    _gearBtn.frame = CGRectMake(pw - 80, 6, 36, 36);
+    _closeBtn.frame = CGRectMake(pw - 42, 6, 36, 36);
+    _sep1.frame = CGRectMake(0, 46, pw, 1);
+    CGFloat btnW = (pw - 24) / 2;
+    _recBtn.frame = CGRectMake(8, 54, btnW, BTN_H);
+    _stopBtn.frame = CGRectMake(pw / 2 + 4, 54, btnW, BTN_H);
+    _sep2.frame = CGRectMake(0, 54 + BTN_H + 8, pw, 1);
+    _scriptsLabel.frame = CGRectMake(12, 54 + BTN_H + 14, pw - 20, 18);
+    CGFloat scrollTop = 54 + BTN_H + 36;
+    _scriptScrollView.frame = CGRectMake(0, scrollTop, pw, MAX(40, ph - scrollTop - 8));
+}
+
 - (void) buildWindow {
     dispatch_async(dispatch_get_main_queue(), ^{
         CGRect sb = [UIScreen mainScreen].bounds;
-        CGFloat shortSide = MIN(sb.size.width, sb.size.height);
-        CGFloat longSide  = MAX(sb.size.width, sb.size.height);
-        CGFloat pw = shortSide * 0.65f;
-        pw = MAX(pw, 220); pw = MIN(pw, 320);
-        CGFloat ph = longSide * 0.55f;
-        ph = MAX(ph, 280); ph = MIN(ph, 420);
-        CGFloat cx = CGRectGetMidX(sb) - pw/2;
-        CGFloat cy = CGRectGetMidY(sb) - ph/2;
 
         UIWindowScene *scene = (UIWindowScene *)[[UIApplication sharedApplication].connectedScenes anyObject];
         if (scene) {
             _window = [[UIWindow alloc] initWithWindowScene:scene];
-            _window.frame = CGRectMake(cx, cy, pw, ph);
+            _window.frame = sb;
         } else {
-            _window = [[UIWindow alloc] initWithFrame:CGRectMake(cx, cy, pw, ph)];
+            _window = [[UIWindow alloc] initWithFrame:sb];
         }
         _window.windowLevel = UIWindowLevelAlert + 1;
-        _window.autoresizingMask = UIViewAutoresizingNone; // prevent auto-stretch on rotation
+        _window.backgroundColor = [UIColor clearColor];
+        _window.autoresizingMask = UIViewAutoresizingNone;
 
         UIViewController *rvc = [[UIViewController alloc] init];
-        rvc.view.backgroundColor = [UIColor systemBackgroundColor];
-        rvc.view.layer.cornerRadius = 14;
-        rvc.view.layer.borderColor = [UIColor separatorColor].CGColor;
-        rvc.view.layer.borderWidth = 1;
-        rvc.view.clipsToBounds = YES;
+        rvc.view.backgroundColor = [UIColor clearColor];
+        rvc.view.frame = sb;
         _window.rootViewController = rvc;
-        UIView *cv = rvc.view;
+
+        // Full-screen transparent backdrop dismisses panel when tapping outside.
+        _backdropBtn = [UIButton buttonWithType:UIButtonTypeCustom];
+        _backdropBtn.frame = rvc.view.bounds;
+        _backdropBtn.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.18];
+        [_backdropBtn addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a) {
+            [self hide];
+        }] forControlEvents:UIControlEventTouchUpInside];
+        [rvc.view addSubview:_backdropBtn];
+
+        _panelView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, _panelWidth, _panelHeight)];
+        _panelView.backgroundColor = [UIColor systemBackgroundColor];
+        _panelView.layer.cornerRadius = 14;
+        _panelView.layer.borderColor = [UIColor separatorColor].CGColor;
+        _panelView.layer.borderWidth = 1;
+        _panelView.clipsToBounds = YES;
+        [rvc.view addSubview:_panelView];
+        UIView *cv = _panelView;
 
         // Header
-        UILabel *ttl = [[UILabel alloc] initWithFrame:CGRectMake(12,8,pw-104,30)];
-        ttl.text = @"IOS-SFP 控制面板"; ttl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
-        ttl.textColor = [UIColor labelColor]; [cv addSubview:ttl];
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _titleLabel.text = @"IOS-SFP 控制面板";
+        _titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+        _titleLabel.textColor = [UIColor labelColor];
+        [cv addSubview:_titleLabel];
 
         // ⚙️ toggle — tap to enable/disable "ask settings before play"
         _gearBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        [_gearBtn setTitle:@"⚙️" forState:UIControlStateNormal];
-        _gearBtn.frame = CGRectMake(pw-80, 6, 36, 36);
         [_gearBtn setTitle:@"" forState:UIControlStateNormal];
         styleIconButton(_gearBtn, @"slider.horizontal.3", [UIColor systemBlueColor]);
         [_gearBtn addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a) {
@@ -120,52 +158,51 @@ static void styleIconButton(UIButton *button, NSString *symbolName, UIColor *col
         [cv addSubview:_gearBtn];
 
         // Close button
-        UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-        [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
-        closeBtn.frame = CGRectMake(pw-42, 6, 36, 36);
-        [closeBtn setTitle:@"" forState:UIControlStateNormal];
-        styleIconButton(closeBtn, @"xmark", [UIColor secondaryLabelColor]);
-        [closeBtn addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a) {
+        _closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        [_closeBtn setTitle:@"" forState:UIControlStateNormal];
+        styleIconButton(_closeBtn, @"xmark", [UIColor secondaryLabelColor]);
+        [_closeBtn addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a) {
             [self hide];
         }] forControlEvents:UIControlEventTouchUpInside];
-        [cv addSubview:closeBtn];
+        [cv addSubview:_closeBtn];
 
-        [cv addSubview:[self makeSepAt:CGRectMake(0,46,pw,1)]];
+        _sep1 = [self makeSepAt:CGRectZero];
+        [cv addSubview:_sep1];
 
         // REC / STOP buttons
-        CGFloat btnW = (pw - 24) / 2;
-        UIButton *recBtn = makeBtn(@"⏺  REC", [UIColor systemRedColor]);
-        recBtn.frame = CGRectMake(8, 54, btnW, BTN_H);
-        [recBtn setTitle:@"Record" forState:UIControlStateNormal];
-        [recBtn setImage:panelSymbol(@"record.circle.fill") forState:UIControlStateNormal];
-        recBtn.tintColor = [UIColor systemRedColor];
-        recBtn.backgroundColor = [UIColor.systemRedColor colorWithAlphaComponent:0.12];
-        [recBtn addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a) {
+        _recBtn = makeBtn(@"Record", [UIColor systemRedColor]);
+        [_recBtn setImage:panelSymbol(@"record.circle.fill") forState:UIControlStateNormal];
+        _recBtn.tintColor = [UIColor systemRedColor];
+        _recBtn.backgroundColor = [UIColor.systemRedColor colorWithAlphaComponent:0.12];
+        [_recBtn addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a) {
             [self recordingStart];
         }] forControlEvents:UIControlEventTouchUpInside];
-        [cv addSubview:recBtn];
+        [cv addSubview:_recBtn];
 
-        UIButton *stopBtn = makeBtn(@"Stop", [UIColor secondaryLabelColor]);
-        stopBtn.frame = CGRectMake(pw/2+4, 54, btnW, BTN_H);
-        [stopBtn setImage:panelSymbol(@"stop.fill") forState:UIControlStateNormal];
-        stopBtn.tintColor = [UIColor secondaryLabelColor];
-        [stopBtn addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a) {
+        _stopBtn = makeBtn(@"Stop", [UIColor secondaryLabelColor]);
+        [_stopBtn setImage:panelSymbol(@"stop.fill") forState:UIControlStateNormal];
+        _stopBtn.tintColor = [UIColor secondaryLabelColor];
+        [_stopBtn addAction:[UIAction actionWithTitle:@"" image:nil identifier:nil handler:^(__kindof UIAction *a) {
             [self stopAction];
         }] forControlEvents:UIControlEventTouchUpInside];
-        [cv addSubview:stopBtn];
+        [cv addSubview:_stopBtn];
 
-        [cv addSubview:[self makeSepAt:CGRectMake(0, 54+BTN_H+8, pw, 1)]];
+        _sep2 = [self makeSepAt:CGRectZero];
+        [cv addSubview:_sep2];
 
         // Scripts label — shows hint when settings mode on
-        UILabel *sl = [[UILabel alloc] initWithFrame:CGRectMake(12, 54+BTN_H+14, pw-20, 18)];
-        sl.text = @"Scripts"; sl.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
-        sl.textColor = [UIColor secondaryLabelColor]; [cv addSubview:sl];
+        _scriptsLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _scriptsLabel.text = @"Scripts";
+        _scriptsLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+        _scriptsLabel.textColor = [UIColor secondaryLabelColor];
+        [cv addSubview:_scriptsLabel];
 
         // Script scroll view
-        CGFloat scrollTop = 54+BTN_H+36;
-        _scriptScrollView = [[UIScrollView alloc] initWithFrame:CGRectMake(0,scrollTop,pw,ph-scrollTop-8)];
+        _scriptScrollView = [[UIScrollView alloc] initWithFrame:CGRectZero];
         _scriptScrollView.backgroundColor = [UIColor clearColor];
         [cv addSubview:_scriptScrollView];
+
+        [self repositionWindow];
 
         // Reposition on rotation
         [[NSNotificationCenter defaultCenter] addObserverForName:UIDeviceOrientationDidChangeNotification
@@ -201,28 +238,59 @@ void applyPanelDarkMode(BOOL dark) {
 
 - (void) repositionWindow {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (!_window || !_panelView) return;
         CGRect sb = [UIScreen mainScreen].bounds;
         CGFloat shortSide = MIN(sb.size.width, sb.size.height);
         CGFloat longSide  = MAX(sb.size.width, sb.size.height);
-        CGFloat pw = shortSide * 0.65f;
-        pw = MAX(pw, 220); pw = MIN(pw, 320);
-        CGFloat ph = longSide * 0.55f;
-        ph = MAX(ph, 280); ph = MIN(ph, 420);
-        CGFloat cx = CGRectGetMidX(sb) - pw/2;
-        CGFloat cy = CGRectGetMidY(sb) - ph/2;
-        _window.frame = CGRectMake(cx, cy, pw, ph);
-        // Resize scrollview to fill to the bottom of the new window height
-        if (_scriptScrollView) {
-            CGFloat scrollTop = _scriptScrollView.frame.origin.y;
-            _scriptScrollView.frame = CGRectMake(0, scrollTop, pw, ph - scrollTop - 8);
+        int ori = [Screen getScreenOrientation];
+        if (ori < 1 || ori > 4) ori = 1;
+        BOOL isLandscape = (ori == 3 || ori == 4);
+
+        CGFloat pw, ph;
+        if (isLandscape) {
+            pw = longSide * 0.52f;
+            pw = MAX(pw, 280.0f);
+            pw = MIN(pw, MIN(420.0f, longSide - 64.0f));
+            ph = shortSide * 0.80f;
+            ph = MAX(ph, 220.0f);
+            ph = MIN(ph, MAX(220.0f, shortSide - 36.0f));
+        } else {
+            pw = shortSide * 0.72f;
+            pw = MAX(pw, 240.0f);
+            pw = MIN(pw, 320.0f);
+            ph = longSide * 0.55f;
+            ph = MAX(ph, 280.0f);
+            ph = MIN(ph, MIN(420.0f, longSide - 80.0f));
+        }
+
+        _window.frame = sb;
+        _window.rootViewController.view.frame = sb;
+        _backdropBtn.frame = _window.rootViewController.view.bounds;
+
+        _panelView.transform = CGAffineTransformIdentity;
+        _panelView.bounds = CGRectMake(0, 0, pw, ph);
+        _panelView.center = CGPointMake(CGRectGetMidX(sb), CGRectGetMidY(sb));
+
+        BOOL sbIsPortrait = (sb.size.height > sb.size.width);
+        if (sbIsPortrait && ori == 3) {
+            _panelView.transform = CGAffineTransformMakeRotation(M_PI_2);
+        } else if (sbIsPortrait && ori == 4) {
+            _panelView.transform = CGAffineTransformMakeRotation(-M_PI_2);
+        } else if (ori == 2) {
+            _panelView.transform = CGAffineTransformMakeRotation(M_PI);
+        }
+
+        [self layoutPanelContentsForWidth:pw height:ph];
+        if (_currentItems) {
+            [self populateScrollView:_currentItems];
         }
     });
 }
 
 - (void) populateScrollView:(NSArray<NSDictionary*>*)items {
+    _currentItems = [items copy];
     for (UIView *v in _scriptScrollView.subviews) [v removeFromSuperview];
-    CGFloat pw = _window.frame.size.width;
-    if (pw < 10) pw = 260;
+    CGFloat pw = _panelWidth > 10 ? _panelWidth : 260;
     CGFloat y = 4;
     for (NSDictionary *item in items) {
         UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];

@@ -82,28 +82,18 @@ static NSDictionary *zxCaptureUnderlyingScreenForBridge(void) {
         return @{@"ok": @NO, @"error": @"Unable to capture screen"};
     }
     int ori = [Screen getScreenOrientation];
-    UIImageOrientation imgOri = UIImageOrientationUp;
-    if (ori == 4) imgOri = UIImageOrientationRight;
-    else if (ori == 3) imgOri = UIImageOrientationLeft;
-    else if (ori == 2) imgOri = UIImageOrientationDown;
     CGFloat scale = [Screen getScale];
     if (scale <= 0) scale = 2.0;
 
-    UIImage *image = [UIImage imageWithCGImage:cg scale:scale orientation:imgOri];
-    CGFloat physW = CGImageGetWidth(cg);
-    CGFloat physH = CGImageGetHeight(cg);
-    if (ori == 3 || ori == 4) {
-        CGFloat tmp = physW; physW = physH; physH = tmp;
-    }
-    if (image && imgOri != UIImageOrientationUp) {
-        CGSize ptSize = CGSizeMake(physW / scale, physH / scale);
-        UIGraphicsBeginImageContextWithOptions(ptSize, YES, scale);
-        [image drawInRect:CGRectMake(0, 0, ptSize.width, ptSize.height)];
-        UIImage *rotated = UIGraphicsGetImageFromCurrentImageContext();
-        UIGraphicsEndImageContext();
-        if (rotated) image = rotated;
-    }
+    CGImageRef oriented = [Screen createOrientedCGImageFromCGImage:cg orientation:ori];
     CGImageRelease(cg);
+    if (!oriented) {
+        return @{@"ok": @NO, @"error": @"Unable to orient screenshot"};
+    }
+    CGFloat physW = CGImageGetWidth(oriented);
+    CGFloat physH = CGImageGetHeight(oriented);
+    UIImage *image = [UIImage imageWithCGImage:oriented scale:scale orientation:UIImageOrientationUp];
+    CGImageRelease(oriented);
 
     NSData *jpeg = image ? UIImageJPEGRepresentation(image, 0.78) : nil;
     if (!jpeg) {
@@ -414,12 +404,42 @@ static UIWindowScene *zxActiveWindowScene(void) {
 static void zxShowControllerWindow(ZXScriptSettingsController *page) {
     UINavigationController *navigation = [[UINavigationController alloc] initWithRootViewController:page];
     UIWindowScene *scene = zxActiveWindowScene();
-    zxSettingsWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    zxSettingsWindow.frame = UIScreen.mainScreen.bounds;
+    CGRect sb = UIScreen.mainScreen.bounds;
+    zxSettingsWindow = scene ? [[UIWindow alloc] initWithWindowScene:scene] : [[UIWindow alloc] initWithFrame:sb];
+    zxSettingsWindow.frame = sb;
     zxSettingsWindow.windowLevel = UIWindowLevelAlert + 2;
     zxSettingsWindow.backgroundColor = UIColor.systemBackgroundColor;
-    zxSettingsWindow.rootViewController = navigation;
-    zxSettingsPresenter = navigation;
+
+    // Adapt orientation when SpringBoard stays portrait while the foreground app is landscape.
+    int ori = [Screen getScreenOrientation];
+    BOOL sbIsPortrait = (sb.size.height > sb.size.width);
+    if (sbIsPortrait && (ori == 3 || ori == 4 || ori == 2)) {
+        UIViewController *host = [[UIViewController alloc] init];
+        host.view.backgroundColor = UIColor.systemBackgroundColor;
+        host.view.frame = sb;
+        [host addChildViewController:navigation];
+        CGFloat shortSide = MIN(sb.size.width, sb.size.height);
+        CGFloat longSide = MAX(sb.size.width, sb.size.height);
+        CGRect targetBounds = (ori == 2) ? CGRectMake(0, 0, shortSide, longSide)
+                                         : CGRectMake(0, 0, longSide, shortSide);
+        navigation.view.transform = CGAffineTransformIdentity;
+        navigation.view.bounds = targetBounds;
+        navigation.view.center = CGPointMake(CGRectGetMidX(sb), CGRectGetMidY(sb));
+        if (ori == 3) {
+            navigation.view.transform = CGAffineTransformMakeRotation(M_PI_2);
+        } else if (ori == 4) {
+            navigation.view.transform = CGAffineTransformMakeRotation(-M_PI_2);
+        } else {
+            navigation.view.transform = CGAffineTransformMakeRotation(M_PI);
+        }
+        [host.view addSubview:navigation.view];
+        [navigation didMoveToParentViewController:host];
+        zxSettingsWindow.rootViewController = host;
+        zxSettingsPresenter = host;
+    } else {
+        zxSettingsWindow.rootViewController = navigation;
+        zxSettingsPresenter = navigation;
+    }
     zxPreviousKeyWindow = UIApplication.sharedApplication.keyWindow;
     [zxSettingsWindow makeKeyAndVisible];
 }

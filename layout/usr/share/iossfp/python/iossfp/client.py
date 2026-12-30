@@ -395,13 +395,19 @@ class IOSSFP:
         self.s.send(datahandler.format_socket_data(tasktypes.TASK_USLEEP, microseconds))
         return self._recv_response()
 
-    def play_script(self, script_absolute_path):
-        """Play a script
+    def play_script(self, script_absolute_path, *, skip_settings=False):
+        """Play a script (set skip_settings=True to bypass pre-run ui.json/index.html settings UI).
 
         :param script_absolute_path: the absolute path of the script
+        :param skip_settings: skip pre-run settings sheet when True
         :return: Result tuple: (success?, error_message/return value)
         """
-        self.s.send(datahandler.format_socket_data(tasktypes.TASK_PLAY_SCRIPT, script_absolute_path))
+        if not isinstance(skip_settings, bool):
+            raise ValueError("skip_settings must be a bool")
+        arg = script_absolute_path
+        if skip_settings:
+            arg = "{};;skipSettings=1".format(script_absolute_path)
+        self.s.send(datahandler.format_socket_data(tasktypes.TASK_PLAY_SCRIPT, arg))
         return self._recv_response()
 
     def force_stop_script_play(self):
@@ -880,20 +886,41 @@ class IOSSFP:
         return self._device_control("safe_reboot", mode=norm)
 
     def trim_worker_memory(self, *, clear_current_frame=False, clear_templates=True,
-                           release_ocr=False, max_memory_mb=None):
-        """Release cached frames/templates/ncnn pools inside iossfp-ocr-worker and optionally tune its memory cap."""
-        if not isinstance(clear_current_frame, bool) or not isinstance(clear_templates, bool) or not isinstance(release_ocr, bool):
+                           release_ocr=False, clear_ocr_cache=True, max_memory_mb=None):
+        """Release cached frames/templates/OCR cache/ncnn pools inside iossfp-ocr-worker and optionally tune its memory cap."""
+        if (not isinstance(clear_current_frame, bool) or not isinstance(clear_templates, bool)
+                or not isinstance(release_ocr, bool) or not isinstance(clear_ocr_cache, bool)):
             raise ValueError("trim_worker_memory flags must be bool")
         params = {
             "clearCurrentFrame": clear_current_frame,
             "clearTemplates": clear_templates,
             "releaseOcr": release_ocr,
+            "clearOcrCache": clear_ocr_cache,
         }
         if max_memory_mb is not None:
             if isinstance(max_memory_mb, bool) or not isinstance(max_memory_mb, int) or not 128 <= max_memory_mb <= 1024:
                 raise ValueError("max_memory_mb must be an integer in 128..1024")
             params["maxMemoryMb"] = max_memory_mb
         return self._device_control("trim_worker_memory", **params)
+
+    def set_worker_config(self, *, ocr_threads=None, nice=None, max_memory_mb=None):
+        """Tune iossfp-ocr-worker runtime scheduling (ocrThreads 1..4, nice 0..19, maxMemoryMb 128..1024)."""
+        params = {}
+        if ocr_threads is not None:
+            if isinstance(ocr_threads, bool) or not isinstance(ocr_threads, int) or not 1 <= ocr_threads <= 4:
+                raise ValueError("ocr_threads must be an integer in 1..4")
+            params["ocrThreads"] = ocr_threads
+        if nice is not None:
+            if isinstance(nice, bool) or not isinstance(nice, int) or not 0 <= nice <= 19:
+                raise ValueError("nice must be an integer in 0..19")
+            params["nice"] = nice
+        if max_memory_mb is not None:
+            if isinstance(max_memory_mb, bool) or not isinstance(max_memory_mb, int) or not 128 <= max_memory_mb <= 1024:
+                raise ValueError("max_memory_mb must be an integer in 128..1024")
+            params["maxMemoryMb"] = max_memory_mb
+        if not params:
+            raise ValueError("specify at least one of ocr_threads, nice, or max_memory_mb")
+        return self._device_control("set_worker_config", **params)
 
     def get_worker_stats(self):
         """Return live pid, memory footprint, cap, and cached frame IDs of iossfp-ocr-worker."""
@@ -1097,7 +1124,16 @@ class IOSSFP:
 
     def paddle_ocr(self, region=(0, 0, 0, 0), *, min_confidence=0.3, screenshot=None,
                    frame_id=None, capture_slot=None, orientation_mode=None,
-                   max_line_width=None, skip_oversized_lines=False, timeout=35):
+                   max_line_width=None, skip_oversized_lines=False,
+                   rec_only=False, rec_trim_mode=None, rec_bright_thresh=None,
+                   rec_trim_pad=None, rec_min_fg_ratio=None,
+                   rec_fallback_to_det=False, rec_fallback_confidence=None,
+                   min_rec_width=None, max_det_side=None, max_det_upscale=None,
+                   skip_if_blank=False, blank_std_thresh=None,
+                   binary_cache_group=None, binary_cache_thresh=None,
+                   binary_cache_max_hamming_ratio=None, binary_cache_min_confidence=None,
+                   binary_cache_capacity=None, binary_cache_ttl_ms=None,
+                   timeout=35):
         """Run on-device PaddleOCR over TCP 6000 (task 49) and return full result dict."""
         if not isinstance(region, (list, tuple)) or len(region) != 4:
             raise ValueError("PaddleOCR region must be a 4-item sequence (x, y, width, height)")
@@ -1133,6 +1169,78 @@ class IOSSFP:
             if not isinstance(skip_oversized_lines, bool):
                 raise ValueError("PaddleOCR skip_oversized_lines must be a bool")
             payload["skipOversizedLines"] = True
+        if rec_only:
+            if not isinstance(rec_only, bool):
+                raise ValueError("PaddleOCR rec_only must be a bool")
+            payload["recOnly"] = True
+        if rec_trim_mode is not None:
+            if rec_trim_mode not in ("bright_binary", "adaptive_binary", "none"):
+                raise ValueError("PaddleOCR rec_trim_mode must be 'bright_binary', 'adaptive_binary', or 'none'")
+            payload["recTrimMode"] = rec_trim_mode
+        if rec_bright_thresh is not None:
+            if isinstance(rec_bright_thresh, bool) or not isinstance(rec_bright_thresh, int) or not 0 <= rec_bright_thresh <= 255:
+                raise ValueError("PaddleOCR rec_bright_thresh must be an integer in 0..255")
+            payload["recBrightThresh"] = rec_bright_thresh
+        if rec_trim_pad is not None:
+            if isinstance(rec_trim_pad, bool) or not isinstance(rec_trim_pad, int) or not 0 <= rec_trim_pad <= 32:
+                raise ValueError("PaddleOCR rec_trim_pad must be an integer in 0..32")
+            payload["recTrimPad"] = rec_trim_pad
+        if rec_min_fg_ratio is not None:
+            if isinstance(rec_min_fg_ratio, bool) or not isinstance(rec_min_fg_ratio, (int, float)) or not 0.0 <= rec_min_fg_ratio <= 1.0:
+                raise ValueError("PaddleOCR rec_min_fg_ratio must be in 0..1")
+            payload["recMinFgRatio"] = float(rec_min_fg_ratio)
+        if rec_fallback_to_det:
+            if not isinstance(rec_fallback_to_det, bool):
+                raise ValueError("PaddleOCR rec_fallback_to_det must be a bool")
+            payload["recFallbackToDet"] = True
+        if rec_fallback_confidence is not None:
+            if isinstance(rec_fallback_confidence, bool) or not isinstance(rec_fallback_confidence, (int, float)) or not 0.0 <= rec_fallback_confidence <= 1.0:
+                raise ValueError("PaddleOCR rec_fallback_confidence must be in 0..1")
+            payload["recFallbackConfidence"] = float(rec_fallback_confidence)
+        if min_rec_width is not None:
+            if isinstance(min_rec_width, bool) or not isinstance(min_rec_width, int) or not 96 <= min_rec_width <= 320:
+                raise ValueError("PaddleOCR min_rec_width must be an integer in 96..320")
+            payload["minRecWidth"] = min_rec_width
+        if max_det_side is not None:
+            if isinstance(max_det_side, bool) or not isinstance(max_det_side, int) or not 128 <= max_det_side <= 960:
+                raise ValueError("PaddleOCR max_det_side must be an integer in 128..960")
+            payload["maxDetSide"] = max_det_side
+        if max_det_upscale is not None:
+            if isinstance(max_det_upscale, bool) or not isinstance(max_det_upscale, (int, float)) or not math.isfinite(max_det_upscale) or max_det_upscale < 0:
+                raise ValueError("PaddleOCR max_det_upscale must be a non-negative finite number")
+            payload["maxDetUpscale"] = float(max_det_upscale)
+        if skip_if_blank:
+            if not isinstance(skip_if_blank, bool):
+                raise ValueError("PaddleOCR skip_if_blank must be a bool")
+            payload["skipIfBlank"] = True
+        if blank_std_thresh is not None:
+            if isinstance(blank_std_thresh, bool) or not isinstance(blank_std_thresh, (int, float)) or not math.isfinite(blank_std_thresh) or blank_std_thresh < 0:
+                raise ValueError("PaddleOCR blank_std_thresh must be a non-negative finite number")
+            payload["blankStdThresh"] = float(blank_std_thresh)
+        if binary_cache_group is not None:
+            if not isinstance(binary_cache_group, str) or not binary_cache_group.strip():
+                raise ValueError("PaddleOCR binary_cache_group must be a non-empty string")
+            payload["binaryCacheGroup"] = binary_cache_group.strip()
+        if binary_cache_thresh is not None:
+            if isinstance(binary_cache_thresh, bool) or not isinstance(binary_cache_thresh, int) or not 0 <= binary_cache_thresh <= 255:
+                raise ValueError("PaddleOCR binary_cache_thresh must be an integer in 0..255")
+            payload["binaryCacheThresh"] = binary_cache_thresh
+        if binary_cache_max_hamming_ratio is not None:
+            if isinstance(binary_cache_max_hamming_ratio, bool) or not isinstance(binary_cache_max_hamming_ratio, (int, float)) or not 0.0 <= binary_cache_max_hamming_ratio <= 0.15:
+                raise ValueError("PaddleOCR binary_cache_max_hamming_ratio must be in 0..0.15")
+            payload["binaryCacheMaxHammingRatio"] = float(binary_cache_max_hamming_ratio)
+        if binary_cache_min_confidence is not None:
+            if isinstance(binary_cache_min_confidence, bool) or not isinstance(binary_cache_min_confidence, (int, float)) or not 0.0 <= binary_cache_min_confidence <= 1.0:
+                raise ValueError("PaddleOCR binary_cache_min_confidence must be in 0..1")
+            payload["binaryCacheMinConfidence"] = float(binary_cache_min_confidence)
+        if binary_cache_capacity is not None:
+            if isinstance(binary_cache_capacity, bool) or not isinstance(binary_cache_capacity, int) or not 8 <= binary_cache_capacity <= 256:
+                raise ValueError("PaddleOCR binary_cache_capacity must be an integer in 8..256")
+            payload["binaryCacheCapacity"] = binary_cache_capacity
+        if binary_cache_ttl_ms is not None:
+            if isinstance(binary_cache_ttl_ms, bool) or not isinstance(binary_cache_ttl_ms, int) or binary_cache_ttl_ms < 0:
+                raise ValueError("PaddleOCR binary_cache_ttl_ms must be a non-negative integer")
+            payload["binaryCacheTtlMs"] = binary_cache_ttl_ms
         started = time.perf_counter()
         try:
             with self._ax_deadline(timeout, operation="paddle ocr"):
@@ -1232,13 +1340,17 @@ class IOSSFP:
         )
 
     def region_diff(self, region=None, *, compare_frame_id=None, pixel_threshold=12,
-                    stable_threshold=0.01, frame_id=None, capture_slot=None,
+                    stable_threshold=0.01, binary_thresh=None, frame_id=None, capture_slot=None,
                     orientation_mode="auto", timeout=10):
         """Compare pixel change ratio in region against previous frame or compare_frame_id (task 53)."""
         extra = {
             "pixelThreshold": int(pixel_threshold),
             "stableThreshold": float(stable_threshold),
         }
+        if binary_thresh is not None:
+            if isinstance(binary_thresh, bool) or not isinstance(binary_thresh, int) or not 0 <= binary_thresh <= 255:
+                raise ValueError("binary_thresh must be an integer in 0..255")
+            extra["binaryThresh"] = binary_thresh
         if compare_frame_id is not None:
             if isinstance(compare_frame_id, bool) or not isinstance(compare_frame_id, int) or compare_frame_id <= 0:
                 raise ValueError("compare_frame_id must be a positive integer")
@@ -1252,6 +1364,43 @@ class IOSSFP:
             timeout=timeout,
             **extra,
         )
+
+    def wait_region_change(self, region=None, *, interval_ms=300, timeout_ms=12000,
+                           pixel_threshold=24, changed_ratio_threshold=0.03,
+                           binary_thresh=None, orientation_mode="auto", timeout=None):
+        """Block on-device until region changes beyond threshold or timeout_ms expires (zero Python polling)."""
+        if isinstance(interval_ms, bool) or not isinstance(interval_ms, (int, float)) or not 50 <= interval_ms <= 5000:
+            raise ValueError("interval_ms must be in 50..5000")
+        if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, (int, float)) or not 100 <= timeout_ms <= 60000:
+            raise ValueError("timeout_ms must be in 100..60000")
+        if isinstance(pixel_threshold, bool) or not isinstance(pixel_threshold, int) or not 1 <= pixel_threshold <= 255:
+            raise ValueError("pixel_threshold must be an integer in 1..255")
+        if isinstance(changed_ratio_threshold, bool) or not isinstance(changed_ratio_threshold, (int, float)) or not 0.0 <= changed_ratio_threshold <= 1.0:
+            raise ValueError("changed_ratio_threshold must be in 0..1")
+        if orientation_mode not in ("auto", "portrait_fast", "raw"):
+            raise ValueError("orientation_mode must be 'auto', 'portrait_fast', or 'raw'")
+        payload = {
+            "mode": "wait_region_change",
+            "intervalMs": float(interval_ms),
+            "timeoutMs": float(timeout_ms),
+            "pixelThreshold": int(pixel_threshold),
+            "changedRatioThreshold": float(changed_ratio_threshold),
+            "orientationMode": orientation_mode,
+        }
+        if region is not None:
+            if not isinstance(region, (list, tuple)) or len(region) != 4:
+                raise ValueError("region must be a 4-item sequence (x, y, width, height)")
+            payload["region"] = list(region)
+        if binary_thresh is not None:
+            if isinstance(binary_thresh, bool) or not isinstance(binary_thresh, int) or not 0 <= binary_thresh <= 255:
+                raise ValueError("binary_thresh must be an integer in 0..255")
+            payload["binaryThresh"] = binary_thresh
+        deadline = float(timeout) if timeout is not None else (float(timeout_ms) / 1000.0 + 10.0)
+        with self._ax_deadline(deadline, operation="wait region change"):
+            result = self._json_query(tasktypes.TASK_COLOR_ANALYZE, payload)
+        if not isinstance(result, dict):
+            raise RuntimeError("wait_region_change returned invalid response")
+        return result
 
     def perform_gesture(self, action, *, orientation="auto", finger_index=1, jitter_px=0, timeout=20, **params):
         """Dispatch an atomic C-side HID gesture (tap, long_press, drag, swipe) via task 54."""
@@ -1307,11 +1456,27 @@ class IOSSFP:
             orientation=orientation, finger_index=finger_index, jitter_px=jitter_px, timeout=timeout,
         )
 
-    def perform_drag(self, x1, y1, x2, y2, *, hold_before_ms=120, duration_ms=420, hold_after_ms=100,
+    @staticmethod
+    def _validate_waypoints(waypoints):
+        if not isinstance(waypoints, (list, tuple)) or not 2 <= len(waypoints) <= 8:
+            raise ValueError("waypoints must be a sequence of 2..8 [x, y] points")
+        out = []
+        for pt in waypoints:
+            if not isinstance(pt, (list, tuple)) or len(pt) != 2:
+                raise ValueError("each waypoint must be a 2-item [x, y] pair")
+            px, py = pt
+            if (isinstance(px, bool) or isinstance(py, bool)
+                    or not isinstance(px, (int, float)) or not isinstance(py, (int, float))
+                    or not math.isfinite(px) or not math.isfinite(py)):
+                raise ValueError("waypoint coordinates must be finite numbers")
+            out.append([px, py])
+        return out
+
+    def perform_drag(self, x1=None, y1=None, x2=None, y2=None, *, waypoints=None,
+                     hold_before_ms=120, duration_ms=420, hold_after_ms=100,
                      steps=12, curve="linear", orientation="auto", finger_index=1, jitter_px=0, timeout=20):
-        """Atomic C-side drag with holdBefore/duration/holdAfter and automatic orientation mapping (task 54)."""
-        for name, val in (("x1", x1), ("y1", y1), ("x2", x2), ("y2", y2),
-                          ("hold_before_ms", hold_before_ms), ("duration_ms", duration_ms), ("hold_after_ms", hold_after_ms)):
+        """Atomic C-side drag (2-point or 2..8 multi-segment waypoints) with automatic orientation mapping (task 54)."""
+        for name, val in (("hold_before_ms", hold_before_ms), ("duration_ms", duration_ms), ("hold_after_ms", hold_after_ms)):
             if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
                 raise ValueError("{} must be a finite number".format(name))
         if isinstance(steps, bool) or not isinstance(steps, int) or not 2 <= steps <= 60:
@@ -1320,18 +1485,26 @@ class IOSSFP:
             raise ValueError("curve must be 'linear' or 'ease_out'")
         if hold_before_ms < 0 or duration_ms < 1 or hold_after_ms < 0 or (hold_before_ms + duration_ms + hold_after_ms) > 15000:
             raise ValueError("total drag duration must be <= 15000 ms")
+        extra = {}
+        if waypoints is not None:
+            extra["waypoints"] = self._validate_waypoints(waypoints)
+        else:
+            for name, val in (("x1", x1), ("y1", y1), ("x2", x2), ("y2", y2)):
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                    raise ValueError("{} must be a finite number".format(name))
+            extra.update({"x1": x1, "y1": y1, "x2": x2, "y2": y2})
         return self.perform_gesture(
             "drag",
-            x1=x1, y1=y1, x2=x2, y2=y2,
             holdBeforeMs=hold_before_ms, durationMs=duration_ms, holdAfterMs=hold_after_ms,
             steps=steps, curve=curve, orientation=orientation, finger_index=finger_index, jitter_px=jitter_px, timeout=timeout,
+            **extra,
         )
 
-    def perform_swipe(self, x1, y1, x2, y2, *, duration_ms=250, steps=12, curve="ease_out",
+    def perform_swipe(self, x1=None, y1=None, x2=None, y2=None, *, waypoints=None,
+                      duration_ms=250, steps=12, curve="ease_out",
                       hold_before_ms=0, hold_after_ms=0, orientation="auto", finger_index=1, jitter_px=0, timeout=20):
-        """Atomic C-side swipe gesture with optional ease_out curve and orientation mapping (task 54)."""
-        for name, val in (("x1", x1), ("y1", y1), ("x2", x2), ("y2", y2),
-                          ("hold_before_ms", hold_before_ms), ("duration_ms", duration_ms), ("hold_after_ms", hold_after_ms)):
+        """Atomic C-side swipe gesture (2-point or 2..8 waypoints) with optional ease_out curve (task 54)."""
+        for name, val in (("hold_before_ms", hold_before_ms), ("duration_ms", duration_ms), ("hold_after_ms", hold_after_ms)):
             if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
                 raise ValueError("{} must be a finite number".format(name))
         if isinstance(steps, bool) or not isinstance(steps, int) or not 2 <= steps <= 60:
@@ -1340,11 +1513,19 @@ class IOSSFP:
             raise ValueError("curve must be 'linear' or 'ease_out'")
         if hold_before_ms < 0 or duration_ms < 1 or hold_after_ms < 0 or (hold_before_ms + duration_ms + hold_after_ms) > 15000:
             raise ValueError("total swipe duration must be <= 15000 ms")
+        extra = {}
+        if waypoints is not None:
+            extra["waypoints"] = self._validate_waypoints(waypoints)
+        else:
+            for name, val in (("x1", x1), ("y1", y1), ("x2", x2), ("y2", y2)):
+                if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+                    raise ValueError("{} must be a finite number".format(name))
+            extra.update({"x1": x1, "y1": y1, "x2": x2, "y2": y2})
         return self.perform_gesture(
             "swipe",
-            x1=x1, y1=y1, x2=x2, y2=y2,
             holdBeforeMs=hold_before_ms, durationMs=duration_ms, holdAfterMs=hold_after_ms,
             steps=steps, curve=curve, orientation=orientation, finger_index=finger_index, jitter_px=jitter_px, timeout=timeout,
+            **extra,
         )
 
     def ocr(self, region, custom_words=[], minimum_height="", recognition_level=0, languages=[], auto_correct=0, debug_image_path="",
@@ -1602,12 +1783,17 @@ class IOSSFP:
 
     def match_templates(self, templates=None, *, masks=None, region=None, threshold=0.85,
                         max_results=30, min_scale=1, max_scale=1, steps=1, gray=False,
+                        preprocess=None, binary_thresh=None,
                         frame_id=None, capture_slot=None, engine=None, items=None,
                         orientation_mode=None, lazy_convert=None, include_frame_diff=None,
                         diff_region=None, timeout=25):
         """Match images on-device; mask PNG alpha 255 participates and 0 is skipped."""
         if not isinstance(gray, bool):
             raise ValueError("gray must be a boolean")
+        if preprocess is not None and preprocess not in ("none", "binary_bright"):
+            raise ValueError("preprocess must be 'none' or 'binary_bright'")
+        if binary_thresh is not None and (isinstance(binary_thresh, bool) or not isinstance(binary_thresh, int) or not 0 <= binary_thresh <= 255):
+            raise ValueError("binary_thresh must be an integer in 0..255")
         if frame_id is not None and (isinstance(frame_id, bool) or not isinstance(frame_id, int) or frame_id <= 0):
             raise ValueError("frame_id must be a positive integer")
         if capture_slot is not None and capture_slot not in ("cur", "prev"):
@@ -1644,6 +1830,9 @@ class IOSSFP:
                     ("max_scale", "maxScale"),
                     ("maxScale", "maxScale"),
                     ("steps", "steps"),
+                    ("preprocess", "preprocess"),
+                    ("binary_thresh", "binaryThresh"),
+                    ("binaryThresh", "binaryThresh"),
                 ):
                     if py_key in entry and entry[py_key] is not None:
                         item_obj[wire_key] = entry[py_key]
@@ -1669,6 +1858,10 @@ class IOSSFP:
             payload["region"] = list(region)
         if gray:
             payload["gray"] = True
+        if preprocess is not None:
+            payload["preprocess"] = preprocess
+        if binary_thresh is not None:
+            payload["binaryThresh"] = binary_thresh
         if frame_id is not None:
             payload["frameId"] = frame_id
         if capture_slot is not None:

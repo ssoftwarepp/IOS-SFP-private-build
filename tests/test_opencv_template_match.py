@@ -121,7 +121,7 @@ class OpenCVTemplateMatchTests(unittest.TestCase):
         self.assertIn("FRAME_EXPIRED", self.cv_src + frame_store_src)
         self.assertIn("cv::INTER_AREA", self.cv_src)
         self.assertIn("!tpl.has_alpha &&", self.cv_src)
-        self.assertIn("if (!entry.has_alpha && tw >= 24 && th >= 24)", self.cv_src)
+        self.assertIn("if (!entry.has_alpha && !entry.binary_bright && tw >= 24 && th >= 24)", self.cv_src)
         self.assertIn("cv::matchTemplate(*srcPtr, pat, res, cv::TM_CCOEFF_NORMED, tpl.mask_1x);", self.cv_src)
         self.assertIn("passGrayMeanGuard", self.cv_src)
         self.assertIn("resizeWithAlphaMask", self.cv_src)

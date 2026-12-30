@@ -744,9 +744,22 @@ static NSString *ZXPythonModulePath(void)
     {
         scriptStopRequested = 1;
         pid_t processGroup = pythonProcessGroup;
-        if (processGroup > 0 && kill(-processGroup, SIGKILL) != 0 && errno != ESRCH) {
-            NSLog(@"com.iossfp.springboard: failed to stop Python process group %d: errno %d",
-                  processGroup, errno);
+        if (processGroup > 0) {
+            // Graceful SIGTERM first so managed Python scripts can run finally blocks
+            // (e.g. exit blackout mode, flush logs, report stop), then SIGKILL after 500ms.
+            if (kill(-processGroup, SIGTERM) == 0) {
+                for (int i = 0; i < 20; ++i) {
+                    usleep(25 * 1000);
+                    if (kill(-processGroup, 0) != 0 && errno == ESRCH) {
+                        processGroup = 0;
+                        break;
+                    }
+                }
+            }
+            if (processGroup > 0 && kill(-processGroup, SIGKILL) != 0 && errno != ESRCH) {
+                NSLog(@"com.iossfp.springboard: failed to stop Python process group %d: errno %d",
+                      processGroup, errno);
+            }
         }
         [self clear];
     }

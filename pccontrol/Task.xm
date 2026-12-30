@@ -41,32 +41,10 @@ static NSData *zxCaptureScreenPNGData(NSString **error) {
             if (error) *error = @"Unable to capture screenshot";
             return nil;
         }
-        UIImageOrientation imageOrientation = UIImageOrientationUp;
         int screenOrientation = [Screen getScreenOrientation];
-        if (screenOrientation == 4) {
-            imageOrientation = UIImageOrientationRight;
-        } else if (screenOrientation == 3) {
-            imageOrientation = UIImageOrientationLeft;
-        } else if (screenOrientation == 2) {
-            imageOrientation = UIImageOrientationDown;
-        }
-        UIImage *image = [UIImage imageWithCGImage:screenshot
-                                             scale:[Screen getScale]
-                                       orientation:imageOrientation];
-        if (image && imageOrientation != UIImageOrientationUp) {
-            CGFloat scale = [Screen getScale];
-            CGSize orientedSize = CGSizeMake(CGImageGetWidth(screenshot) / scale,
-                                             CGImageGetHeight(screenshot) / scale);
-            if (imageOrientation == UIImageOrientationLeft ||
-                imageOrientation == UIImageOrientationRight) {
-                orientedSize = CGSizeMake(orientedSize.height, orientedSize.width);
-            }
-            UIGraphicsBeginImageContextWithOptions(orientedSize, YES, scale);
-            [image drawInRect:CGRectMake(0, 0, orientedSize.width, orientedSize.height)];
-            UIImage *orientedImage = UIGraphicsGetImageFromCurrentImageContext();
-            UIGraphicsEndImageContext();
-            image = orientedImage;
-        }
+        CGImageRef oriented = [Screen createOrientedCGImageFromCGImage:screenshot orientation:screenOrientation];
+        UIImage *image = oriented ? [UIImage imageWithCGImage:oriented scale:[Screen getScale] orientation:UIImageOrientationUp] : nil;
+        if (oriented) CGImageRelease(oriented);
         NSData *pngData = image ? UIImagePNGRepresentation(image) : nil;
         if (!pngData || [pngData length] == 0) {
             if (error) *error = @"Unable to encode screenshot as PNG";
@@ -865,50 +843,25 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                     return;
                 }
 
-                UIImageOrientation imageOrientation = UIImageOrientationUp;
                 int screenOrientation = [Screen getScreenOrientation];
-                if (screenOrientation == 4) {
-                    imageOrientation = UIImageOrientationRight;
-                } else if (screenOrientation == 3) {
-                    imageOrientation = UIImageOrientationLeft;
-                } else if (screenOrientation == 2) {
-                    imageOrientation = UIImageOrientationDown;
+                CGImageRef orientedCG = [Screen createOrientedCGImageFromCGImage:screenshot orientation:screenOrientation];
+                if (!orientedCG) {
+                    notifyClient((UInt8 *)"-1;;Unable to orient screenshot\r\n", writeStreamRef);
+                    return;
                 }
-
-                UIImage *image = [UIImage imageWithCGImage:screenshot
-                                                     scale:[Screen getScale]
-                                               orientation:imageOrientation];
-                if (image && imageOrientation != UIImageOrientationUp) {
-                    CGFloat scale = [Screen getScale];
-                    CGSize orientedSize = CGSizeMake(CGImageGetWidth(screenshot) / scale,
-                                                     CGImageGetHeight(screenshot) / scale);
-                    if (imageOrientation == UIImageOrientationLeft ||
-                        imageOrientation == UIImageOrientationRight) {
-                        orientedSize = CGSizeMake(orientedSize.height, orientedSize.width);
-                    }
-
-                    UIGraphicsBeginImageContextWithOptions(orientedSize, YES, scale);
-                    [image drawInRect:CGRectMake(0, 0, orientedSize.width, orientedSize.height)];
-                    UIImage *orientedImage = UIGraphicsGetImageFromCurrentImageContext();
-                    UIGraphicsEndImageContext();
-                    image = orientedImage;
-                }
-
+                UIImage *image = nil;
                 if (hasRegion) {
-                    CGImageRef orientedCG = image.CGImage;
-                    if (!orientedCG) {
-                        notifyClient((UInt8 *)"-1;;Unable to crop screenshot\r\n", writeStreamRef);
-                        return;
-                    }
                     size_t imgW = CGImageGetWidth(orientedCG);
                     size_t imgH = CGImageGetHeight(orientedCG);
                     if ((size_t)rx >= imgW || (size_t)ry >= imgH ||
                         (size_t)rx + (size_t)rw > imgW || (size_t)ry + (size_t)rh > imgH) {
+                        CGImageRelease(orientedCG);
                         notifyClient((UInt8 *)"-1;;Screenshot region outside screen bounds\r\n", writeStreamRef);
                         return;
                     }
                     CGRect cropRect = CGRectMake((CGFloat)rx, (CGFloat)ry, (CGFloat)rw, (CGFloat)rh);
                     croppedCG = CGImageCreateWithImageInRect(orientedCG, cropRect);
+                    CGImageRelease(orientedCG);
                     if (!croppedCG) {
                         notifyClient((UInt8 *)"-1;;Unable to crop screenshot\r\n", writeStreamRef);
                         return;
@@ -916,6 +869,11 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                     image = [UIImage imageWithCGImage:croppedCG
                                                 scale:[Screen getScale]
                                           orientation:UIImageOrientationUp];
+                } else {
+                    image = [UIImage imageWithCGImage:orientedCG
+                                                scale:[Screen getScale]
+                                          orientation:UIImageOrientationUp];
+                    CGImageRelease(orientedCG);
                 }
 
                 NSData *encodedData = nil;
@@ -1150,7 +1108,11 @@ void processTask(UInt8 *buff, CFWriteStreamRef writeStreamRef)
                 request = (NSDictionary *)parsed;
             }
             NSError *workerError = nil;
-            NSData *jsonData = zxSharedFrameWorkerQuery(request, @"color_analyze", 15.0, &workerError);
+            NSString *reqMode = [request[@"mode"] isKindOfClass:[NSString class]] ? request[@"mode"] : @"";
+            NSString *reqAction = [request[@"action"] isKindOfClass:[NSString class]] ? request[@"action"] : @"";
+            NSData *jsonData = ([reqMode isEqualToString:@"wait_region_change"] || [reqAction isEqualToString:@"wait_region_change"])
+                ? zxWaitRegionChange(request, &workerError)
+                : zxSharedFrameWorkerQuery(request, @"color_analyze", 15.0, &workerError);
             if (!jsonData) {
                 NSString *detail = [workerError.localizedDescription ?: @"Color analyze failed" stringByReplacingOccurrencesOfString:@"\r" withString:@" "];
                 detail = [detail stringByReplacingOccurrencesOfString:@"\n" withString:@" "];

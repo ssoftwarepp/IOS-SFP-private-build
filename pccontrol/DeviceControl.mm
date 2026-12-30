@@ -1,6 +1,7 @@
 #import "DeviceControl.h"
 #import "Common.h"
 #import "PaddleOCRBridge.h"
+#import "Play.h"
 #import "Process.h"
 #import "Runner.h"
 #import <UIKit/UIKit.h>
@@ -1884,7 +1885,7 @@ NSDictionary *zxHandleDeviceControlRequest(NSDictionary *request) {
 
     if ([action isEqualToString:@"trim_worker_memory"]) {
         NSMutableDictionary *payload = [@{@"action": @"trim_memory"} mutableCopy];
-        for (NSString *key in @[@"clearCurrentFrame", @"clearTemplates", @"releaseOcr", @"maxMemoryMb"]) {
+        for (NSString *key in @[@"clearCurrentFrame", @"clearTemplates", @"releaseOcr", @"clearOcrCache", @"maxMemoryMb"]) {
             if (request[key] && request[key] != [NSNull null]) {
                 payload[key] = request[key];
             }
@@ -1895,6 +1896,38 @@ NSDictionary *zxHandleDeviceControlRequest(NSDictionary *request) {
             return @{@"ok": @NO, @"error": err ?: @"trim_worker_memory failed"};
         }
         return res;
+    }
+
+    if ([action isEqualToString:@"set_worker_config"]) {
+        NSMutableDictionary *payload = [@{@"action": @"worker_config"} mutableCopy];
+        for (NSString *key in @[@"ocrThreads", @"nice", @"maxMemoryMb"]) {
+            if (request[key] && request[key] != [NSNull null]) {
+                payload[key] = request[key];
+            }
+        }
+        NSString *err = nil;
+        NSDictionary *res = [[ZXPaddleOCRBridge sharedBridge] sendWorkerJSON:payload timeout:10.0 error:&err];
+        if (!res) {
+            return @{@"ok": @NO, @"error": err ?: @"set_worker_config failed"};
+        }
+        return res;
+    }
+
+    if ([action isEqualToString:@"play_script"]) {
+        NSString *path = [request[@"path"] isKindOfClass:[NSString class]] ? request[@"path"] : @"";
+        if (path.length == 0) {
+            return @{@"ok": @NO, @"error": @"path is required"};
+        }
+        int repeat = [request[@"repeat"] isKindOfClass:[NSNumber class]] ? [request[@"repeat"] intValue] : 0;
+        float speed = [request[@"speed"] isKindOfClass:[NSNumber class]] ? [request[@"speed"] floatValue] : 1.0f;
+        float interval = [request[@"interval"] isKindOfClass:[NSNumber class]] ? [request[@"interval"] floatValue] : 0.0f;
+        BOOL skipSettings = [request[@"skipSettings"] isKindOfClass:[NSNumber class]] && [request[@"skipSettings"] boolValue];
+        NSError *playErr = nil;
+        int rc = playScriptWithOptions((UInt8 *)path.UTF8String, repeat, speed, interval, skipSettings, &playErr);
+        if (rc != 0 || playErr) {
+            return @{@"ok": @NO, @"error": playErr.localizedDescription ?: @"play_script failed"};
+        }
+        return @{@"ok": @YES, @"path": path, @"skipSettings": @(skipSettings)};
     }
 
     if ([action isEqualToString:@"get_worker_stats"]) {

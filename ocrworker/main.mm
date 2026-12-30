@@ -5,7 +5,10 @@
 #import <Foundation/Foundation.h>
 #include <arpa/inet.h>
 #include <poll.h>
+#include <pthread.h>
+#include <pthread/qos.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <signal.h>
@@ -22,8 +25,11 @@ static constexpr int kShmInheritedFD = 3;
 static constexpr size_t kShmSlotCount = 2;
 static constexpr size_t kShmSlotBytes = 16ULL * 1024ULL * 1024ULL;
 static constexpr size_t kShmTotalBytes = kShmSlotCount * kShmSlotBytes;
+static constexpr int kIdlePoolTrimMs = 3000;
 
 static std::atomic<uint64_t> gMaxMemoryBytes{512ULL * 1024ULL * 1024ULL};
+static std::atomic<int> gWorkerNice{10};
+static std::atomic<int> gConfiguredOcrThreads{0};
 
 static uint64_t defaultWorkerMemoryCapBytes(void) {
     unsigned long long physMem = [[NSProcessInfo processInfo] physicalMemory];
@@ -37,13 +43,36 @@ static uint64_t defaultWorkerMemoryCapBytes(void) {
     return defMb * 1024ULL * 1024ULL;
 }
 
-static double currentFootprintMB(void) {
+static int applyWorkerPriority(int requestedNice) {
+    int clamped = std::clamp(requestedNice, 0, 19);
+    (void)setpriority(PRIO_PROCESS, 0, clamped);
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    gWorkerNice.store(clamped);
+    return clamped;
+}
+
+static int defaultWorkerNice(void) {
+    int niceVal = 10;
+    const char *envNice = getenv("IOSSFP_WORKER_NICE");
+    if (envNice && envNice[0] != '\0') {
+        long parsed = strtol(envNice, nullptr, 10);
+        if (parsed >= 0 && parsed <= 19) niceVal = (int)parsed;
+    }
+    return niceVal;
+}
+
+static uint64_t currentFootprintBytes(void) {
     task_vm_info_data_t info{};
     mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
     if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
-        return (double)info.phys_footprint / (1024.0 * 1024.0);
+        return (uint64_t)info.phys_footprint;
     }
-    return -1.0;
+    return 0;
+}
+
+static double currentFootprintMB(void) {
+    uint64_t fp = currentFootprintBytes();
+    return fp > 0 ? ((double)fp / (1024.0 * 1024.0)) : -1.0;
 }
 
 static const uint8_t *mapInheritedShm(size_t *mappedSize) {
@@ -55,6 +84,29 @@ static const uint8_t *mapInheritedShm(size_t *mappedSize) {
     if (addr == MAP_FAILED) return nullptr;
     *mappedSize = (size_t)st.st_size;
     return (const uint8_t *)addr;
+}
+
+// Wait for input on fd with periodic idle timeout callback (used to lazily release OCR pools on idle).
+static bool waitHeaderWithIdleTrim(int fd, void (^onIdle)(void)) {
+    bool trimmed = false;
+    while (true) {
+        pollfd f{fd, POLLIN, 0};
+        int ready;
+        do { ready = poll(&f, 1, trimmed ? -1 : kIdlePoolTrimMs); } while (ready < 0 && errno == EINTR);
+        if (ready < 0 && errno == EPERM && fd < FD_SETSIZE) {
+            do {
+                fd_set descriptors; FD_ZERO(&descriptors); FD_SET(fd, &descriptors);
+                struct timeval tv{kIdlePoolTrimMs / 1000, (kIdlePoolTrimMs % 1000) * 1000};
+                ready = select(fd + 1, &descriptors, nullptr, nullptr, trimmed ? nullptr : &tv);
+            } while (ready < 0 && errno == EINTR);
+        }
+        if (ready == 0) {
+            if (!trimmed && onIdle) onIdle();
+            trimmed = true;
+            continue;
+        }
+        return ready > 0;
+    }
 }
 
 static bool transfer(int fd, void *bytes, size_t length, bool writing) {
@@ -104,7 +156,7 @@ static NSDictionary *dispatchFrameAction(NSDictionary *request,
                                                             defaultLazy:YES
                                                                   error:&frameErr];
         if (!frame) return @{@"error": frameErr ?: @"screen bitmap unavailable"};
-        if (!*engineRef) *engineRef = [[PaddleOCR alloc] initWithResourceDirectory:resources];
+        if (!*engineRef) *engineRef = [[PaddleOCR alloc] initWithResourceDirectory:resources threads:gConfiguredOcrThreads.load()];
         return [*engineRef recognize:request frame:frame];
     }
     if (!*matcherRef) *matcherRef = [[ZXTemplateMatchCV alloc] initWithFrameStore:frameStore];
@@ -117,6 +169,9 @@ int main(int argc, char **argv) {
         if (argc != 3 || strcmp(argv[1], "--resources")) return 64;
         NSString *resources = @(argv[2]);
         gMaxMemoryBytes.store(defaultWorkerMemoryCapBytes());
+        int startupNice = applyWorkerPriority(defaultWorkerNice());
+        fprintf(stderr, "[iossfp-ocr-worker] startup pid=%d nice=%d maxMb=%llu\n",
+                getpid(), startupNice, (unsigned long long)(gMaxMemoryBytes.load() / (1024ULL * 1024ULL)));
         // Bounds peak physical footprint even if an allocator/operator misbehaves.
         std::thread([] {
             while (true) {
@@ -134,6 +189,9 @@ int main(int argc, char **argv) {
         const uint8_t *shmBase = mapInheritedShm(&shmSize);
         while (true) {
             @autoreleasepool {
+                if (!waitHeaderWithIdleTrim(STDIN_FILENO, ^{
+                    if (engine) [engine trimMemory:NO clearOcrCache:NO];
+                })) break;
                 uint32_t length;
                 if (!transfer(STDIN_FILENO, &length, sizeof(length), false)) break;
                 length = ntohl(length);
@@ -200,20 +258,43 @@ int main(int argc, char **argv) {
                                                       [request[@"clearTemplates"] boolValue];
                                 BOOL releaseOcr = [request[@"releaseOcr"] isKindOfClass:NSNumber.class] &&
                                                   [request[@"releaseOcr"] boolValue];
+                                BOOL clearOcrCache = ![request[@"clearOcrCache"] isKindOfClass:NSNumber.class] ||
+                                                     [request[@"clearOcrCache"] boolValue];
                                 if ([request[@"maxMemoryMb"] isKindOfClass:NSNumber.class]) {
                                     long mb = std::clamp([request[@"maxMemoryMb"] longValue], 128L, 1024L);
                                     gMaxMemoryBytes.store((uint64_t)mb * 1024ULL * 1024ULL);
                                 }
                                 [frameStore trimMemory:clearCurrent];
                                 NSUInteger evicted = (clearTemplates && matcher) ? [matcher trimMemory] : 0;
-                                if (engine) [engine trimMemory:releaseOcr];
+                                if (engine) [engine trimMemory:releaseOcr clearOcrCache:clearOcrCache];
                                 response = @{
                                     @"ok": @YES,
                                     @"worker_pid": @(getpid()),
                                     @"evictedTemplates": @(evicted),
                                     @"footprintMb": @(currentFootprintMB()),
                                     @"maxMemoryMb": @(gMaxMemoryBytes.load() / (1024ULL * 1024ULL)),
+                                    @"ocrCacheEntries": @(engine ? [engine ocrCacheEntries] : 0),
                                     @"frames": [frameStore stats],
+                                };
+                            } else if ([action isEqualToString:@"worker_config"]) {
+                                if ([request[@"ocrThreads"] isKindOfClass:NSNumber.class]) {
+                                    int t = std::clamp([request[@"ocrThreads"] intValue], 1, 4);
+                                    gConfiguredOcrThreads.store(t);
+                                    if (engine) [engine setOcrThreads:t];
+                                }
+                                if ([request[@"nice"] isKindOfClass:NSNumber.class]) {
+                                    applyWorkerPriority([request[@"nice"] intValue]);
+                                }
+                                if ([request[@"maxMemoryMb"] isKindOfClass:NSNumber.class]) {
+                                    long mb = std::clamp([request[@"maxMemoryMb"] longValue], 128L, 1024L);
+                                    gMaxMemoryBytes.store((uint64_t)mb * 1024ULL * 1024ULL);
+                                }
+                                response = @{
+                                    @"ok": @YES,
+                                    @"worker_pid": @(getpid()),
+                                    @"ocrThreads": @(engine ? [engine ocrThreads] : gConfiguredOcrThreads.load()),
+                                    @"nice": @(gWorkerNice.load()),
+                                    @"maxMemoryMb": @(gMaxMemoryBytes.load() / (1024ULL * 1024ULL)),
                                 };
                             } else if ([action isEqualToString:@"worker_stats"]) {
                                 response = @{
@@ -222,6 +303,10 @@ int main(int argc, char **argv) {
                                     @"footprintMb": @(currentFootprintMB()),
                                     @"maxMemoryMb": @(gMaxMemoryBytes.load() / (1024ULL * 1024ULL)),
                                     @"ocrLoaded": @(engine != nil),
+                                    @"ocrThreads": @(engine ? [engine ocrThreads] : gConfiguredOcrThreads.load()),
+                                    @"nice": @(gWorkerNice.load()),
+                                    @"ocrCacheEntries": @(engine ? [engine ocrCacheEntries] : 0),
+                                    @"ocrCacheHits": @(engine ? [engine ocrCacheHits] : 0ULL),
                                     @"frames": [frameStore stats],
                                 };
                             } else if ([action isEqualToString:@"match_templates"] ||
@@ -230,7 +315,7 @@ int main(int argc, char **argv) {
                                 response = dispatchFrameAction(request, nullptr, 0, 0, NO,
                                                                resources, frameStore, &matcher, &colorAnalyzer, &engine);
                             } else {
-                                if (!engine) engine = [[PaddleOCR alloc] initWithResourceDirectory:resources];
+                                if (!engine) engine = [[PaddleOCR alloc] initWithResourceDirectory:resources threads:gConfiguredOcrThreads.load()];
                                 response = [engine recognize:request];
                             }
                         }
@@ -241,6 +326,12 @@ int main(int argc, char **argv) {
                 } catch (const std::exception &e) {
                     response = @{@"error": [NSString stringWithFormat:@"PaddleOCR: %s", e.what()]};
                     engine = nil;
+                }
+                // High-watermark pool trim: release ncnn allocator slabs if approaching Jetsam limit.
+                uint64_t fp = currentFootprintBytes();
+                uint64_t cap = gMaxMemoryBytes.load();
+                if (engine && fp > 0 && cap > 0 && fp > (cap * 3ULL) / 4ULL) {
+                    [engine trimMemory:NO clearOcrCache:NO];
                 }
                 NSData *out = [NSJSONSerialization dataWithJSONObject:response options:0 error:nil];
                 if (!out || out.length > 1024 * 1024) return 65;

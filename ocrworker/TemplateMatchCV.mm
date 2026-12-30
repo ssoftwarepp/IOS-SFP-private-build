@@ -35,8 +35,10 @@ struct CachedTemplate {
     int height = 0;
     size_t active_pixels = 0;
     bool has_alpha = false;
+    bool binary_bright = false;
+    int binary_thresh = 155;
     cv::Mat bgr_1x;        // CV_8UC3, unpremultiplied BGR
-    cv::Mat gray_1x;       // CV_8UC1, BT.601 luminance
+    cv::Mat gray_1x;       // CV_8UC1, BT.601 luminance (or binary 0/255 when binary_bright)
     cv::Mat mask_1x;       // CV_8UC1, 255 for opaque active pixels; empty if !has_alpha
     cv::Mat gray_half;     // CV_8UC1, 1/2 INTER_AREA for opaque coarse pyramid search
     cv::Scalar mean_bgr;   // mean BGR over active pixels
@@ -197,11 +199,17 @@ static void runExactWindow(const CachedFrame &frame, const CachedTemplate &tpl,
     cv::Rect rect(winX, winY, winW, winH);
     cv::Mat srcStorage;
     const cv::Mat *srcPtr = nullptr;
-    if (gray) {
+    if (gray || tpl.binary_bright) {
         if (!frame.gray_1x.empty()) {
             srcStorage = frame.gray_1x(rect);
         } else {
             srcStorage = extractGrayPatch(frame, rect);
+        }
+        if (tpl.binary_bright && !srcStorage.empty()) {
+            cv::Mat binSrc;
+            int flag = (tpl.binary_thresh == 0) ? (cv::THRESH_BINARY | cv::THRESH_OTSU) : cv::THRESH_BINARY;
+            cv::threshold(srcStorage, binSrc, tpl.binary_thresh, 255, flag);
+            srcStorage = binSrc;
         }
         srcPtr = &srcStorage;
     } else {
@@ -213,14 +221,15 @@ static void runExactWindow(const CachedFrame &frame, const CachedTemplate &tpl,
         srcPtr = &srcStorage;
     }
     if (srcPtr->empty()) return;
+    const bool effectiveGray = gray || tpl.binary_bright;
     cv::Mat res;
     bool usedMaskedCcorr = false;
     if (!tpl.has_alpha) {
-        const cv::Mat &pat = gray ? tpl.gray_1x : tpl.bgr_1x;
+        const cv::Mat &pat = effectiveGray ? tpl.gray_1x : tpl.bgr_1x;
         cv::matchTemplate(*srcPtr, pat, res, cv::TM_CCOEFF_NORMED);
     } else {
-        const cv::Mat &pat = gray ? tpl.gray_1x : tpl.bgr_1x;
-        double tplStd = gray ? tpl.gray_stddev : tpl.bgr_max_stddev;
+        const cv::Mat &pat = effectiveGray ? tpl.gray_1x : tpl.bgr_1x;
+        double tplStd = effectiveGray ? tpl.gray_stddev : tpl.bgr_max_stddev;
         if (tplStd > kMinMaskedCcoeffStddev) {
             // Zero-mean masked correlation avoids false highs on bright/white backgrounds.
             cv::matchTemplate(*srcPtr, pat, res, cv::TM_CCOEFF_NORMED, tpl.mask_1x);
@@ -239,14 +248,14 @@ static void runExactWindow(const CachedFrame &frame, const CachedTemplate &tpl,
             double score = std::min(1.0, std::max(0.0, (double)val));
             int gx = winX + c;
             int gy = winY + r;
-            if (!gray) {
+            if (!effectiveGray) {
                 if (!frame.bgr_1x.empty()) {
                     if (!passColorMeanGuard(frame.bgr_1x, gx, gy, tpl)) continue;
                 } else {
                     if (!passColorMeanGuard(*srcPtr, c, r, tpl)) continue;
                 }
             } else if (usedMaskedCcorr) {
-                if (!frame.gray_1x.empty()) {
+                if (!tpl.binary_bright && !frame.gray_1x.empty()) {
                     if (!passGrayMeanGuard(frame.gray_1x, gx, gy, tpl)) continue;
                 } else {
                     if (!passGrayMeanGuard(*srcPtr, c, r, tpl)) continue;
@@ -270,9 +279,9 @@ static void matchOneTemplate(const CachedFrame &frame, const CachedTemplate &tpl
                              int itemIndex, double scale, double threshold,
                              bool gray, int limit, std::vector<MatchHit> &hits) {
     if (tpl.active_pixels == 0 || roiW < tpl.width || roiH < tpl.height) return;
-    // Masked/transparent templates bypass unmasked coarse pyramid so alpha==0 pixels
-    // (decoded as black) never corrupt coarse scores and prune valid matches.
+    // Masked/transparent and binary_bright templates bypass unmasked coarse pyramid.
     const bool canPyramid = !tpl.has_alpha &&
+                            !tpl.binary_bright &&
                             ((int64_t)roiW * roiH > 260LL * 260LL) &&
                             tpl.width >= 24 && tpl.height >= 24 &&
                             !tpl.gray_half.empty();
@@ -284,6 +293,11 @@ static void matchOneTemplate(const CachedFrame &frame, const CachedTemplate &tpl
     cv::Mat coarseSrc;
     int cX = roiX / 2;
     int cY = roiY / 2;
+    // Materialize full-frame half pyramid lazily only when searching a large (>50% screen) non-lazy frame.
+    if (frame.gray_half.empty() && !frame.lazy &&
+        (int64_t)roiW * roiH * 2 >= (int64_t)frame.width * frame.height) {
+        zxEnsureFullGrayHalf(frame);
+    }
     if (!frame.gray_half.empty()) {
         int cRight = std::min(frame.gray_half.cols, (roiX + roiW + 1) / 2);
         int cBottom = std::min(frame.gray_half.rows, (roiY + roiH + 1) / 2);
@@ -294,7 +308,7 @@ static void matchOneTemplate(const CachedFrame &frame, const CachedTemplate &tpl
             return;
         }
         coarseSrc = frame.gray_half(cv::Rect(cX, cY, cW, cH));
-    } else if (!frame.raw_4ch.empty()) {
+    } else if (!frame.phys_raw_4ch.empty()) {
         cv::Mat roiGray = extractGrayPatch(frame, cv::Rect(roiX, roiY, roiW, roiH));
         int cW = roiW / 2;
         int cH = roiH / 2;
@@ -378,6 +392,8 @@ struct MatchItemSpec {
     double maxScale = 1.0;
     int steps = 1;
     bool gray = false;
+    bool binaryBright = false;
+    int binaryThresh = 155;
 };
 
 static NSDictionary *hitToDict(const MatchHit &h) {
@@ -422,6 +438,8 @@ static NSDictionary *hitToDict(const MatchHit &h) {
 - (const CachedTemplate *)loadTemplate:(const std::string &)path
                               maskPath:(const std::string &)maskPath
                                  scale:(double)scale
+                          binaryBright:(BOOL)binaryBright
+                          binaryThresh:(int)binaryThresh
                                  error:(NSString **)error {
     struct stat st{};
     if (stat(path.c_str(), &st) != 0) {
@@ -435,7 +453,8 @@ static NSDictionary *hitToDict(const MatchHit &h) {
         return nullptr;
     }
     long scaleMilli = llround(scale * 1000.0);
-    std::string key = path + "\n" + maskPath + "\n" + std::to_string(scaleMilli);
+    std::string key = path + "\n" + maskPath + "\n" + std::to_string(scaleMilli) +
+                      (binaryBright ? ("\nbin:" + std::to_string(binaryThresh)) : "\nraw");
 
     auto it = _templateCache.find(key);
     if (it != _templateCache.end()) {
@@ -537,6 +556,14 @@ static NSDictionary *hitToDict(const MatchHit &h) {
     }
 
     cv::cvtColor(entry.bgr_1x, entry.gray_1x, cv::COLOR_BGR2GRAY);
+    entry.binary_bright = (bool)binaryBright;
+    entry.binary_thresh = std::clamp(binaryThresh, 0, 255);
+    if (entry.binary_bright) {
+        cv::Mat binTpl;
+        int flag = (entry.binary_thresh == 0) ? (cv::THRESH_BINARY | cv::THRESH_OTSU) : cv::THRESH_BINARY;
+        cv::threshold(entry.gray_1x, binTpl, entry.binary_thresh, 255, flag);
+        entry.gray_1x = binTpl;
+    }
 
     size_t active = 0;
     size_t total = (size_t)tw * (size_t)th;
@@ -574,7 +601,7 @@ static NSDictionary *hitToDict(const MatchHit &h) {
         entry.mean_gray = cv::mean(entry.gray_1x)[0];
     }
 
-    if (!entry.has_alpha && tw >= 24 && th >= 24) {
+    if (!entry.has_alpha && !entry.binary_bright && tw >= 24 && th >= 24) {
         cv::resize(entry.gray_1x, entry.gray_half, cv::Size(std::max(1, tw / 2), std::max(1, th / 2)),
                    0, 0, cv::INTER_AREA);
     }
@@ -632,6 +659,18 @@ static NSDictionary *hitToDict(const MatchHit &h) {
         if (![grayVal isKindOfClass:NSNumber.class]) return @{@"error": @"gray must be boolean"};
         defaultGray = [grayVal boolValue];
     }
+    BOOL defaultBinaryBright = NO;
+    id preVal = request[@"preprocess"];
+    if (preVal && preVal != [NSNull null]) {
+        if (![preVal isKindOfClass:NSString.class]) return @{@"error": @"preprocess must be string"};
+        if ([(NSString *)preVal isEqualToString:@"binary_bright"]) {
+            defaultBinaryBright = YES;
+        } else if (![(NSString *)preVal isEqualToString:@"none"] && [(NSString *)preVal length] > 0) {
+            return @{@"error": @"preprocess must be none or binary_bright"};
+        }
+    }
+    int defaultBinaryThresh = [request[@"binaryThresh"] isKindOfClass:NSNumber.class]
+        ? std::clamp([request[@"binaryThresh"] intValue], 0, 255) : 155;
     if (!std::isfinite(defaultThreshold) || defaultThreshold <= 0 || defaultThreshold > 1 ||
         defaultMaxResults < 1 || defaultMaxResults > 100 ||
         defaultSteps < 1 || defaultSteps > 9 ||
@@ -695,6 +734,21 @@ static NSDictionary *hitToDict(const MatchHit &h) {
             } else {
                 spec.gray = (bool)defaultGray;
             }
+            id itemPre = dict[@"preprocess"];
+            if (itemPre && itemPre != [NSNull null]) {
+                if (![itemPre isKindOfClass:NSString.class]) return @{@"error": @"preprocess must be string"};
+                if ([(NSString *)itemPre isEqualToString:@"binary_bright"]) {
+                    spec.binaryBright = true;
+                } else if ([(NSString *)itemPre isEqualToString:@"none"] || [(NSString *)itemPre length] == 0) {
+                    spec.binaryBright = false;
+                } else {
+                    return @{@"error": @"preprocess must be none or binary_bright"};
+                }
+            } else {
+                spec.binaryBright = (bool)defaultBinaryBright;
+            }
+            spec.binaryThresh = [dict[@"binaryThresh"] isKindOfClass:NSNumber.class]
+                ? std::clamp([dict[@"binaryThresh"] intValue], 0, 255) : defaultBinaryThresh;
             if (!std::isfinite(spec.threshold) || spec.threshold <= 0 || spec.threshold > 1 ||
                 spec.maxResults < 1 || spec.maxResults > 100 ||
                 spec.steps < 1 || spec.steps > 9 ||
@@ -754,6 +808,8 @@ static NSDictionary *hitToDict(const MatchHit &h) {
             spec.maxScale = defaultMaxScale;
             spec.steps = defaultSteps;
             spec.gray = (bool)defaultGray;
+            spec.binaryBright = (bool)defaultBinaryBright;
+            spec.binaryThresh = defaultBinaryThresh;
             specs.push_back(std::move(spec));
         }
     }
@@ -772,6 +828,8 @@ static NSDictionary *hitToDict(const MatchHit &h) {
             const CachedTemplate *tpl = [self loadTemplate:spec.templatePath
                                                   maskPath:spec.maskPath
                                                      scale:factor
+                                              binaryBright:spec.binaryBright
+                                              binaryThresh:spec.binaryThresh
                                                      error:&loadError];
             if (loadError) {
                 return @{@"error": loadError};

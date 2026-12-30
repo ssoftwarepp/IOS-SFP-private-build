@@ -2,6 +2,75 @@
 #include <opencv2/imgproc.hpp>
 #include <utility>
 
+namespace {
+
+static inline int zxRotateCodeForOrientation(int orientation) {
+    if (orientation == 4) return cv::ROTATE_90_CLOCKWISE;
+    if (orientation == 3) return cv::ROTATE_90_COUNTERCLOCKWISE;
+    return cv::ROTATE_180;
+}
+
+static inline cv::Mat zxRotateMatIfNeeded(const cv::Mat &src, const ZXCachedFrame &frame) {
+    if (!frame.phys_needs_rotate || frame.orientation == 1) {
+        return src;
+    }
+    cv::Mat out;
+    cv::rotate(src, out, zxRotateCodeForOrientation(frame.orientation));
+    return out;
+}
+
+} // namespace
+
+cv::Rect zxLogicalToPhysicalRect(const ZXCachedFrame &frame, const cv::Rect &r) {
+    if (!frame.phys_needs_rotate || frame.orientation == 1) {
+        return r;
+    }
+    if (frame.orientation == 3) {
+        // Logical dst(y, x) = phys(x, physW - 1 - y)  [ROTATE_90_COUNTERCLOCKWISE]
+        return cv::Rect(frame.phys_width - (r.y + r.height), r.x, r.height, r.width);
+    }
+    if (frame.orientation == 4) {
+        // Logical dst(y, x) = phys(physH - 1 - x, y)  [ROTATE_90_CLOCKWISE]
+        return cv::Rect(r.y, frame.phys_height - (r.x + r.width), r.height, r.width);
+    }
+    // orientation == 2 [ROTATE_180]: dst(y, x) = phys(physH - 1 - y, physW - 1 - x)
+    return cv::Rect(frame.phys_width - (r.x + r.width),
+                    frame.phys_height - (r.y + r.height),
+                    r.width,
+                    r.height);
+}
+
+bool zxReadPixelRGB(const ZXCachedFrame &frame, int x, int y, int &r, int &g, int &b) {
+    if (x < 0 || y < 0 || x >= frame.width || y >= frame.height) return false;
+    if (!frame.bgr_1x.empty()) {
+        const cv::Vec3b &p = frame.bgr_1x.at<cv::Vec3b>(y, x);
+        b = p[0]; g = p[1]; r = p[2];
+        return true;
+    }
+    if (frame.phys_raw_4ch.empty()) return false;
+    int px = x, py = y;
+    if (frame.phys_needs_rotate) {
+        if (frame.orientation == 3) {
+            px = frame.phys_width - 1 - y;
+            py = x;
+        } else if (frame.orientation == 4) {
+            px = y;
+            py = frame.phys_height - 1 - x;
+        } else if (frame.orientation == 2) {
+            px = frame.phys_width - 1 - x;
+            py = frame.phys_height - 1 - y;
+        }
+    }
+    if (px < 0 || py < 0 || px >= frame.phys_width || py >= frame.phys_height) return false;
+    const cv::Vec4b &p = frame.phys_raw_4ch.at<cv::Vec4b>(py, px);
+    if (frame.raw_is_bgra) {
+        b = p[0]; g = p[1]; r = p[2];
+    } else {
+        r = p[0]; g = p[1]; b = p[2];
+    }
+    return true;
+}
+
 cv::Mat zxExtractGrayPatch(const ZXCachedFrame &frame, const cv::Rect &rect) {
     if (rect.width <= 0 || rect.height <= 0 ||
         rect.x < 0 || rect.y < 0 ||
@@ -16,11 +85,17 @@ cv::Mat zxExtractGrayPatch(const ZXCachedFrame &frame, const cv::Rect &rect) {
         cv::cvtColor(frame.bgr_1x(rect), patch, cv::COLOR_BGR2GRAY);
         return patch;
     }
-    if (!frame.raw_4ch.empty()) {
-        cv::Mat patch;
-        cv::cvtColor(frame.raw_4ch(rect), patch,
+    if (!frame.phys_raw_4ch.empty()) {
+        cv::Rect physRect = zxLogicalToPhysicalRect(frame, rect);
+        if (physRect.x < 0 || physRect.y < 0 ||
+            physRect.x + physRect.width > frame.phys_raw_4ch.cols ||
+            physRect.y + physRect.height > frame.phys_raw_4ch.rows) {
+            return cv::Mat();
+        }
+        cv::Mat grayPhys;
+        cv::cvtColor(frame.phys_raw_4ch(physRect), grayPhys,
                      frame.raw_is_bgra ? cv::COLOR_BGRA2GRAY : cv::COLOR_RGBA2GRAY);
-        return patch;
+        return zxRotateMatIfNeeded(grayPhys, frame);
     }
     return cv::Mat();
 }
@@ -34,13 +109,33 @@ cv::Mat zxExtractBgrPatch(const ZXCachedFrame &frame, const cv::Rect &rect) {
     if (!frame.bgr_1x.empty()) {
         return frame.bgr_1x(rect);
     }
-    if (!frame.raw_4ch.empty()) {
-        cv::Mat patch;
-        cv::cvtColor(frame.raw_4ch(rect), patch,
+    if (!frame.phys_raw_4ch.empty()) {
+        cv::Rect physRect = zxLogicalToPhysicalRect(frame, rect);
+        if (physRect.x < 0 || physRect.y < 0 ||
+            physRect.x + physRect.width > frame.phys_raw_4ch.cols ||
+            physRect.y + physRect.height > frame.phys_raw_4ch.rows) {
+            return cv::Mat();
+        }
+        cv::Mat bgrPhys;
+        cv::cvtColor(frame.phys_raw_4ch(physRect), bgrPhys,
                      frame.raw_is_bgra ? cv::COLOR_BGRA2BGR : cv::COLOR_RGBA2BGR);
-        return patch;
+        return zxRotateMatIfNeeded(bgrPhys, frame);
     }
     return cv::Mat();
+}
+
+void zxEnsureFullGrayHalf(const ZXCachedFrame &frame) {
+    if (!frame.gray_half.empty() || frame.phys_raw_4ch.empty()) return;
+    if (frame.gray_1x.empty()) {
+        cv::Mat grayPhys;
+        cv::cvtColor(frame.phys_raw_4ch, grayPhys,
+                     frame.raw_is_bgra ? cv::COLOR_BGRA2GRAY : cv::COLOR_RGBA2GRAY);
+        frame.gray_1x = zxRotateMatIfNeeded(grayPhys, frame);
+    }
+    if (frame.width >= 2 && frame.height >= 2 && !frame.gray_1x.empty()) {
+        cv::resize(frame.gray_1x, frame.gray_half, cv::Size(frame.width / 2, frame.height / 2),
+                   0, 0, cv::INTER_AREA);
+    }
 }
 
 @implementation ZXSharedFrameStore {
@@ -77,31 +172,20 @@ cv::Mat zxExtractBgrPatch(const ZXCachedFrame &frame, const cv::Rect &rect) {
             return nullptr;
         }
         cv::Mat rawMat((int)height, (int)width, CV_8UC4, (void *)pixels);
-        cv::Mat orientedMat;
-        if (isBGRA && frameOrientation != 1) {
-            int rotCode = (frameOrientation == 4) ? cv::ROTATE_90_CLOCKWISE :
-                          (frameOrientation == 3) ? cv::ROTATE_90_COUNTERCLOCKWISE : cv::ROTATE_180;
-            cv::rotate(rawMat, orientedMat, rotCode);
-        } else {
-            orientedMat = rawMat;
-        }
+        bool needsRotate = (isBGRA && frameOrientation != 1);
+        bool swapWH = (needsRotate && (frameOrientation == 3 || frameOrientation == 4));
         ZXCachedFrame next;
         next.frame_id = ++_nextFrameId;
-        next.width = orientedMat.cols;
-        next.height = orientedMat.rows;
+        next.phys_width = (int)width;
+        next.phys_height = (int)height;
+        next.width = swapWH ? (int)height : (int)width;
+        next.height = swapWH ? (int)width : (int)height;
         next.orientation = frameOrientation;
         next.lazy = (bool)lazyConvert;
         next.raw_is_bgra = (bool)isBGRA;
-        if (lazyConvert) {
-            next.raw_4ch = orientedMat.clone();
-        } else {
-            cv::cvtColor(orientedMat, next.bgr_1x, isBGRA ? cv::COLOR_BGRA2BGR : cv::COLOR_RGBA2BGR);
-            cv::cvtColor(next.bgr_1x, next.gray_1x, cv::COLOR_BGR2GRAY);
-            if (next.width >= 2 && next.height >= 2) {
-                cv::resize(next.gray_1x, next.gray_half, cv::Size(next.width / 2, next.height / 2),
-                           0, 0, cv::INTER_AREA);
-            }
-        }
+        next.phys_needs_rotate = needsRotate;
+        // Always copy physical buffer exactly once; defer all rotation/color conversion to ROI demand.
+        next.phys_raw_4ch = rawMat.clone();
         _prevFrame = std::move(_curFrame);
         _curFrame = std::move(next);
         return &_curFrame;

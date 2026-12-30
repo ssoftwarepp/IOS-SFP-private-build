@@ -9,6 +9,15 @@
 
 namespace {
 
+struct HsvRange {
+    double hMin = 0.0;
+    double hMax = 360.0;
+    double sMin = 0.0;
+    double sMax = 1.0;
+    double vMin = 0.0;
+    double vMax = 1.0;
+};
+
 static bool parseRgbTriplet(id obj, int outRgb[3]) {
     if (![obj isKindOfClass:NSArray.class] || [(NSArray *)obj count] != 3) return false;
     NSArray *arr = (NSArray *)obj;
@@ -19,6 +28,83 @@ static bool parseRgbTriplet(id obj, int outRgb[3]) {
         outRgb[i] = std::clamp((int)llround(v), 0, 255);
     }
     return true;
+}
+
+static bool parseHsvRanges(id obj, std::vector<HsvRange> &out, NSString **error) {
+    out.clear();
+    if (!obj || obj == [NSNull null]) return true;
+    if (![obj isKindOfClass:NSArray.class]) {
+        if (error) *error = @"hsvRanges must be an array of 1..4 objects";
+        return false;
+    }
+    NSArray *arr = (NSArray *)obj;
+    if (arr.count == 0 || arr.count > 4) {
+        if (error) *error = @"hsvRanges must contain 1..4 entries";
+        return false;
+    }
+    auto normUnit = [](double v) -> double {
+        if (v > 1.0) v = v / 255.0;
+        return std::clamp(v, 0.0, 1.0);
+    };
+    for (id item in arr) {
+        if (![item isKindOfClass:NSDictionary.class]) {
+            if (error) *error = @"each hsvRanges entry must be a dictionary";
+            return false;
+        }
+        NSDictionary *d = (NSDictionary *)item;
+        HsvRange rng;
+        if ([d[@"hMin"] isKindOfClass:NSNumber.class]) rng.hMin = [d[@"hMin"] doubleValue];
+        if ([d[@"hMax"] isKindOfClass:NSNumber.class]) rng.hMax = [d[@"hMax"] doubleValue];
+        if ([d[@"sMin"] isKindOfClass:NSNumber.class]) rng.sMin = normUnit([d[@"sMin"] doubleValue]);
+        if ([d[@"sMax"] isKindOfClass:NSNumber.class]) rng.sMax = normUnit([d[@"sMax"] doubleValue]);
+        if ([d[@"vMin"] isKindOfClass:NSNumber.class]) rng.vMin = normUnit([d[@"vMin"] doubleValue]);
+        if ([d[@"vMax"] isKindOfClass:NSNumber.class]) rng.vMax = normUnit([d[@"vMax"] doubleValue]);
+        if (!std::isfinite(rng.hMin) || !std::isfinite(rng.hMax) ||
+            rng.hMin < 0.0 || rng.hMin > 360.0 || rng.hMax < 0.0 || rng.hMax > 360.0 ||
+            rng.sMin > rng.sMax || rng.vMin > rng.vMax) {
+            if (error) *error = @"invalid hsvRanges bounds";
+            return false;
+        }
+        out.push_back(rng);
+    }
+    return true;
+}
+
+static inline void rgbToHsvDeg(int r, int g, int b, double &hDeg, double &s, double &v) {
+    double rf = r / 255.0;
+    double gf = g / 255.0;
+    double bf = b / 255.0;
+    double cMax = std::max({rf, gf, bf});
+    double cMin = std::min({rf, gf, bf});
+    double delta = cMax - cMin;
+    v = cMax;
+    s = (cMax > 1e-9) ? (delta / cMax) : 0.0;
+    if (delta <= 1e-9) {
+        hDeg = 0.0;
+    } else if (cMax == rf) {
+        double raw = 60.0 * std::fmod((gf - bf) / delta, 6.0);
+        hDeg = raw < 0.0 ? raw + 360.0 : raw;
+    } else if (cMax == gf) {
+        hDeg = 60.0 * (((bf - rf) / delta) + 2.0);
+    } else {
+        hDeg = 60.0 * (((rf - gf) / delta) + 4.0);
+    }
+    if (hDeg < 0.0) hDeg += 360.0;
+    if (hDeg >= 360.0) hDeg -= 360.0;
+}
+
+static inline bool matchHsvRanges(int r, int g, int b, const std::vector<HsvRange> &ranges) {
+    if (ranges.empty()) return true;
+    double h = 0.0, s = 0.0, v = 0.0;
+    rgbToHsvDeg(r, g, b, h, s, v);
+    for (const auto &rng : ranges) {
+        if (s < rng.sMin || s > rng.sMax || v < rng.vMin || v > rng.vMax) continue;
+        bool hueOk = (rng.hMin <= rng.hMax)
+            ? (h >= rng.hMin && h <= rng.hMax)
+            : (h >= rng.hMin || h <= rng.hMax);
+        if (hueOk) return true;
+    }
+    return false;
 }
 
 static bool parseRect(id obj, int sw, int sh, cv::Rect &outRect, NSString **error) {
@@ -59,6 +145,44 @@ static bool parseRect(id obj, int sw, int sh, cv::Rect &outRect, NSString **erro
     return true;
 }
 
+static bool parseExcludeRects(id obj, const cv::Rect &roi, std::vector<cv::Rect> &out, NSString **error) {
+    out.clear();
+    if (!obj || obj == [NSNull null]) return true;
+    if (![obj isKindOfClass:NSArray.class]) {
+        if (error) *error = @"excludeRects must be an array of [x,y,w,h]";
+        return false;
+    }
+    NSArray *arr = (NSArray *)obj;
+    if (arr.count > 32) {
+        if (error) *error = @"excludeRects limit is 32";
+        return false;
+    }
+    for (id item in arr) {
+        if (![item isKindOfClass:NSArray.class] || [(NSArray *)item count] != 4) {
+            if (error) *error = @"each excludeRect must be [x,y,width,height]";
+            return false;
+        }
+        NSArray *rArr = (NSArray *)item;
+        double vals[4];
+        for (int i = 0; i < 4; ++i) {
+            if (![rArr[i] isKindOfClass:NSNumber.class] || !std::isfinite([rArr[i] doubleValue])) {
+                if (error) *error = @"excludeRect contains a non-number";
+                return false;
+            }
+            vals[i] = [rArr[i] doubleValue];
+        }
+        if (vals[2] <= 0 || vals[3] <= 0) continue;
+        int x0 = std::max(0, (int)floor(vals[0]) - roi.x);
+        int y0 = std::max(0, (int)floor(vals[1]) - roi.y);
+        int x1 = std::min(roi.width, (int)ceil(vals[0] + vals[2]) - roi.x);
+        int y1 = std::min(roi.height, (int)ceil(vals[1] + vals[3]) - roi.y);
+        if (x0 < x1 && y0 < y1) {
+            out.emplace_back(x0, y0, x1 - x0, y1 - y0);
+        }
+    }
+    return true;
+}
+
 static inline int pixelSat(int r, int g, int b) {
     int hi = std::max({r, g, b});
     int lo = std::min({r, g, b});
@@ -66,22 +190,7 @@ static inline int pixelSat(int r, int g, int b) {
 }
 
 static inline bool readPixelRGB(const ZXCachedFrame &frame, int x, int y, int &r, int &g, int &b) {
-    if (x < 0 || y < 0 || x >= frame.width || y >= frame.height) return false;
-    if (!frame.bgr_1x.empty()) {
-        const cv::Vec3b &p = frame.bgr_1x.at<cv::Vec3b>(y, x);
-        b = p[0]; g = p[1]; r = p[2];
-        return true;
-    }
-    if (!frame.raw_4ch.empty()) {
-        const cv::Vec4b &p = frame.raw_4ch.at<cv::Vec4b>(y, x);
-        if (frame.raw_is_bgra) {
-            b = p[0]; g = p[1]; r = p[2];
-        } else {
-            r = p[0]; g = p[1]; b = p[2];
-        }
-        return true;
-    }
-    return false;
+    return zxReadPixelRGB(frame, x, y, r, g, b);
 }
 
 static inline bool matchRgbRules(int r, int g, int b,
@@ -97,6 +206,24 @@ static inline bool matchRgbRules(int r, int g, int b,
     return true;
 }
 
+static inline bool matchColorRules(int r, int g, int b,
+                                   bool checkRgb,
+                                   const int rgbMin[3], const int rgbMax[3],
+                                   int maxSat, int maxBlueExcess,
+                                   const std::vector<HsvRange> &hsvRanges) {
+    if (checkRgb && !matchRgbRules(r, g, b, rgbMin, rgbMax, maxSat, maxBlueExcess)) {
+        return false;
+    }
+    if (!checkRgb) {
+        if (maxSat >= 0 && pixelSat(r, g, b) > maxSat) return false;
+        if (maxBlueExcess >= 0 && (b - std::max(r, g)) > maxBlueExcess) return false;
+    }
+    if (!hsvRanges.empty() && !matchHsvRanges(r, g, b, hsvRanges)) {
+        return false;
+    }
+    return true;
+}
+
 static NSDictionary *runPointsMode(const ZXCachedFrame &frame, NSDictionary *spec, NSString **error) {
     NSArray *pts = spec[@"points"];
     if (![pts isKindOfClass:NSArray.class] || pts.count == 0 || pts.count > 256) {
@@ -104,6 +231,9 @@ static NSDictionary *runPointsMode(const ZXCachedFrame &frame, NSDictionary *spe
         return nil;
     }
     int defaultTol = [spec[@"tol"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"tol"] intValue], 0, 255) : 15;
+    std::vector<HsvRange> defaultHsv;
+    if (!parseHsvRanges(spec[@"hsvRanges"], defaultHsv, error)) return nil;
+
     NSMutableArray *outPoints = [NSMutableArray arrayWithCapacity:pts.count];
     BOOL allMatched = YES;
     for (id item in pts) {
@@ -135,6 +265,13 @@ static NSDictionary *runPointsMode(const ZXCachedFrame &frame, NSDictionary *spe
             matched = (std::abs(r - targetRgb[0]) <= tol &&
                        std::abs(g - targetRgb[1]) <= tol &&
                        std::abs(b - targetRgb[2]) <= tol);
+        }
+        std::vector<HsvRange> ptHsv;
+        if (p[@"hsvRanges"] && p[@"hsvRanges"] != [NSNull null]) {
+            if (!parseHsvRanges(p[@"hsvRanges"], ptHsv, error)) return nil;
+            if (!matchHsvRanges(r, g, b, ptHsv)) matched = NO;
+        } else if (!defaultHsv.empty()) {
+            if (!matchHsvRanges(r, g, b, defaultHsv)) matched = NO;
         }
         if (!matched) allMatched = NO;
         [outPoints addObject:@{
@@ -224,6 +361,13 @@ static NSDictionary *runMultiColorMode(const ZXCachedFrame &frame, NSDictionary 
 static NSDictionary *runBlobsMode(const ZXCachedFrame &frame, NSDictionary *spec, NSString **error) {
     cv::Rect rect;
     if (!parseRect(spec[@"region"], frame.width, frame.height, rect, error)) return nil;
+    std::vector<HsvRange> hsvRanges;
+    if (!parseHsvRanges(spec[@"hsvRanges"], hsvRanges, error)) return nil;
+    std::vector<cv::Rect> excludeRects;
+    if (!parseExcludeRects(spec[@"excludeRects"], rect, excludeRects, error)) return nil;
+
+    bool hasExplicitRgb = ((spec[@"rgbMin"] && spec[@"rgbMin"] != [NSNull null]) ||
+                           (spec[@"rgbMax"] && spec[@"rgbMax"] != [NSNull null]));
     int rgbMin[3] = {158, 158, 158};
     int rgbMax[3] = {255, 255, 255};
     if (spec[@"rgbMin"] && spec[@"rgbMin"] != [NSNull null] && !parseRgbTriplet(spec[@"rgbMin"], rgbMin)) {
@@ -234,6 +378,8 @@ static NSDictionary *runBlobsMode(const ZXCachedFrame &frame, NSDictionary *spec
         if (error) *error = @"invalid rgbMax";
         return nil;
     }
+    bool checkRgb = hasExplicitRgb || hsvRanges.empty();
+
     int maxSat = [spec[@"maxSat"] isKindOfClass:NSNumber.class] ? [spec[@"maxSat"] intValue] : -1;
     int maxBlueExcess = [spec[@"maxBlueExcess"] isKindOfClass:NSNumber.class] ? [spec[@"maxBlueExcess"] intValue] : -1;
     int minW = [spec[@"minWidth"] isKindOfClass:NSNumber.class] ? [spec[@"minWidth"] intValue] : 1;
@@ -245,6 +391,22 @@ static NSDictionary *runBlobsMode(const ZXCachedFrame &frame, NSDictionary *spec
     double maxOuterRatio = [spec[@"maxOuterRatio"] isKindOfClass:NSNumber.class] ? [spec[@"maxOuterRatio"] doubleValue] : 1.0;
     int maxResults = [spec[@"maxResults"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"maxResults"] intValue], 1, 64) : 10;
 
+    bool adaptiveEnabled = false;
+    int acRadiusPx = 88;
+    int acMinVal = 115;
+    int acMaxSat = 18;
+    int acMaxBlue = 14;
+    double acMinLocalJump = 26.0;
+    NSDictionary *acDict = [spec[@"adaptiveContrast"] isKindOfClass:NSDictionary.class] ? spec[@"adaptiveContrast"] : nil;
+    if (acDict && (!acDict[@"enabled"] || [acDict[@"enabled"] boolValue])) {
+        adaptiveEnabled = true;
+        if ([acDict[@"radiusPx"] isKindOfClass:NSNumber.class]) acRadiusPx = std::clamp([acDict[@"radiusPx"] intValue], 8, 256);
+        if ([acDict[@"minVal"] isKindOfClass:NSNumber.class]) acMinVal = std::clamp([acDict[@"minVal"] intValue], 0, 255);
+        if ([acDict[@"maxSat"] isKindOfClass:NSNumber.class]) acMaxSat = std::clamp([acDict[@"maxSat"] intValue], -1, 255);
+        if ([acDict[@"maxBlueExcess"] isKindOfClass:NSNumber.class]) acMaxBlue = std::clamp([acDict[@"maxBlueExcess"] intValue], -1, 255);
+        if ([acDict[@"minLocalJump"] isKindOfClass:NSNumber.class]) acMinLocalJump = [acDict[@"minLocalJump"] doubleValue];
+    }
+
     cv::Mat bgr = zxExtractBgrPatch(frame, rect);
     if (bgr.empty()) {
         if (error) *error = @"failed to extract region pixels";
@@ -252,17 +414,61 @@ static NSDictionary *runBlobsMode(const ZXCachedFrame &frame, NSDictionary *spec
     }
     cv::Mat mask(bgr.rows, bgr.cols, CV_8UC1, cv::Scalar(0));
     cv::Mat luma(bgr.rows, bgr.cols, CV_8UC1);
-    for (int y = 0; y < bgr.rows; ++y) {
-        const cv::Vec3b *src = bgr.ptr<cv::Vec3b>(y);
-        uint8_t *m = mask.ptr<uint8_t>(y);
-        uint8_t *l = luma.ptr<uint8_t>(y);
-        for (int x = 0; x < bgr.cols; ++x) {
-            int b = src[x][0], g = src[x][1], r = src[x][2];
-            l[x] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
-            if (matchRgbRules(r, g, b, rgbMin, rgbMax, maxSat, maxBlueExcess)) {
+    if (adaptiveEnabled) {
+        cv::Mat valMat(bgr.rows, bgr.cols, CV_8UC1);
+        for (int y = 0; y < bgr.rows; ++y) {
+            const cv::Vec3b *src = bgr.ptr<cv::Vec3b>(y);
+            uint8_t *l = luma.ptr<uint8_t>(y);
+            uint8_t *vRow = valMat.ptr<uint8_t>(y);
+            for (int x = 0; x < bgr.cols; ++x) {
+                int b = src[x][0], g = src[x][1], r = src[x][2];
+                l[x] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
+                vRow[x] = (uint8_t)std::max({r, g, b});
+            }
+        }
+        // Compute local background mean on a 1/4-scale image via O(1) boxFilter, then upsample.
+        int dsW = std::max(1, (bgr.cols + 3) / 4);
+        int dsH = std::max(1, (bgr.rows + 3) / 4);
+        cv::Mat valSmall, meanSmall, localMean;
+        cv::resize(valMat, valSmall, cv::Size(dsW, dsH), 0, 0, cv::INTER_AREA);
+        int kHalf = std::max(1, acRadiusPx / 4);
+        int kSize = kHalf * 2 + 1;
+        cv::boxFilter(valSmall, meanSmall, CV_32F, cv::Size(kSize, kSize), cv::Point(-1, -1), true, cv::BORDER_REPLICATE);
+        cv::resize(meanSmall, localMean, bgr.size(), 0, 0, cv::INTER_LINEAR);
+
+        for (int y = 0; y < bgr.rows; ++y) {
+            const cv::Vec3b *src = bgr.ptr<cv::Vec3b>(y);
+            const uint8_t *vRow = valMat.ptr<uint8_t>(y);
+            const float *lmRow = localMean.ptr<float>(y);
+            uint8_t *m = mask.ptr<uint8_t>(y);
+            for (int x = 0; x < bgr.cols; ++x) {
+                int b = src[x][0], g = src[x][1], r = src[x][2];
+                int v = vRow[x];
+                if (v < acMinVal) continue;
+                if (acMaxSat >= 0 && pixelSat(r, g, b) > acMaxSat) continue;
+                if (acMaxBlue >= 0 && (b - std::max(r, g)) > acMaxBlue) continue;
+                if (((double)v - (double)lmRow[x]) < acMinLocalJump) continue;
+                if (!hsvRanges.empty() && !matchHsvRanges(r, g, b, hsvRanges)) continue;
                 m[x] = 255;
             }
         }
+    } else {
+        for (int y = 0; y < bgr.rows; ++y) {
+            const cv::Vec3b *src = bgr.ptr<cv::Vec3b>(y);
+            uint8_t *m = mask.ptr<uint8_t>(y);
+            uint8_t *l = luma.ptr<uint8_t>(y);
+            for (int x = 0; x < bgr.cols; ++x) {
+                int b = src[x][0], g = src[x][1], r = src[x][2];
+                l[x] = (uint8_t)((r * 77 + g * 150 + b * 29) >> 8);
+                if (matchColorRules(r, g, b, checkRgb, rgbMin, rgbMax, maxSat, maxBlueExcess, hsvRanges)) {
+                    m[x] = 255;
+                }
+            }
+        }
+    }
+
+    for (const auto &ex : excludeRects) {
+        mask(ex).setTo(cv::Scalar(0));
     }
 
     cv::Mat labels, stats, centroids;
@@ -328,6 +534,11 @@ static NSDictionary *runBlobsMode(const ZXCachedFrame &frame, NSDictionary *spec
 static NSDictionary *runVEdgesMode(const ZXCachedFrame &frame, NSDictionary *spec, NSString **error) {
     cv::Rect rect;
     if (!parseRect(spec[@"region"], frame.width, frame.height, rect, error)) return nil;
+    std::vector<HsvRange> hsvRanges;
+    if (!parseHsvRanges(spec[@"hsvRanges"], hsvRanges, error)) return nil;
+
+    bool hasExplicitRgb = ((spec[@"rgbMin"] && spec[@"rgbMin"] != [NSNull null]) ||
+                           (spec[@"rgbMax"] && spec[@"rgbMax"] != [NSNull null]));
     int rgbMin[3] = {200, 200, 235};
     int rgbMax[3] = {255, 255, 255};
     if (spec[@"rgbMin"] && spec[@"rgbMin"] != [NSNull null] && !parseRgbTriplet(spec[@"rgbMin"], rgbMin)) {
@@ -338,6 +549,9 @@ static NSDictionary *runVEdgesMode(const ZXCachedFrame &frame, NSDictionary *spe
         if (error) *error = @"invalid rgbMax";
         return nil;
     }
+    bool checkRgb = hasExplicitRgb || hsvRanges.empty();
+    int maxSat = [spec[@"maxSat"] isKindOfClass:NSNumber.class] ? [spec[@"maxSat"] intValue] : -1;
+    int maxBlueExcess = [spec[@"maxBlueExcess"] isKindOfClass:NSNumber.class] ? [spec[@"maxBlueExcess"] intValue] : -1;
     double minColRatio = [spec[@"minColRatio"] isKindOfClass:NSNumber.class] ? [spec[@"minColRatio"] doubleValue] : 0.42;
     int pairMinW = [spec[@"pairMinWidth"] isKindOfClass:NSNumber.class] ? [spec[@"pairMinWidth"] intValue] : 148;
     int pairMaxW = [spec[@"pairMaxWidth"] isKindOfClass:NSNumber.class] ? [spec[@"pairMaxWidth"] intValue] : 176;
@@ -354,7 +568,7 @@ static NSDictionary *runVEdgesMode(const ZXCachedFrame &frame, NSDictionary *spe
         int hits = 0;
         for (int y = 0; y < bgr.rows; ++y) {
             const cv::Vec3b &p = bgr.at<cv::Vec3b>(y, x);
-            if (matchRgbRules(p[2], p[1], p[0], rgbMin, rgbMax, -1, -1)) hits++;
+            if (matchColorRules(p[2], p[1], p[0], checkRgb, rgbMin, rgbMax, maxSat, maxBlueExcess, hsvRanges)) hits++;
         }
         colRatio[(size_t)x] = (double)hits / (double)bgr.rows;
     }
@@ -364,7 +578,6 @@ static NSDictionary *runVEdgesMode(const ZXCachedFrame &frame, NSDictionary *spe
     int x = 0;
     while (x < bgr.cols) {
         if (colRatio[(size_t)x] < minColRatio) { x++; continue; }
-        int start = x;
         double bestR = colRatio[(size_t)x];
         int bestX = x;
         while (x < bgr.cols && colRatio[(size_t)x] >= minColRatio) {
@@ -378,7 +591,6 @@ static NSDictionary *runVEdgesMode(const ZXCachedFrame &frame, NSDictionary *spe
         } else {
             edges.push_back({rect.x + bestX, bestR});
         }
-        (void)start;
     }
 
     struct CardHit { int x, y, w, h, cx, cy; bool paired; double score; };
@@ -424,15 +636,25 @@ static NSDictionary *runVEdgesMode(const ZXCachedFrame &frame, NSDictionary *spe
 static NSDictionary *runRingMode(const ZXCachedFrame &frame, NSDictionary *spec, NSString **error) {
     cv::Rect rect;
     if (!parseRect(spec[@"region"], frame.width, frame.height, rect, error)) return nil;
+    std::vector<HsvRange> hsvRanges;
+    if (!parseHsvRanges(spec[@"hsvRanges"], hsvRanges, error)) return nil;
+
     int rMin = [spec[@"radiusMin"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"radiusMin"] intValue], 6, 120) : 26;
     int rMax = [spec[@"radiusMax"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"radiusMax"] intValue], rMin, 140) : std::max(rMin, 34);
+    bool hasExplicitRgb = ((spec[@"rgbMin"] && spec[@"rgbMin"] != [NSNull null]) ||
+                           (spec[@"rgbMax"] && spec[@"rgbMax"] != [NSNull null]));
     int rgbMin[3] = {165, 165, 175};
     int rgbMax[3] = {255, 255, 255};
     if (spec[@"rgbMin"] && spec[@"rgbMin"] != [NSNull null] && !parseRgbTriplet(spec[@"rgbMin"], rgbMin)) {
         if (error) *error = @"invalid rgbMin";
         return nil;
     }
-    int maxSat = [spec[@"maxSat"] isKindOfClass:NSNumber.class] ? [spec[@"maxSat"] intValue] : 38;
+    if (spec[@"rgbMax"] && spec[@"rgbMax"] != [NSNull null] && !parseRgbTriplet(spec[@"rgbMax"], rgbMax)) {
+        if (error) *error = @"invalid rgbMax";
+        return nil;
+    }
+    bool checkRgb = hasExplicitRgb || hsvRanges.empty();
+    int maxSat = [spec[@"maxSat"] isKindOfClass:NSNumber.class] ? [spec[@"maxSat"] intValue] : (hsvRanges.empty() ? 38 : -1);
     int minAngles = [spec[@"minAngles"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"minAngles"] intValue], 1, 12) : 8;
     int bezelR = [spec[@"bezelRadius"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"bezelRadius"] intValue], 4, rMax) : std::min(22, rMax);
     double maxBezelMean = [spec[@"maxBezelMean"] isKindOfClass:NSNumber.class] ? [spec[@"maxBezelMean"] doubleValue] : 105.0;
@@ -468,7 +690,7 @@ static NSDictionary *runRingMode(const ZXCachedFrame &frame, NSDictionary *spec,
                     int py = cy + (int)llround(sinA[k] * r);
                     if (px < 0 || py < 0 || px >= bgr.cols || py >= bgr.rows) continue;
                     const cv::Vec3b &p = bgr.at<cv::Vec3b>(py, px);
-                    if (matchRgbRules(p[2], p[1], p[0], rgbMin, rgbMax, maxSat, -1)) {
+                    if (matchColorRules(p[2], p[1], p[0], checkRgb, rgbMin, rgbMax, maxSat, -1, hsvRanges)) {
                         angleOk = true;
                         bestR = r;
                         break;
@@ -540,12 +762,16 @@ static NSDictionary *runGridStatsMode(const ZXCachedFrame &frame, NSDictionary *
         if (error) *error = @"grid_stats requires boxes array (1..64)";
         return nil;
     }
+    std::vector<HsvRange> hsvRanges;
+    if (!parseHsvRanges(spec[@"hsvRanges"], hsvRanges, error)) return nil;
+
     BOOL borderOnly = [spec[@"borderOnly"] isKindOfClass:NSNumber.class] && [spec[@"borderOnly"] boolValue];
     int thickness = [spec[@"borderThickness"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"borderThickness"] intValue], 1, 32) : 3;
     int rgbMin[3] = {0, 0, 0};
     int rgbMax[3] = {255, 255, 255};
-    bool hasFilter = ((spec[@"rgbMin"] != nil && spec[@"rgbMin"] != [NSNull null]) ||
-                      (spec[@"rgbMax"] != nil && spec[@"rgbMax"] != [NSNull null]));
+    bool hasRgbFilter = ((spec[@"rgbMin"] != nil && spec[@"rgbMin"] != [NSNull null]) ||
+                         (spec[@"rgbMax"] != nil && spec[@"rgbMax"] != [NSNull null]));
+    bool hasFilter = hasRgbFilter || !hsvRanges.empty() || [spec[@"maxSat"] isKindOfClass:NSNumber.class];
     if (spec[@"rgbMin"] && spec[@"rgbMin"] != [NSNull null] && !parseRgbTriplet(spec[@"rgbMin"], rgbMin)) {
         if (error) *error = @"invalid rgbMin";
         return nil;
@@ -572,7 +798,7 @@ static NSDictionary *runGridStatsMode(const ZXCachedFrame &frame, NSDictionary *
                 int b = row[x][0], g = row[x][1], r = row[x][2];
                 sumR += r; sumG += g; sumB += b;
                 sumSat += pixelSat(r, g, b);
-                if (!hasFilter || matchRgbRules(r, g, b, rgbMin, rgbMax, maxSat, -1)) matched++;
+                if (!hasFilter || matchColorRules(r, g, b, hasRgbFilter, rgbMin, rgbMax, maxSat, -1, hsvRanges)) matched++;
                 cnt++;
             }
         }
@@ -624,11 +850,23 @@ static NSDictionary *runRegionDiffMode(ZXSharedFrameStore *store,
     }
     int pxThresh = [spec[@"pixelThreshold"] isKindOfClass:NSNumber.class] ? std::clamp([spec[@"pixelThreshold"] intValue], 1, 255) : 12;
     double stableThresh = [spec[@"stableThreshold"] isKindOfClass:NSNumber.class] ? [spec[@"stableThreshold"] doubleValue] : 0.01;
+    bool useBinary = [spec[@"binaryThresh"] isKindOfClass:NSNumber.class];
+    int binaryThresh = useBinary ? std::clamp([spec[@"binaryThresh"] intValue], 0, 255) : -1;
+
     cv::Mat curGray = zxExtractGrayPatch(frame, rect);
     cv::Mat prevGray = zxExtractGrayPatch(*other, rect);
     if (curGray.empty() || prevGray.empty() || curGray.size() != prevGray.size()) {
         if (error) *error = @"failed to extract gray patches for region_diff";
         return nil;
+    }
+    if (useBinary) {
+        cv::Mat curBin, prevBin;
+        int flag = (binaryThresh == 0) ? (cv::THRESH_BINARY | cv::THRESH_OTSU) : cv::THRESH_BINARY;
+        cv::threshold(curGray, curBin, binaryThresh, 255, flag);
+        cv::threshold(prevGray, prevBin, binaryThresh, 255, flag);
+        curGray = curBin;
+        prevGray = prevBin;
+        pxThresh = 128;
     }
     cv::Mat diff;
     cv::absdiff(curGray, prevGray, diff);

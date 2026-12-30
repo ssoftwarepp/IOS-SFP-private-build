@@ -34,12 +34,24 @@ int playScript(UInt8* path, NSError **error)
         *error = [NSError errorWithDomain:@"com.iossfp.sp" code:999 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Unable to run the script. Internal error. scriptPlayer is null.\r\n"}];
         return -1;
     }
+    NSString *rawArg = path ? [NSString stringWithUTF8String:(const char *)path] : @"";
+    BOOL skipSettings = NO;
+    NSRange sep = [rawArg rangeOfString:@";;"];
+    NSString *actualPath = rawArg;
+    if (sep.location != NSNotFound) {
+        actualPath = [rawArg substringToIndex:sep.location];
+        NSString *opts = [rawArg substringFromIndex:sep.location + sep.length];
+        if ([opts rangeOfString:@"skipSettings=1" options:NSCaseInsensitiveSearch].location != NSNotFound ||
+            [opts rangeOfString:@"skipSettings=true" options:NSCaseInsensitiveSearch].location != NSNotFound) {
+            skipSettings = YES;
+        }
+    }
     // read config file to get repeat time etc
     int repeatTime = 0;
     float sleepBetweenRun = 0;
     float playSpeed = 1.0f;
     
-    NSLog(@"com.iossfp.springboard: path: %s", path);
+    NSLog(@"com.iossfp.springboard: path: %@", actualPath);
     NSDictionary *config = nil;
     if ([[NSFileManager defaultManager] fileExistsAtPath:SCRIPT_PLAY_CONFIG_PATH])
         config = [[NSDictionary alloc] initWithContentsOfFile:SCRIPT_PLAY_CONFIG_PATH];
@@ -49,7 +61,7 @@ int playScript(UInt8* path, NSError **error)
         // App-launched scripts only use per-script settings written by the app.
         // Floating panel settings are handled separately so they do not leak.
         NSDictionary *individualConfigs = config[@"individual_configs"];
-        NSDictionary *scriptInfo = [individualConfigs valueForKey:[NSString stringWithFormat:@"%s", path]];
+        NSDictionary *scriptInfo = [individualConfigs valueForKey:actualPath];
 
         if (scriptInfo)
         {
@@ -60,10 +72,15 @@ int playScript(UInt8* path, NSError **error)
         }
     }
 
-    return playScriptWithSettings(path, repeatTime, playSpeed, sleepBetweenRun, error);
+    return playScriptWithOptions((UInt8 *)actualPath.UTF8String, repeatTime, playSpeed, sleepBetweenRun, skipSettings, error);
 }
 
 int playScriptWithSettings(UInt8* path, int repeatTime, float playSpeed, float sleepBetweenRun, NSError **error)
+{
+    return playScriptWithOptions(path, repeatTime, playSpeed, sleepBetweenRun, NO, error);
+}
+
+int playScriptWithOptions(UInt8* path, int repeatTime, float playSpeed, float sleepBetweenRun, BOOL skipSettings, NSError **error)
 {
     if (!scriptPlayer)
     {
@@ -80,7 +97,7 @@ int playScriptWithSettings(UInt8* path, int repeatTime, float playSpeed, float s
         *error = [NSError errorWithDomain:@"IOS-SFP" code:2 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Another script or settings page is active\r\n"}];
         return -1;
     }
-    if (zxScriptHasSettings(bundlePath)) {
+    if (!skipSettings && zxScriptHasSettings(bundlePath)) {
         if (!zxReserveScriptSettings()) {
             *error = [NSError errorWithDomain:@"IOS-SFP" code:2 userInfo:@{NSLocalizedDescriptionKey:@"-1;;Settings page is already active\r\n"}];
             return -1;
